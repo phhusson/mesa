@@ -1763,84 +1763,99 @@ static inline uint32_t pvr_dynamic_const_reg_advance(
    return offset + state->dynamic_const_reg_ptr++;
 }
 
+/** Scales coefficients for sampling. (non normalized) for a single mapping. */
+static inline void
+pvr_dma_mapping_floats(const struct pvr_rect_mapping *mapping,
+                       struct pvr_transfer_3d_state *state,
+                       const struct pvr_tq_frag_sh_reg_layout *sh_reg_layout,
+                       uint32_t *mem_ptr)
+{
+   struct pvr_tq_layer_properties *layer = &state->shader_props.layer_props;
+   VkRect2D src_rect = mapping->src_rect;
+   VkRect2D dst_rect = mapping->dst_rect;
+
+   switch (layer->layer_floats) {
+   case PVR_INT_COORD_SET_FLOATS_0:
+      break;
+
+   case PVR_INT_COORD_SET_FLOATS_6:
+   case PVR_INT_COORD_SET_FLOATS_4: {
+      int32_t consts[2U] = { 0U, 0U };
+      int32_t denom[2U] = { 0U, 0U };
+      int32_t nums[2U] = { 0U, 0U };
+      int32_t src_x, dst_x;
+      int32_t src_y, dst_y;
+      float offset = 0.0f;
+      float tmp;
+
+      dst_x = mapping->flip_x ? -(int32_t)dst_rect.extent.width
+                              : dst_rect.extent.width;
+      dst_y = mapping->flip_y ? -(int32_t)dst_rect.extent.height
+                              : dst_rect.extent.height;
+      src_x = src_rect.extent.width;
+      src_y = src_rect.extent.height;
+
+      nums[0U] = src_x;
+      denom[0U] = dst_x;
+      consts[0U] =
+         mapping->flip_x
+            ? src_rect.offset.x * dst_x -
+                 src_x * (dst_rect.offset.x + dst_rect.extent.width)
+            : src_rect.offset.x * dst_x - src_x * dst_rect.offset.x;
+      nums[1U] = src_y;
+      denom[1U] = dst_y;
+      consts[1U] =
+         mapping->flip_y
+            ? src_rect.offset.y * dst_y -
+                 src_y * (dst_rect.offset.y + dst_rect.extent.height)
+            : src_rect.offset.y * dst_y - src_y * dst_rect.offset.y;
+
+      for (uint32_t i = 0U; i < 2U; i++) {
+         const bool flipped = (i == 0U) ? mapping->flip_x : mapping->flip_y;
+         const float delta =
+            state->custom_filter ? (flipped ? 0.25f : -0.25f) : 0.0f;
+
+         tmp = (float)(nums[i]) / (float)(denom[i]);
+         mem_ptr[pvr_dynamic_const_reg_advance(sh_reg_layout, state)] =
+            fui(tmp);
+
+         tmp = ((float)(consts[i]) + (i == 1U ? offset : 0.0f)) /
+                  (float)(denom[i]) +
+               delta;
+         mem_ptr[pvr_dynamic_const_reg_advance(sh_reg_layout, state)] =
+            fui(tmp);
+      }
+
+      if (layer->layer_floats == PVR_INT_COORD_SET_FLOATS_6) {
+         tmp = (float)MIN2(dst_rect.offset.x, dst_rect.offset.x + dst_x);
+         mem_ptr[pvr_dynamic_const_reg_advance(sh_reg_layout, state)] =
+            fui(tmp);
+
+         tmp = (float)MIN2(dst_rect.offset.y, dst_rect.offset.y + dst_y);
+         mem_ptr[pvr_dynamic_const_reg_advance(sh_reg_layout, state)] =
+            fui(tmp);
+      }
+      break;
+   }
+
+   default:
+      UNREACHABLE("Unknown COORD_SET_FLOATS.");
+      break;
+   }
+}
+
 /** Scales coefficients for sampling. (non normalized). */
 static inline void
 pvr_dma_texture_floats(const struct pvr_transfer_cmd *transfer_cmd,
                        struct pvr_transfer_3d_state *state,
                        const struct pvr_tq_frag_sh_reg_layout *sh_reg_layout,
                        uint32_t *mem_ptr)
-
 {
    if (transfer_cmd->source_count > 0) {
-      struct pvr_tq_layer_properties *layer = &state->shader_props.layer_props;
-      const struct pvr_rect_mapping *mapping =
-         &transfer_cmd->sources[0].mappings[0U];
-      VkRect2D src_rect = mapping->src_rect;
-      VkRect2D dst_rect = mapping->dst_rect;
-
-      switch (layer->layer_floats) {
-      case PVR_INT_COORD_SET_FLOATS_0:
-         break;
-
-      case PVR_INT_COORD_SET_FLOATS_6:
-      case PVR_INT_COORD_SET_FLOATS_4: {
-         int32_t consts[2U] = { 0U, 0U };
-         int32_t denom[2U] = { 0U, 0U };
-         int32_t nums[2U] = { 0U, 0U };
-         int32_t src_x, dst_x;
-         int32_t src_y, dst_y;
-         float offset = 0.0f;
-         float tmp;
-
-         dst_x = mapping->flip_x ? -(int32_t)dst_rect.extent.width
-                                 : dst_rect.extent.width;
-         dst_y = mapping->flip_y ? -(int32_t)dst_rect.extent.height
-                                 : dst_rect.extent.height;
-         src_x = src_rect.extent.width;
-         src_y = src_rect.extent.height;
-
-         nums[0U] = src_x;
-         denom[0U] = dst_x;
-         consts[0U] =
-            mapping->flip_x
-               ? src_rect.offset.x * dst_x -
-                    src_x * (dst_rect.offset.x + dst_rect.extent.width)
-               : src_rect.offset.x * dst_x - src_x * dst_rect.offset.x;
-         nums[1U] = src_y;
-         denom[1U] = dst_y;
-         consts[1U] =
-            mapping->flip_y
-               ? src_rect.offset.y * dst_y -
-                    src_y * (dst_rect.offset.y + dst_rect.extent.height)
-               : src_rect.offset.y * dst_y - src_y * dst_rect.offset.y;
-
-         for (uint32_t i = 0U; i < 2U; i++) {
-            tmp = (float)(nums[i]) / (float)(denom[i]);
-            mem_ptr[pvr_dynamic_const_reg_advance(sh_reg_layout, state)] =
-               fui(tmp);
-
-            tmp = ((float)(consts[i]) + (i == 1U ? offset : 0.0f)) /
-                  (float)(denom[i]);
-            mem_ptr[pvr_dynamic_const_reg_advance(sh_reg_layout, state)] =
-               fui(tmp);
-         }
-
-         if (layer->layer_floats == PVR_INT_COORD_SET_FLOATS_6) {
-            tmp = (float)MIN2(dst_rect.offset.x, dst_rect.offset.x + dst_x);
-            mem_ptr[pvr_dynamic_const_reg_advance(sh_reg_layout, state)] =
-               fui(tmp);
-
-            tmp = (float)MIN2(dst_rect.offset.y, dst_rect.offset.y + dst_y);
-            mem_ptr[pvr_dynamic_const_reg_advance(sh_reg_layout, state)] =
-               fui(tmp);
-         }
-         break;
-      }
-
-      default:
-         UNREACHABLE("Unknown COORD_SET_FLOATS.");
-         break;
-      }
+      pvr_dma_mapping_floats(&transfer_cmd->sources[0].mappings[0U],
+                             state,
+                             sh_reg_layout,
+                             mem_ptr);
    }
 }
 
@@ -3278,9 +3293,40 @@ static void pvr_isp_prim_block_isp_state(const struct pvr_device_info *dev_info,
                                          bool read_bgnd,
                                          uint32_t **const cs_ptr_out)
 {
+   const bool has_simple_internal_parameter_format_v1 =
+      PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format_v1);
    const bool has_simple_internal_parameter_format_v2 =
       PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format_v2);
    uint32_t *cs_ptr = *cs_ptr_out;
+
+   if (has_simple_internal_parameter_format_v1) {
+      /* SIPF v1 primitive block header (matches hardware VCE0 layout):
+       *   w[0] = (num_isp_vertices - 1) << 5 (0 varying dwords per vertex)
+       *   w[1] = ISPCTL (bpres = 1)
+       *   w[2] = ISPA
+       *   w[3] = ISPB
+       *   w[4] = 0 (ISPDBSC)
+       *   w[5] = 0 (padding to 64-bit boundary)
+       */
+      *cs_ptr++ = (num_isp_vertices - 1U) << 5;
+      pvr_csb_pack (cs_ptr, TA_STATE_ISPCTL, ispctl) {
+         ispctl.bpres = true;
+      }
+      cs_ptr++;
+      pvr_csb_pack (cs_ptr, TA_STATE_ISPA, ispa) {
+         ispa.objtype = ROGUE_TA_OBJTYPE_TRIANGLE;
+         ispa.passtype = read_bgnd ? ROGUE_TA_PASSTYPE_TRANSLUCENT
+                                   : ROGUE_TA_PASSTYPE_OPAQUE;
+         ispa.dcmpmode = ROGUE_TA_CMPMODE_ALWAYS;
+         ispa.dwritedisable = true;
+      }
+      cs_ptr++;
+      *cs_ptr++ = 0x0e000000U;
+      *cs_ptr++ = 0U;
+      *cs_ptr++ = 0U;
+      *cs_ptr_out = cs_ptr;
+      return;
+   }
 
    if (has_simple_internal_parameter_format_v2) {
       const uint32_t tsp_data_per_vrx_in_bytes =
@@ -3673,7 +3719,12 @@ pvr_isp_primitive_block_size(const struct pvr_device_info *dev_info,
       /* Round to even for 64 bit boundary. */
       idx_data_size_dw = ALIGN_POT(num_mappings, 2U);
       tsp_comp_format_dw = 0U;
-      isp_state_size_dw = 4U;
+      if (PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format_v1)) {
+         isp_state_size_dw = 6U;
+         tsp_data_size = 0U;
+      } else {
+         isp_state_size_dw = 4U;
+      }
       pds_state_size_dw = 8U;
    } else {
       tsp_comp_format_dw = color_fill ? 0U : PVR_TRANSFER_NUM_LAYERS;
@@ -3779,7 +3830,8 @@ pvr_isp_primitive_block(const struct pvr_device_info *dev_info,
 
       pvr_isp_prim_block_pds_state(dev_info, ctx, state, cs_ptr_out);
 
-      if (!color_fill) {
+      if (!color_fill &&
+          !PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format_v1)) {
          /* This includes:
           *    TSP vertex formats.
           */
@@ -3860,6 +3912,9 @@ pvr_transfer_prim_blocks_per_alloc(const struct pvr_device_info *dev_info)
 static inline uint32_t
 pvr_transfer_max_quads_per_pb(const struct pvr_device_info *dev_info)
 {
+   if (PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format_v1))
+      return 1U;
+
    return PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format) ? 4U
                                                                       : 16U;
 }
@@ -3995,6 +4050,8 @@ static VkResult pvr_isp_ctrl_stream(const struct pvr_device_info *dev_info,
    cs_ptr = pvr_bo_suballoc_get_map_addr(pvr_cs_bo);
    blk_cs_ptr = cs_ptr + region_arrays_size / sizeof(uint32_t);
 
+   const bool sipf_v1 =
+      PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format_v1);
    source = 0;
    while (source < num_sources) {
       if (fill_blit)
@@ -4004,7 +4061,10 @@ static VkResult pvr_isp_ctrl_stream(const struct pvr_device_info *dev_info,
 
       if ((transfer_cmd->source_count > 0 || fill_blit) && rem_mappings != 0U) {
          struct pvr_transfer_cmd_source *src = &transfer_cmd->sources[source];
+         const struct pvr_tq_frag_sh_reg_layout *sh_reg_layout = NULL;
          struct pvr_rect_mapping fill_mapping;
+         uint32_t tex_state_dma_size = 0U;
+         uint32_t saved_common_ptr = 0U;
          uint32_t mapping_offset = 0U;
          bool read_bgnd = false;
 
@@ -4065,10 +4125,7 @@ static VkResult pvr_isp_ctrl_stream(const struct pvr_device_info *dev_info,
             struct pvr_tq_shader_properties *shader_props =
                &state->shader_props;
             struct pvr_tq_layer_properties *layer = &shader_props->layer_props;
-            const struct pvr_tq_frag_sh_reg_layout *sh_reg_layout;
             enum pvr_transfer_pbe_pixel_src pbe_src_format;
-            struct pvr_suballoc_bo *pvr_bo;
-            uint32_t tex_state_dma_size;
             pvr_dev_addr_t dev_offset;
 
             /* Reset the shared register bank ptrs each src implies new texture
@@ -4076,7 +4133,7 @@ static VkResult pvr_isp_ctrl_stream(const struct pvr_device_info *dev_info,
              */
             state->common_ptr = 0U;
             state->usc_const_reg_ptr = 0U;
-            /* We don't use state->dynamic_const_reg_ptr here. */
+            state->dynamic_const_reg_ptr = 0U;
 
             if (flags & PVR_TRANSFER_CMD_FLAGS_DSMERGE)
                read_bgnd = true;
@@ -4095,7 +4152,9 @@ static VkResult pvr_isp_ctrl_stream(const struct pvr_device_info *dev_info,
             layer->pbe_format = pbe_src_format;
             layer->sample =
                (src->surface.mem_layout == PVR_MEMLAYOUT_3DTWIDDLED);
-            shader_props->iterated = true;
+            shader_props->iterated = !sipf_v1;
+            if (sipf_v1)
+               layer->layer_floats = PVR_INT_COORD_SET_FLOATS_4;
 
             shader_props->pick_component =
                pvr_pick_component_needed(&state->custom_mapping);
@@ -4128,66 +4187,81 @@ static VkResult pvr_isp_ctrl_stream(const struct pvr_device_info *dev_info,
             assert(dev_offset.addr <= UINT32_MAX);
             prep_data->state.pds_shader_task_offset = (uint32_t)dev_offset.addr;
 
-            result =
-               pvr_pds_coeff_task(ctx, transfer_cmd, layer->sample, prep_data);
-            if (result != VK_SUCCESS)
-               return result;
-
             tex_state_dma_size =
                sh_reg_layout->driver_total + sh_reg_layout->compiler_out_total;
 
-            /* Allocate memory for DMA. */
-            result =
-               pvr_arch_cmd_buffer_alloc_mem(transfer_cmd->cmd_buffer,
-                                             ctx->device->heaps.general_heap,
-                                             tex_state_dma_size << 2U,
-                                             &pvr_bo);
-            if (result != VK_SUCCESS)
-               return result;
+            if (sipf_v1) {
+               state->usc_coeff_regs = 0U;
+               state->pds_coeff_task_offset = 0U;
+               state->coeff_data_size = 0U;
+               state->pds_temps = 0U;
+               saved_common_ptr = state->common_ptr;
+            } else {
+               struct pvr_suballoc_bo *pvr_bo;
 
-            result = pvr_sampler_state_for_surface(
-               dev_info,
-               &transfer_cmd->sources[source].surface,
-               state->filter[source],
-               sh_reg_layout,
-               0U,
-               layer->linear,
-               pvr_bo_suballoc_get_map_addr(pvr_bo));
-            if (result != VK_SUCCESS)
-               return result;
+               result = pvr_pds_coeff_task(ctx,
+                                           transfer_cmd,
+                                           layer->sample,
+                                           prep_data);
+               if (result != VK_SUCCESS)
+                  return result;
 
-            result = pvr_image_state_for_surface(
-               ctx,
-               transfer_cmd,
-               &transfer_cmd->sources[source].surface,
-               0U,
-               source,
-               sh_reg_layout,
-               state,
-               0U,
-               pvr_bo_suballoc_get_map_addr(pvr_bo));
-            if (result != VK_SUCCESS)
-               return result;
+               /* Allocate memory for DMA. */
+               result = pvr_arch_cmd_buffer_alloc_mem(
+                  transfer_cmd->cmd_buffer,
+                  ctx->device->heaps.general_heap,
+                  tex_state_dma_size << 2U,
+                  &pvr_bo);
+               if (result != VK_SUCCESS)
+                  return result;
 
-            args.buffer_addr = pvr_bo->dev_addr.addr;
-            args.buffer_start = state->common_ptr;
-            args.buffer_count = tex_state_dma_size;
+               result = pvr_sampler_state_for_surface(
+                  dev_info,
+                  &transfer_cmd->sources[source].surface,
+                  state->filter[source],
+                  sh_reg_layout,
+                  0U,
+                  layer->linear,
+                  pvr_bo_suballoc_get_map_addr(pvr_bo));
+               if (result != VK_SUCCESS)
+                  return result;
 
-            state->common_ptr += tex_state_dma_size;
+               result = pvr_image_state_for_surface(
+                  ctx,
+                  transfer_cmd,
+                  &transfer_cmd->sources[source].surface,
+                  0U,
+                  source,
+                  sh_reg_layout,
+                  state,
+                  0U,
+                  pvr_bo_suballoc_get_map_addr(pvr_bo));
+               if (result != VK_SUCCESS)
+                  return result;
 
-            pvr_write_usc_constants(sh_reg_layout,
-                                    pvr_bo_suballoc_get_map_addr(pvr_bo));
+               args.buffer_addr = pvr_bo->dev_addr.addr;
+               args.buffer_start = state->common_ptr;
+               args.buffer_count = tex_state_dma_size;
 
-            if (pvr_pick_component_needed(&state->custom_mapping)) {
-               pvr_dma_texel_unwind(state,
-                                    sh_reg_layout,
-                                    pvr_bo_suballoc_get_map_addr(pvr_bo));
+               state->common_ptr += tex_state_dma_size;
+
+               pvr_write_usc_constants(sh_reg_layout,
+                                       pvr_bo_suballoc_get_map_addr(pvr_bo));
+
+               if (pvr_pick_component_needed(&state->custom_mapping)) {
+                  pvr_dma_texel_unwind(state,
+                                       sh_reg_layout,
+                                       pvr_bo_suballoc_get_map_addr(pvr_bo));
+               }
             }
          }
 
-         result = pvr_pds_unitex(dev_info, ctx, transfer_cmd, &args, prep_data);
-         if (result != VK_SUCCESS)
-            return result;
+         if (fill_blit || !sipf_v1) {
+            result =
+               pvr_pds_unitex(dev_info, ctx, transfer_cmd, &args, prep_data);
+            if (result != VK_SUCCESS)
+               return result;
+         }
 
          while (rem_mappings > 0U) {
             const uint32_t min_free_ctrl_stream_words =
@@ -4243,6 +4317,74 @@ static VkResult pvr_isp_ctrl_stream(const struct pvr_device_info *dev_info,
                mappings = pass ? pass->sources[source].mappings : &fill_mapping;
             else
                mappings = transfer_cmd->sources[source].mappings;
+
+            if (sipf_v1 && !fill_blit) {
+               struct pvr_suballoc_bo *pvr_bo;
+               uint32_t *dma_space;
+
+               state->common_ptr = saved_common_ptr;
+               state->dynamic_const_reg_ptr = 0U;
+
+               result = pvr_arch_cmd_buffer_alloc_mem(
+                  transfer_cmd->cmd_buffer,
+                  ctx->device->heaps.general_heap,
+                  tex_state_dma_size << 2U,
+                  &pvr_bo);
+               if (result != VK_SUCCESS)
+                  return result;
+
+               dma_space = pvr_bo_suballoc_get_map_addr(pvr_bo);
+
+               result = pvr_sampler_state_for_surface(
+                  dev_info,
+                  &src->surface,
+                  state->filter[source],
+                  sh_reg_layout,
+                  0U,
+                  true,
+                  dma_space);
+               if (result != VK_SUCCESS)
+                  return result;
+
+               result = pvr_image_state_for_surface(ctx,
+                                                    transfer_cmd,
+                                                    &src->surface,
+                                                    0U,
+                                                    source,
+                                                    sh_reg_layout,
+                                                    state,
+                                                    0U,
+                                                    dma_space);
+               if (result != VK_SUCCESS)
+                  return result;
+
+               pvr_dma_mapping_floats(&mappings[mapping_offset],
+                                      state,
+                                      sh_reg_layout,
+                                      dma_space);
+
+               if (src->surface.mem_layout == PVR_MEMLAYOUT_3DTWIDDLED) {
+                  dma_space[pvr_dynamic_const_reg_advance(sh_reg_layout,
+                                                          state)] =
+                     fui(src->surface.z_position);
+               }
+
+               pvr_write_usc_constants(sh_reg_layout, dma_space);
+
+               if (pvr_pick_component_needed(&state->custom_mapping))
+                  pvr_dma_texel_unwind(state, sh_reg_layout, dma_space);
+
+               args.buffer_addr = pvr_bo->dev_addr.addr;
+               args.buffer_start = state->common_ptr;
+               args.buffer_count = tex_state_dma_size;
+
+               state->common_ptr += tex_state_dma_size;
+
+               result =
+                  pvr_pds_unitex(dev_info, ctx, transfer_cmd, &args, prep_data);
+               if (result != VK_SUCCESS)
+                  return result;
+            }
 
             prim_blk_addr = stream_base_vaddr;
             prim_blk_addr.addr +=
@@ -4328,6 +4470,13 @@ static VkResult pvr_isp_ctrl_stream(const struct pvr_device_info *dev_info,
                cs_ptr = (uint32_t *)cs_byte_ptr;
 
                free_ctrl_stream_words -= 2;
+            } else if (sipf_v1) {
+               const uint32_t prim_mask = (1U << (2U * num_mappings)) - 1U;
+
+               cs_ptr[0] = (prim_mask << 8) | 0x10U;
+               cs_ptr[1] = (uint32_t)(prim_blk_addr.addr >> 2) | 1U;
+               cs_ptr += 2;
+               free_ctrl_stream_words -= 2;
             } else {
                pvr_csb_pack (cs_ptr, IPF_PRIMITIVE_FORMAT, word) {
                   word.cs_type = ROGUE_IPF_CS_TYPE_PRIM;
@@ -4380,6 +4529,9 @@ static VkResult pvr_isp_ctrl_stream(const struct pvr_device_info *dev_info,
       cs_byte_ptr = pvr_isp_ctrl_stream_sipf_write_aligned(cs_byte_ptr, tmp, 1);
 
       cs_ptr = (uint32_t *)cs_byte_ptr;
+   } else if (sipf_v1) {
+      *cs_ptr = 0x00000002U;
+      cs_ptr += pvr_cmd_length(IPF_CONTROL_STREAM);
    } else {
       pvr_csb_pack (cs_ptr, IPF_CONTROL_STREAM, word) {
          word.cs_type = ROGUE_IPF_CS_TYPE_TERM;
@@ -4405,6 +4557,8 @@ static VkResult pvr_isp_ctrl_stream(const struct pvr_device_info *dev_info,
           */
          isp_rgn.cs_size_ipf_creq_pf = was_linked;
       }
+   } else if (sipf_v1 && PVR_HAS_FEATURE(dev_info, ipf_creq_pf)) {
+      regs->isp_rgn = 0x1F000000U | num_prim_blks;
    } else {
       /* clang-format off */
       pvr_csb_pack(&regs->isp_rgn, CR_ISP_RGN, isp_rgn);

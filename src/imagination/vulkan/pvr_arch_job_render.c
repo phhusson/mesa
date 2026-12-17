@@ -127,20 +127,36 @@ void pvr_arch_rt_mtile_info_init(const struct pvr_device_info *dev_info,
    rogue_get_num_macrotiles_xy(dev_info, &info->mtiles_x, &info->mtiles_y);
 
    if (PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format)) {
-      assert(PVR_GET_FEATURE_VALUE(dev_info,
-                                   simple_parameter_format_version,
-                                   0) == 2);
-      /* Set up 16 macrotiles with a multiple of 2x2 tiles per macrotile,
-       * which is aligned to a tile group.
-       */
-      info->mtile_x1 = DIV_ROUND_UP(info->num_tiles_x, 8) * 2;
-      info->mtile_y1 = DIV_ROUND_UP(info->num_tiles_y, 8) * 2;
-      info->mtile_x2 = 0;
-      info->mtile_y2 = 0;
-      info->mtile_x3 = 0;
-      info->mtile_y3 = 0;
-      info->x_tile_max = ALIGN_POT(info->num_tiles_x, 2) - 1;
-      info->y_tile_max = ALIGN_POT(info->num_tiles_y, 2) - 1;
+      const uint32_t version = PVR_GET_FEATURE_VALUE(
+         dev_info,
+         simple_parameter_format_version,
+         0);
+
+      assert(version == 1 || version == 2);
+
+      if (version == 1) {
+         /* SIPF v1 uses a single 1x1 macrotile covering the entire screen. */
+         info->mtile_x1 = info->num_tiles_x;
+         info->mtile_y1 = info->num_tiles_y;
+         info->mtile_x2 = info->mtile_x1;
+         info->mtile_y2 = info->mtile_y1;
+         info->mtile_x3 = info->mtile_x1;
+         info->mtile_y3 = info->mtile_y1;
+         info->x_tile_max = info->num_tiles_x - 1;
+         info->y_tile_max = info->num_tiles_y - 1;
+      } else {
+         /* Set up 16 macrotiles with a multiple of 2x2 tiles per macrotile,
+          * which is aligned to a tile group.
+          */
+         info->mtile_x1 = DIV_ROUND_UP(info->num_tiles_x, 8) * 2;
+         info->mtile_y1 = DIV_ROUND_UP(info->num_tiles_y, 8) * 2;
+         info->mtile_x2 = 0;
+         info->mtile_y2 = 0;
+         info->mtile_x3 = 0;
+         info->mtile_y3 = 0;
+         info->x_tile_max = ALIGN_POT(info->num_tiles_x, 2) - 1;
+         info->y_tile_max = ALIGN_POT(info->num_tiles_y, 2) - 1;
+      }
    } else {
       /* Set up 16 macrotiles with a multiple of 4x4 tiles per macrotile. */
       info->mtile_x1 = ALIGN_POT(DIV_ROUND_UP(info->num_tiles_x, 4), 4);
@@ -1101,7 +1117,9 @@ static void pvr_frag_state_stream_init(struct pvr_render_ctx *ctx,
        *  - zload_format is set to a sensible default above, and
        *  - job->depth_clear_value is set to a sensible default in that case.
        */
-      switch (zload_format) {
+      if (PVR_HAS_FEATURE(dev_info, s8xe)) {
+         value.value = fui(depth_clear);
+      } else switch (zload_format) {
       case ROGUE_CR_ZLS_FORMAT_TYPE_F32Z:
       case ROGUE_CR_ZLS_FORMAT_TYPE_F64Z:
          value.value = fui(depth_clear);

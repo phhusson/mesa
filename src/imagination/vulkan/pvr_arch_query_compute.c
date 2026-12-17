@@ -97,7 +97,7 @@ static VkResult pvr_create_compute_query_precomp_program(
    };
    pdsc_patch_compute_shader(p, &args, pds_data);
 
-   query_prog->primary_data_size_dw = pdsc_program_data_size(p);
+   query_prog->primary_data_size_dw = pdsc_program_data_size(p) / sizeof(uint32_t);
    query_prog->primary_num_temps = pdsc_program_temps_used(p);
 
    return VK_SUCCESS;
@@ -167,7 +167,10 @@ static void pvr_write_private_compute_dispatch(
                                           &sub_cmd->compute,
                                           pipeline,
                                           workgroup_size);
-   pvr_arch_compute_generate_fence(cmd_buffer, &sub_cmd->compute, false);
+   /* Do not emit an extra non-deallocating fence here: pvr_arch_cmd_buffer_end_sub_cmd()
+    * immediately emits the deallocating compute fence for PVR_SUB_CMD_TYPE_QUERY, and
+    * two back-to-back CDM PDS fence kernels wedge subsequent VDM/TA jobs on Series8XE.
+    */
 }
 
 static void
