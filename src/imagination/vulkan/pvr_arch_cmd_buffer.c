@@ -10311,6 +10311,12 @@ void PVR_PER_ARCH(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
          break;
 
       case PVR_PIPELINE_STAGE_COMPUTE_BIT:
+         if (pDependencyInfo->imageMemoryBarrierCount > 0 ||
+             pDependencyInfo->memoryBarrierCount > 0) {
+            is_barrier_needed = true;
+            break;
+         }
+
          is_barrier_needed = false;
 
          if (!current_sub_cmd ||
