@@ -870,6 +870,7 @@ pvr_uscgen_tq_frag_coords(nir_builder *b,
 
    assert(layer_props->layer_floats != PVR_INT_COORD_SET_FLOATS_6);
    if (!varying && layer_props->layer_floats == PVR_INT_COORD_SET_FLOATS_4) {
+      coords = nir_fadd(b, coords, nir_imm_vec2(b, 0.5f, 0.5f));
       /* coords.xy = coords.xy * (sh[0], sh[2]) + (sh[1], s[3]) */
       nir_def *mult =
          nir_vec2(b,

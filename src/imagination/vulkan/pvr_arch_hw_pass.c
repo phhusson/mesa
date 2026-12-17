@@ -1827,7 +1827,8 @@ pvr_can_combine_with_render(const struct pvr_device_info *dev_info,
     * attachment.
     */
    if (sp_depth->existing_ds_is_input &&
-       ctx->int_ds_attach->attachment->aspects & VK_IMAGE_ASPECT_STENCIL_BIT) {
+       ((ctx->int_ds_attach->attachment->aspects & VK_IMAGE_ASPECT_STENCIL_BIT) ||
+        PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format_v1))) {
       return false;
    }
 

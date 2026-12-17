@@ -35,6 +35,8 @@ VkResult PVR_PER_ARCH(ppp_state_create)(struct pvr_device *device,
 {
    const uint32_t cache_line_size =
       pvr_get_slc_cache_line_size(&device->pdevice->dev_info);
+   const uint32_t clip_block_size =
+      16U + 16U * (!PVR_HAS_FEATURE(&device->pdevice->dev_info, tile_size_16x16));
    uint32_t ppp_state[3];
    VkResult result;
 
@@ -43,16 +45,8 @@ VkResult PVR_PER_ARCH(ppp_state_create)(struct pvr_device *device,
    }
 
    pvr_csb_pack (&ppp_state[1], TA_STATE_TERMINATE0, term0) {
-      term0.clip_right =
-         DIV_ROUND_UP(
-            width,
-            ROGUE_TA_STATE_TERMINATE0_CLIP_RIGHT_BLOCK_SIZE_IN_PIXELS) -
-         1;
-      term0.clip_bottom =
-         DIV_ROUND_UP(
-            height,
-            ROGUE_TA_STATE_TERMINATE0_CLIP_BOTTOM_BLOCK_SIZE_IN_PIXELS) -
-         1;
+      term0.clip_right = DIV_ROUND_UP(width, clip_block_size) - 1;
+      term0.clip_bottom = DIV_ROUND_UP(height, clip_block_size) - 1;
    }
 
    pvr_csb_pack (&ppp_state[2], TA_STATE_TERMINATE1, term1) {

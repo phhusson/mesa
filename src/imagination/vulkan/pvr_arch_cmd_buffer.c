@@ -1748,7 +1748,22 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
       job->process_empty_tiles = render_pass_info->process_empty_tiles;
    }
 
-   if (!hw_render->requires_frag_pr) {
+   if (!sub_cmd->barrier_load && hw_render->load_op_state) {
+      for (uint32_t i = 0; i < ARRAY_SIZE(job->view_state.view); i++) {
+         STATIC_ASSERT(
+            ARRAY_SIZE(job->view_state.view[0].pr_pds_bgnd_reg_values) ==
+            ARRAY_SIZE(spm_bgobj_state->pds_reg_values));
+         typed_memcpy(job->view_state.view[i].pr_pds_bgnd_reg_values,
+                      spm_bgobj_state->pds_reg_values,
+                      ARRAY_SIZE(spm_bgobj_state->pds_reg_values));
+      }
+      job->requires_spm_scratch_buffer = true;
+      memcpy(job->pr_pbe_reg_words,
+             &spm_eot_state->pbe_reg_words,
+             sizeof(job->pbe_reg_words));
+      job->pr_pds_pixel_event_data_offset =
+         spm_eot_state->pixel_event_program_data_offset;
+   } else if (!hw_render->requires_frag_pr) {
       memcpy(job->pr_pbe_reg_words,
              job->pbe_reg_words,
              sizeof(job->pbe_reg_words));
