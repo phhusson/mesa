@@ -123,7 +123,9 @@ void pvr_physical_device_free_pipeline_cache(
 }
 
 static void pvr_physical_device_get_supported_extensions(
-   struct vk_device_extension_table *extensions, struct pvr_instance* instance)
+   const struct pvr_device_info *const dev_info,
+   struct vk_device_extension_table *extensions,
+   struct pvr_instance *instance)
 {
    *extensions = (struct vk_device_extension_table){
       .KHR_bind_memory2 = true,
@@ -225,7 +227,7 @@ static void pvr_physical_device_get_supported_extensions(
       .EXT_load_store_op_none = true,
       .EXT_map_memory_placed = true,
       .EXT_memory_budget = true,
-      .EXT_non_seamless_cube_map = true,
+      .EXT_non_seamless_cube_map = !PVR_HAS_FEATURE(dev_info, s8xe),
       .EXT_physical_device_drm = true,
       .EXT_primitive_topology_list_restart = true,
       .EXT_private_data = true,
@@ -497,7 +499,7 @@ static void pvr_physical_device_get_supported_features(
       .memoryUnmapReserve = true,
 
       /* VK_EXT_non_seamless_cube_map */
-      .nonSeamlessCubeMap = true,
+      .nonSeamlessCubeMap = !PVR_HAS_FEATURE(dev_info, s8xe),
 
       /* Vulkan 1.3 / VK_EXT_private_data */
       .privateData = true,
@@ -1298,7 +1300,9 @@ VkResult pvr_physical_device_init(struct pvr_physical_device *pdevice,
       goto err_pvr_winsys_destroy;
    }
 
-   pvr_physical_device_get_supported_extensions(&supported_extensions, instance);
+   pvr_physical_device_get_supported_extensions(&pdevice->dev_info,
+                                                &supported_extensions,
+                                                instance);
    pvr_physical_device_get_supported_features(&pdevice->dev_info,
                                               &supported_features);
    if (!pvr_physical_device_get_properties(pdevice, &supported_properties)) {
