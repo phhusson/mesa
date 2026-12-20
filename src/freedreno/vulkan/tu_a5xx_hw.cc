@@ -1297,9 +1297,13 @@ vk_topo_to_primtype(uint32_t topo)
 
 extern "C" unsigned
 tu_a5xx_hw_emit_draw(uint32_t *out, uint32_t prim_type,
-                     uint32_t vertex_count, uint32_t instance_count)
+                     uint32_t vertex_count, uint32_t instance_count,
+                     uint32_t first_vertex, uint32_t first_instance)
 {
    uint32_t *p = out;
+   emit_pkt4(&p, REG_A5XX_VFD_INDEX_OFFSET, 2);
+   *p++ = first_vertex;
+   *p++ = first_instance;
    emit_pkt7(&p, CP_WAIT_FOR_ME, 0);
    emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
    emit_pkt7(&p, CP_DRAW_INDX_OFFSET, 3);
@@ -1315,10 +1319,14 @@ tu_a5xx_hw_emit_draw(uint32_t *out, uint32_t prim_type,
 extern "C" unsigned
 tu_a5xx_hw_emit_draw_indexed(uint32_t *out, uint32_t prim_type,
                              uint32_t index_count, uint32_t instance_count,
+                             int32_t vertex_offset, uint32_t first_instance,
                              uint64_t idx_iova, uint32_t max_indices,
                              bool is_u16)
 {
    uint32_t *p = out;
+   emit_pkt4(&p, REG_A5XX_VFD_INDEX_OFFSET, 2);
+   *p++ = (uint32_t)vertex_offset;
+   *p++ = first_instance;
    emit_pkt7(&p, CP_WAIT_FOR_ME, 0);
    emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
    emit_pkt7(&p, CP_DRAW_INDX_OFFSET, 7);

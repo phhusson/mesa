@@ -870,8 +870,7 @@ tu_a5xx_lower_vk_resource_index(nir_builder *b, nir_intrinsic_instr *intr,
    }
 
    if (intr->intrinsic == nir_intrinsic_load_base_global_invocation_id ||
-       intr->intrinsic == nir_intrinsic_load_base_workgroup_id ||
-       intr->intrinsic == nir_intrinsic_load_first_vertex) {
+       intr->intrinsic == nir_intrinsic_load_base_workgroup_id) {
       b->cursor = nir_before_instr(&intr->instr);
       nir_def *zero = nir_imm_zero(b, intr->def.num_components, intr->def.bit_size);
       nir_def_rewrite_uses(&intr->def, zero);
@@ -965,8 +964,9 @@ tu_a5xx_CreateComputePipelines(VkDevice _device,
       pipe->cs_variant = v;
 
       uint32_t bin_bytes = v->info.sizedwords * 4;
+      uint32_t alloc_bytes = MAX2(bin_bytes, v->info.size);
       res = tu_suballoc_bo_alloc(&pipe->cs_binary_bo, &device->pipeline_suballoc,
-                                 bin_bytes, 128);
+                                 alloc_bytes, 128);
       if (res != VK_SUCCESS) {
          ir3_shader_destroy(shader);
          vk_object_base_finish(&pipe->base);
@@ -974,8 +974,12 @@ tu_a5xx_CreateComputePipelines(VkDevice _device,
          return res;
       }
 
-      void *map = tu_suballoc_bo_map(&pipe->cs_binary_bo);
+      uint8_t *map = (uint8_t *)tu_suballoc_bo_map(&pipe->cs_binary_bo);
       memcpy(map, v->bin, bin_bytes);
+      if (v->constant_data_size > 0 && v->constant_data) {
+         memcpy(map + v->info.constant_data_offset, v->constant_data,
+                v->constant_data_size);
+      }
 
       pipe->cs_hw_prog.shader_iova = pipe->cs_binary_bo.iova;
       pipe->cs_hw_prog.instrlen = v->instrlen;
@@ -1083,6 +1087,7 @@ tu_a5xx_CmdBindDescriptorSets(VkCommandBuffer commandBuffer,
 static void
 tu_a5xx_emit_ubo_ranges(struct tu_cs *cs,
                         const struct ir3_shader_variant *v,
+                        uint64_t shader_bo_iova,
                         int stage,
                         const uint64_t *ubo_addrs,
                         const uint32_t *ubo_sizes,
@@ -1166,9 +1171,10 @@ tu_a5xx_emit_cs_common(struct tu_cmd_buffer *cmd,
       if (ubo_count > 0) {
          unsigned undw = tu_a5xx_hw_emit_ubos(tmp, 2, ubo_count, ubo_addrs, ubo_sizes);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, undw);
-         tu_a5xx_emit_ubo_ranges(&cmd->cs, pipe->cs_variant, 2,
-                                 ubo_addrs, ubo_sizes, ubo_count);
       }
+      tu_a5xx_emit_ubo_ranges(&cmd->cs, pipe->cs_variant,
+                              pipe->cs_binary_bo.iova, 2,
+                              ubo_addrs, ubo_sizes, ubo_count);
    }
 
    /* Upload CS driver params (num_work_groups, local_group_size, etc.) */
@@ -1341,6 +1347,21 @@ tu_a5xx_GetImageMemoryRequirements(VkDevice _device, VkImage _image,
    pMemoryRequirements->memoryTypeBits = 1;
 }
 
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_GetImageSubresourceLayout(VkDevice _device,
+                                  VkImage _image,
+                                  const VkImageSubresource *pSubresource,
+                                  VkSubresourceLayout *pLayout)
+{
+   VK_FROM_HANDLE(tu_a5xx_image, img, _image);
+   memset(pLayout, 0, sizeof(*pLayout));
+   pLayout->offset = 0;
+   pLayout->size = img->size;
+   pLayout->rowPitch = img->pitch;
+   pLayout->arrayPitch = img->size;
+   pLayout->depthPitch = img->size;
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL
 tu_a5xx_BindImageMemory(VkDevice _device, VkImage _image,
                         VkDeviceMemory _memory, VkDeviceSize memoryOffset)
@@ -1348,6 +1369,27 @@ tu_a5xx_BindImageMemory(VkDevice _device, VkImage _image,
    VK_FROM_HANDLE(tu_a5xx_image, img, _image);
    VK_FROM_HANDLE(tu_device_memory, mem, _memory);
    img->iova = mem->bo->iova + memoryOffset;
+   return VK_SUCCESS;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_GetImageMemoryRequirements2(VkDevice _device,
+                                    const VkImageMemoryRequirementsInfo2 *pInfo,
+                                    VkMemoryRequirements2 *pMemoryRequirements)
+{
+   tu_a5xx_GetImageMemoryRequirements(_device, pInfo->image,
+                                      &pMemoryRequirements->memoryRequirements);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+tu_a5xx_BindImageMemory2(VkDevice _device,
+                         uint32_t bindInfoCount,
+                         const VkBindImageMemoryInfo *pBindInfos)
+{
+   for (uint32_t i = 0; i < bindInfoCount; i++) {
+      tu_a5xx_BindImageMemory(_device, pBindInfos[i].image,
+                              pBindInfos[i].memory, pBindInfos[i].memoryOffset);
+   }
    return VK_SUCCESS;
 }
 
@@ -1573,15 +1615,21 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
          }
 
          uint32_t bin_bytes = v->info.sizedwords * 4;
+         uint32_t alloc_bytes = MAX2(bin_bytes, v->info.size);
          struct tu_suballoc_bo *bo = (st->stage == VK_SHADER_STAGE_VERTEX_BIT)
             ? &pipe->vs_binary_bo : &pipe->fs_binary_bo;
-         res = tu_suballoc_bo_alloc(bo, &device->pipeline_suballoc, bin_bytes, 128);
+         res = tu_suballoc_bo_alloc(bo, &device->pipeline_suballoc, alloc_bytes, 128);
          if (res != VK_SUCCESS) {
             ir3_shader_destroy(sh);
             tu_a5xx_DestroyPipeline(_device, tu_a5xx_pipeline_to_handle(pipe), pAllocator);
             return res;
          }
-         memcpy(tu_suballoc_bo_map(bo), v->bin, bin_bytes);
+         uint8_t *map = (uint8_t *)tu_suballoc_bo_map(bo);
+         memcpy(map, v->bin, bin_bytes);
+         if (v->constant_data_size > 0 && v->constant_data) {
+            memcpy(map + v->info.constant_data_offset, v->constant_data,
+                   v->constant_data_size);
+         }
 
          struct tu_a5xx_gfx_stage *gs = (st->stage == VK_SHADER_STAGE_VERTEX_BIT)
             ? &pipe->gfx_hw_prog.vs : &pipe->gfx_hw_prog.fs;
@@ -1770,6 +1818,7 @@ tu_a5xx_CmdSetScissor(VkCommandBuffer commandBuffer,
 static void
 tu_a5xx_emit_ubo_ranges(struct tu_cs *cs,
                         const struct ir3_shader_variant *v,
+                        uint64_t shader_bo_iova,
                         int stage,
                         const uint64_t *ubo_addrs,
                         const uint32_t *ubo_sizes,
@@ -1783,16 +1832,25 @@ tu_a5xx_emit_ubo_ranges(struct tu_cs *cs,
    for (uint32_t r = 0; r < us->num_enabled; r++) {
       const struct ir3_ubo_range *rng = &us->range[r];
       uint32_t blk = rng->ubo.block;
-      if (rng->ubo.bindless || blk >= ubo_count || !ubo_addrs[blk])
+      uint64_t base_iova = 0;
+      uint32_t blk_size = 0;
+      if (v->constant_data_size > 0 && blk == const_state->consts_ubo.idx) {
+         base_iova = shader_bo_iova + v->info.constant_data_offset;
+         blk_size = v->constant_data_size;
+      } else if (!rng->ubo.bindless && blk < ubo_count && ubo_addrs[blk]) {
+         base_iova = ubo_addrs[blk];
+         blk_size = ubo_sizes[blk];
+      } else {
          continue;
-      if (rng->start >= ubo_sizes[blk])
+      }
+      if (rng->start >= blk_size)
          continue;
       uint32_t sz_bytes = rng->end - rng->start;
       uint32_t num_vec4 = sz_bytes / 16u;
       if (num_vec4 == 0)
          continue;
       unsigned ndw = tu_a5xx_hw_emit_const_bo(
-         tmp, stage, rng->offset / 16u, num_vec4, ubo_addrs[blk] + rng->start);
+         tmp, stage, rng->offset / 16u, num_vec4, base_iova + rng->start);
       tu_a5xx_emit_dwords(cs, tmp, ndw);
    }
 }
@@ -1909,38 +1967,66 @@ tu_a5xx_emit_vfd_if_needed(struct tu_cs *cs,
 }
 
 static void
+tu_a5xx_emit_vs_driver_params(struct tu_cs *cs,
+                              const struct ir3_shader_variant *v,
+                              uint32_t vtxid_base, uint32_t instid_base,
+                              bool is_indexed)
+{
+   if (!v)
+      return;
+   const struct ir3_const_state *const_state = ir3_const_state(v);
+   if (const_state->num_driver_params == 0)
+      return;
+   struct ir3_driver_params_vs dp = {};
+   dp.vtxid_base = vtxid_base;
+   dp.instid_base = instid_base;
+   dp.is_indexed_draw = is_indexed ? ~0u : 0u;
+   uint32_t dp_dwords = ALIGN_POT(const_state->num_driver_params, 4u);
+   uint32_t dp_off =
+      const_state->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4 * 4;
+   uint32_t dp_vals[64] = {};
+   memcpy(dp_vals, &dp, MIN2(sizeof(dp), (size_t)dp_dwords * 4u));
+   uint32_t dp_buf[3 + 64];
+   unsigned dndw = tu_a5xx_hw_emit_gfx_consts(
+      dp_buf, false, dp_off, dp_dwords, dp_vals);
+   tu_a5xx_emit_dwords(cs, dp_buf, dndw);
+}
+
+static void
 tu_a5xx_emit_gfx_ubos(struct tu_cs *cs, struct tu_a5xx_cmd_state *st)
 {
-   if (!st->layout)
-      return;
    uint64_t ubo_addrs[TU_A5XX_MAX_UBOS] = {};
    uint32_t ubo_sizes[TU_A5XX_MAX_UBOS] = {};
    unsigned ubo_count = 0;
-   for (uint32_t s = 0; s < st->layout->set_count; s++) {
-      struct tu_a5xx_descriptor_set *ds = st->sets[s];
-      if (!ds)
-         continue;
-      uint32_t base = st->layout->set_ubo_offset[s];
-      for (uint32_t b = 0; b < ds->ubo_count; b++) {
-         if (base + b < TU_A5XX_MAX_UBOS) {
-            ubo_addrs[base + b] = ds->ubo_addrs[b];
-            ubo_sizes[base + b] = ds->ubo_sizes[b];
-            if (base + b + 1 > ubo_count)
-               ubo_count = base + b + 1;
+   if (st->layout) {
+      for (uint32_t s = 0; s < st->layout->set_count; s++) {
+         struct tu_a5xx_descriptor_set *ds = st->sets[s];
+         if (!ds)
+            continue;
+         uint32_t base = st->layout->set_ubo_offset[s];
+         for (uint32_t b = 0; b < ds->ubo_count; b++) {
+            if (base + b < TU_A5XX_MAX_UBOS) {
+               ubo_addrs[base + b] = ds->ubo_addrs[b];
+               ubo_sizes[base + b] = ds->ubo_sizes[b];
+               if (base + b + 1 > ubo_count)
+                  ubo_count = base + b + 1;
+            }
          }
       }
    }
-   if (ubo_count == 0)
-      return;
-   uint32_t tmp[128];
-   unsigned ndw = tu_a5xx_hw_emit_ubos(tmp, 0, ubo_count, ubo_addrs, ubo_sizes);
-   tu_a5xx_emit_dwords(cs, tmp, ndw);
-   ndw = tu_a5xx_hw_emit_ubos(tmp, 1, ubo_count, ubo_addrs, ubo_sizes);
-   tu_a5xx_emit_dwords(cs, tmp, ndw);
+   if (ubo_count > 0) {
+      uint32_t tmp[128];
+      unsigned ndw = tu_a5xx_hw_emit_ubos(tmp, 0, ubo_count, ubo_addrs, ubo_sizes);
+      tu_a5xx_emit_dwords(cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_ubos(tmp, 1, ubo_count, ubo_addrs, ubo_sizes);
+      tu_a5xx_emit_dwords(cs, tmp, ndw);
+   }
    if (st->gfx_pipeline) {
-      tu_a5xx_emit_ubo_ranges(cs, st->gfx_pipeline->vs_variant, 0,
+      tu_a5xx_emit_ubo_ranges(cs, st->gfx_pipeline->vs_variant,
+                              st->gfx_pipeline->vs_binary_bo.iova, 0,
                               ubo_addrs, ubo_sizes, ubo_count);
-      tu_a5xx_emit_ubo_ranges(cs, st->gfx_pipeline->fs_variant, 1,
+      tu_a5xx_emit_ubo_ranges(cs, st->gfx_pipeline->fs_variant,
+                              st->gfx_pipeline->fs_binary_bo.iova, 1,
                               ubo_addrs, ubo_sizes, ubo_count);
    }
 }
@@ -1979,8 +2065,63 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
       st->vtx_dirty = false;
    }
    tu_a5xx_emit_gfx_ubos(&cmd->cs, st);
+   tu_a5xx_emit_vs_driver_params(&cmd->cs, pipe->vs_variant,
+                                 firstVertex, firstInstance, false);
 
-   unsigned ndw = tu_a5xx_hw_emit_draw(tmp, pipe->topology, vertexCount, instanceCount);
+   unsigned ndw = tu_a5xx_hw_emit_draw(tmp, pipe->topology, vertexCount,
+                                       instanceCount, firstVertex, firstInstance);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdCopyImage(VkCommandBuffer commandBuffer,
+                     VkImage srcImage, VkImageLayout srcLayout,
+                     VkImage dstImage, VkImageLayout dstLayout,
+                     uint32_t regionCount, const VkImageCopy *pRegions)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_a5xx_image, src, srcImage);
+   VK_FROM_HANDLE(tu_a5xx_image, dst, dstImage);
+   uint32_t tmp[8];
+   for (uint32_t r = 0; r < regionCount; r++) {
+      const VkImageCopy *rg = &pRegions[r];
+      for (uint32_t y = 0; y < rg->extent.height; y++) {
+         uint64_t sa = src->iova + (uint64_t)(rg->srcOffset.y + y) * src->pitch +
+                       (uint64_t)rg->srcOffset.x * 4u;
+         uint64_t da = dst->iova + (uint64_t)(rg->dstOffset.y + y) * dst->pitch +
+                       (uint64_t)rg->dstOffset.x * 4u;
+         for (uint32_t x = 0; x < rg->extent.width; x++) {
+            unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, da + x * 4u, sa + x * 4u);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         }
+      }
+   }
+   unsigned ndw = tu_a5xx_hw_emit_wfi(tmp);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdCopyImage2(VkCommandBuffer commandBuffer,
+                      const VkCopyImageInfo2 *pInfo)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_a5xx_image, src, pInfo->srcImage);
+   VK_FROM_HANDLE(tu_a5xx_image, dst, pInfo->dstImage);
+   uint32_t tmp[8];
+   for (uint32_t r = 0; r < pInfo->regionCount; r++) {
+      const VkImageCopy2 *rg = &pInfo->pRegions[r];
+      for (uint32_t y = 0; y < rg->extent.height; y++) {
+         uint64_t sa = src->iova + (uint64_t)(rg->srcOffset.y + y) * src->pitch +
+                       (uint64_t)rg->srcOffset.x * 4u;
+         uint64_t da = dst->iova + (uint64_t)(rg->dstOffset.y + y) * dst->pitch +
+                       (uint64_t)rg->dstOffset.x * 4u;
+         for (uint32_t x = 0; x < rg->extent.width; x++) {
+            unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, da + x * 4u, sa + x * 4u);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         }
+      }
+   }
+   unsigned ndw = tu_a5xx_hw_emit_wfi(tmp);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
 
@@ -2030,6 +2171,79 @@ tu_a5xx_CmdCopyImageToBuffer(VkCommandBuffer commandBuffer,
 
    for (uint32_t r = 0; r < regionCount; r++) {
       const VkBufferImageCopy *rg = &pRegions[r];
+      uint32_t row_len = rg->bufferRowLength ? rg->bufferRowLength : rg->imageExtent.width;
+      uint32_t dst_pitch = row_len * 4u;
+      for (uint32_t y = 0; y < rg->imageExtent.height; y++) {
+         uint64_t sa = src->iova + (uint64_t)(rg->imageOffset.y + y) * src->pitch +
+                       (uint64_t)rg->imageOffset.x * 4u;
+         uint64_t da = dst->vk.device_address + rg->bufferOffset + (uint64_t)y * dst_pitch;
+         for (uint32_t x = 0; x < rg->imageExtent.width; x++) {
+            unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, da + x * 4u, sa + x * 4u);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         }
+      }
+   }
+   unsigned ndw = tu_a5xx_hw_emit_wfi(tmp);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdCopyBuffer2(VkCommandBuffer commandBuffer,
+                       const VkCopyBufferInfo2 *pInfo)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_buffer, src, pInfo->srcBuffer);
+   VK_FROM_HANDLE(tu_buffer, dst, pInfo->dstBuffer);
+   uint32_t tmp[8];
+   for (uint32_t r = 0; r < pInfo->regionCount; r++) {
+      uint64_t sa = src->vk.device_address + pInfo->pRegions[r].srcOffset;
+      uint64_t da = dst->vk.device_address + pInfo->pRegions[r].dstOffset;
+      uint64_t sz = pInfo->pRegions[r].size & ~3ull;
+      for (uint64_t off = 0; off < sz; off += 4) {
+         unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, da + off, sa + off);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      }
+   }
+   unsigned ndw = tu_a5xx_hw_emit_wfi(tmp);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
+                              const VkCopyBufferToImageInfo2 *pInfo)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_buffer, src, pInfo->srcBuffer);
+   VK_FROM_HANDLE(tu_a5xx_image, dst, pInfo->dstImage);
+   uint32_t tmp[8];
+   for (uint32_t r = 0; r < pInfo->regionCount; r++) {
+      const VkBufferImageCopy2 *rg = &pInfo->pRegions[r];
+      uint32_t row_len = rg->bufferRowLength ? rg->bufferRowLength : rg->imageExtent.width;
+      uint32_t src_pitch = row_len * 4u;
+      for (uint32_t y = 0; y < rg->imageExtent.height; y++) {
+         uint64_t sa = src->vk.device_address + rg->bufferOffset + (uint64_t)y * src_pitch;
+         uint64_t da = dst->iova + (uint64_t)(rg->imageOffset.y + y) * dst->pitch +
+                       (uint64_t)rg->imageOffset.x * 4u;
+         for (uint32_t x = 0; x < rg->imageExtent.width; x++) {
+            unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, da + x * 4u, sa + x * 4u);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         }
+      }
+   }
+   unsigned ndw = tu_a5xx_hw_emit_wfi(tmp);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
+                              const VkCopyImageToBufferInfo2 *pInfo)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_a5xx_image, src, pInfo->srcImage);
+   VK_FROM_HANDLE(tu_buffer, dst, pInfo->dstBuffer);
+   uint32_t tmp[8];
+   for (uint32_t r = 0; r < pInfo->regionCount; r++) {
+      const VkBufferImageCopy2 *rg = &pInfo->pRegions[r];
       uint32_t row_len = rg->bufferRowLength ? rg->bufferRowLength : rg->imageExtent.width;
       uint32_t dst_pitch = row_len * 4u;
       for (uint32_t y = 0; y < rg->imageExtent.height; y++) {
@@ -2104,6 +2318,8 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
       st->vtx_dirty = false;
    }
    tu_a5xx_emit_gfx_ubos(&cmd->cs, st);
+   tu_a5xx_emit_vs_driver_params(&cmd->cs, pipe->vs_variant,
+                                 (uint32_t)vertexOffset, firstInstance, true);
 
    bool is_u16 = (st->idx_type == VK_INDEX_TYPE_UINT16);
    uint32_t elem_sz = is_u16 ? 2u : 4u;
@@ -2113,7 +2329,7 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
       : 0;
    unsigned ndw = tu_a5xx_hw_emit_draw_indexed(
       tmp, pipe->topology, indexCount, instanceCount,
-      idx_iova, max_indices, is_u16);
+      vertexOffset, firstInstance, idx_iova, max_indices, is_u16);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
 
@@ -2129,8 +2345,13 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->CmdFillBuffer = tu_a5xx_CmdFillBuffer;
    dispatch_table->CmdUpdateBuffer = tu_a5xx_CmdUpdateBuffer;
    dispatch_table->CmdCopyBuffer = tu_a5xx_CmdCopyBuffer;
+   dispatch_table->CmdCopyBuffer2 = tu_a5xx_CmdCopyBuffer2;
+   dispatch_table->CmdCopyImage = tu_a5xx_CmdCopyImage;
+   dispatch_table->CmdCopyImage2 = tu_a5xx_CmdCopyImage2;
    dispatch_table->CmdCopyBufferToImage = tu_a5xx_CmdCopyBufferToImage;
+   dispatch_table->CmdCopyBufferToImage2 = tu_a5xx_CmdCopyBufferToImage2;
    dispatch_table->CmdCopyImageToBuffer = tu_a5xx_CmdCopyImageToBuffer;
+   dispatch_table->CmdCopyImageToBuffer2 = tu_a5xx_CmdCopyImageToBuffer2;
    dispatch_table->CmdClearColorImage = tu_a5xx_CmdClearColorImage;
    dispatch_table->CreateDescriptorSetLayout = tu_a5xx_CreateDescriptorSetLayout;
    dispatch_table->DestroyDescriptorSetLayout = tu_a5xx_DestroyDescriptorSetLayout;
@@ -2148,7 +2369,10 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->CreateImage = tu_a5xx_CreateImage;
    dispatch_table->DestroyImage = tu_a5xx_DestroyImage;
    dispatch_table->GetImageMemoryRequirements = tu_a5xx_GetImageMemoryRequirements;
+   dispatch_table->GetImageMemoryRequirements2 = tu_a5xx_GetImageMemoryRequirements2;
+   dispatch_table->GetImageSubresourceLayout = tu_a5xx_GetImageSubresourceLayout;
    dispatch_table->BindImageMemory = tu_a5xx_BindImageMemory;
+   dispatch_table->BindImageMemory2 = tu_a5xx_BindImageMemory2;
    dispatch_table->CreateImageView = tu_a5xx_CreateImageView;
    dispatch_table->DestroyImageView = tu_a5xx_DestroyImageView;
    dispatch_table->CreateRenderPass = tu_a5xx_CreateRenderPass;
