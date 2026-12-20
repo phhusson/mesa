@@ -119,6 +119,11 @@ unsigned tu_a5xx_hw_emit_cs_dispatch(uint32_t *out,
                                      const uint32_t local_size[3],
                                      uint32_t x, uint32_t y, uint32_t z);
 
+/* Emit compute NDRANGE + CP_EXEC_CS_INDIRECT + WFI. */
+unsigned tu_a5xx_hw_emit_cs_dispatch_indirect(uint32_t *out,
+                                              const uint32_t local_size[3],
+                                              uint64_t indirect_iova);
+
 /* Emit sysmem (bypass) renderpass begin state for a single linear RGBA8 RT. */
 unsigned tu_a5xx_hw_emit_sysmem_prep(uint32_t *out, uint32_t num_sp_cores,
                                      uint32_t width, uint32_t height,
