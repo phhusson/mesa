@@ -189,6 +189,13 @@ tu_a5xx_hw_emit_cs_program(uint32_t *out, const struct tu_a5xx_cs_prog *prog)
    emit_pkt4(&p, REG_A5XX_SP_SP_CNTL, 1);
    *p++ = 0x00000000;
 
+   emit_pkt4(&p, REG_A5XX_UCHE_CACHE_INVALIDATE_MIN, 5);
+   *p++ = 0x00000000;
+   *p++ = 0x00000000;
+   *p++ = 0x00000000;
+   *p++ = 0x00000000;
+   *p++ = 0x00000012;
+
    emit_pkt4(&p, REG_A5XX_HLSQ_CONTROL_0_REG, 1);
    *p++ = A5XX_HLSQ_CONTROL_0_REG_FSTHREADSIZE(TWO_QUADS) |
           A5XX_HLSQ_CONTROL_0_REG_CSTHREADSIZE(thrsz) |
@@ -357,6 +364,26 @@ tu_a5xx_hw_emit_ubos(uint32_t *out, int stage, unsigned count,
       *p++ = dw;
    }
 
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_const_bo(uint32_t *out, int stage,
+                         uint32_t dst_vec4_off, uint32_t num_vec4,
+                         uint64_t iova)
+{
+   uint32_t *p = out;
+   enum a4xx_state_block sb = stage == 2 ? SB4_CS_SHADER
+                            : stage == 1 ? SB4_FS_SHADER
+                            : SB4_VS_SHADER;
+   emit_pkt7(&p, CP_LOAD_STATE4, 3);
+   *p++ = CP_LOAD_STATE4_0_DST_OFF(dst_vec4_off) |
+          CP_LOAD_STATE4_0_STATE_SRC(SS4_INDIRECT) |
+          CP_LOAD_STATE4_0_STATE_BLOCK(sb) |
+          CP_LOAD_STATE4_0_NUM_UNIT(num_vec4);
+   *p++ = (uint32_t)(iova & 0xffffffffu) |
+          CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS);
+   *p++ = (uint32_t)(iova >> 32);
    return (unsigned)(p - out);
 }
 
