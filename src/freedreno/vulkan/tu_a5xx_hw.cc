@@ -297,6 +297,70 @@ tu_a5xx_hw_emit_cs_ssbos(uint32_t *out, unsigned count,
 }
 
 extern "C" unsigned
+tu_a5xx_hw_emit_ubos(uint32_t *out, int stage, unsigned count,
+                     const uint64_t *addrs, const uint32_t *sizes_bytes)
+{
+   if (count == 0)
+      return 0;
+
+   uint32_t *p = out;
+   enum a4xx_state_block sb;
+   uint32_t addr_dst_off, size_dst_off;
+   if (stage == 2) {
+      sb = SB4_CS_UBO;
+      addr_dst_off = 0;
+      size_dst_off = 0;
+   } else if (stage == 1) {
+      sb = SB4_UBO;
+      addr_dst_off = 80;
+      size_dst_off = 16;
+   } else {
+      sb = SB4_UBO;
+      addr_dst_off = 0;
+      size_dst_off = 0;
+   }
+
+   /* Base addresses */
+   emit_pkt7(&p, CP_LOAD_STATE4, 3 + 2 * count);
+   *p++ = CP_LOAD_STATE4_0_DST_OFF(addr_dst_off) |
+          CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
+          CP_LOAD_STATE4_0_STATE_BLOCK(sb) |
+          CP_LOAD_STATE4_0_NUM_UNIT(count);
+   *p++ = CP_LOAD_STATE4_1_STATE_TYPE(ST4_UBO) |
+          CP_LOAD_STATE4_1_EXT_SRC_ADDR(0);
+   *p++ = CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0);
+   for (unsigned i = 0; i < count; i++) {
+      *p++ = (uint32_t)(addrs[i] & 0xffffffffu);
+      *p++ = (uint32_t)(addrs[i] >> 32);
+   }
+
+   /* Sizes in 16-bit vec4 counts, 4 UBOs per unit */
+   unsigned size_units = (count + 3u) / 4u;
+   emit_pkt7(&p, CP_LOAD_STATE4, 3 + 2 * size_units);
+   *p++ = CP_LOAD_STATE4_0_DST_OFF(size_dst_off) |
+          CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
+          CP_LOAD_STATE4_0_STATE_BLOCK(sb) |
+          CP_LOAD_STATE4_0_NUM_UNIT(size_units);
+   *p++ = CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS) |
+          CP_LOAD_STATE4_1_EXT_SRC_ADDR(0);
+   *p++ = CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0);
+   for (unsigned i = 0; i < size_units * 2; i++) {
+      uint32_t dw = 0;
+      for (unsigned j = 0; j < 2; j++) {
+         unsigned idx = i * 2 + j;
+         if (idx < count && addrs[idx] != 0) {
+            uint32_t vec4s = (sizes_bytes[idx] + 15u) / 16u;
+            if (vec4s > 0xffffu) vec4s = 0xffffu;
+            dw |= vec4s << (j * 16);
+         }
+      }
+      *p++ = dw;
+   }
+
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
 tu_a5xx_hw_emit_cs_consts(uint32_t *out, uint32_t regid,
                           uint32_t sizedwords, const uint32_t *dwords)
 {

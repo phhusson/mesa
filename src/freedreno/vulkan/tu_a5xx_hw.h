@@ -99,6 +99,11 @@ unsigned tu_a5xx_hw_emit_cs_ssbos(uint32_t *out, unsigned count,
                                   const uint64_t *addrs,
                                   const uint32_t *sizes_bytes);
 
+/* Emit UBO descriptors (stage: 0=VS, 1=FS, 2=CS). */
+unsigned tu_a5xx_hw_emit_ubos(uint32_t *out, int stage, unsigned count,
+                              const uint64_t *addrs,
+                              const uint32_t *sizes_bytes);
+
 /* Emit compute constants directly via CP_LOAD_STATE4. */
 unsigned tu_a5xx_hw_emit_cs_consts(uint32_t *out, uint32_t regid,
                                    uint32_t sizedwords,
