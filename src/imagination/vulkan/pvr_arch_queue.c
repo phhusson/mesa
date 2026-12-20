@@ -460,6 +460,20 @@ static VkResult pvr_process_transfer_cmds(struct pvr_device *device,
 
    pvr_update_job_syncs(device, queue, sync, PVR_JOB_TYPE_TRANSFER);
 
+   /* Wait for transfer completion before subsequent sub-commands proceed.
+    * Without this, back-to-back resolve_image tests (e.g.
+    * diff_layout_copy_before_resolving followed by
+    * layer_copy_before_resolving) observe solid black (0,0,0,255) output on
+    * GE8320 even though the intermediate multisample copy passes.
+    */
+   if (!list_is_empty(sub_cmd->transfer_cmds)) {
+      result = vk_sync_wait(&device->vk,
+                            sync,
+                            0,
+                            VK_SYNC_WAIT_COMPLETE,
+                            UINT64_MAX);
+   }
+
    return result;
 }
 
