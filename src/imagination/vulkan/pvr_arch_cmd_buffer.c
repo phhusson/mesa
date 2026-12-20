@@ -6585,8 +6585,11 @@ static void pvr_compute_update_kernel(
    assert(coeff_regs <= max_coeffs);
 
    /* Allocation starvation - force one workgroup per cluster. */
-   if (cs_data->cs.global_shmem && work_size > ROGUE_MAX_INSTANCES_PER_TASK)
+   if (cs_data->cs.global_shmem && work_size > ROGUE_MAX_INSTANCES_PER_TASK) {
       coeff_regs = MAX2(coeff_regs, max_coeffs);
+      if (coeff_regs < 8176U)
+         coeff_regs = 8176U;
+   }
 
    info.usc_common_size =
       DIV_ROUND_UP(PVR_DW_TO_BYTES(coeff_regs),
@@ -9567,6 +9570,29 @@ void PVR_PER_ARCH(CmdEndRenderPass2)(VkCommandBuffer commandBuffer,
 
    state->render_pass_info.attachments = attachments;
    state->render_pass_info.clear_values = clear_values;
+
+   /* Order subsequent transfers/compute/renders after this render pass so
+    * external subpass dependencies (VK_SUBPASS_EXTERNAL) are honoured.
+    */
+   if (cmd_buffer->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY) {
+      const VkMemoryBarrier2 barrier = {
+         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+         .srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT |
+                         VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+         .srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
+                          VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+         .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+         .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT |
+                          VK_ACCESS_2_MEMORY_WRITE_BIT,
+      };
+      const VkDependencyInfo dep = {
+         .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+         .memoryBarrierCount = 1,
+         .pMemoryBarriers = &barrier,
+      };
+
+      PVR_PER_ARCH(CmdPipelineBarrier2)(commandBuffer, &dep);
+   }
 }
 
 static VkResult
