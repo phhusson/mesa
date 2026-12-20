@@ -397,10 +397,10 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
    props->maxCombinedClipAndCullDistances = 8;
    props->discreteQueuePriorities = 2;
    props->pointSizeRange[0] = 1.0f;
-   props->pointSizeRange[1] = 4092.0f;
+   props->pointSizeRange[1] = 1.0f;
    props->lineWidthRange[0] = 1.0f;
    props->lineWidthRange[1] = 1.0f;
-   props->pointSizeGranularity = 0.0625f;
+   props->pointSizeGranularity = 0.0f;
    props->lineWidthGranularity = 0.0f;
    props->strictLines = true;
    props->standardSampleLocations = true;
@@ -1126,6 +1126,32 @@ tu_a5xx_CmdDispatch(VkCommandBuffer commandBuffer,
          tu_a5xx_emit_dwords(&cmd->cs, tmp, undw);
          tu_a5xx_emit_ubo_ranges(&cmd->cs, pipe->cs_variant, 2,
                                  ubo_addrs, ubo_sizes, ubo_count);
+      }
+   }
+
+   /* Upload CS driver params (num_work_groups, local_group_size, etc.) */
+   {
+      const struct ir3_shader_variant *v = pipe->cs_variant;
+      const struct ir3_const_state *const_state = ir3_const_state(v);
+      if (const_state->num_driver_params > 0) {
+         struct ir3_driver_params_cs dp = {};
+         dp.num_work_groups_x = groupCountX;
+         dp.num_work_groups_y = groupCountY;
+         dp.num_work_groups_z = groupCountZ;
+         dp.work_dim = 3;
+         dp.subgroup_size = 32;
+         dp.local_group_size_x = pipe->cs_hw_prog.local_size[0];
+         dp.local_group_size_y = pipe->cs_hw_prog.local_size[1];
+         dp.local_group_size_z = pipe->cs_hw_prog.local_size[2];
+         uint32_t dp_dwords = ALIGN_POT(const_state->num_driver_params, 4u);
+         uint32_t dp_off =
+            const_state->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4 * 4;
+         uint32_t dp_buf[3 + 16];
+         uint32_t dp_vals[16] = {};
+         memcpy(dp_vals, &dp, MIN2(sizeof(dp), (size_t)dp_dwords * 4u));
+         unsigned dndw = tu_a5xx_hw_emit_cs_consts(
+            dp_buf, dp_off, dp_dwords, dp_vals);
+         tu_a5xx_emit_dwords(&cmd->cs, dp_buf, dndw);
       }
    }
 
