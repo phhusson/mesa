@@ -605,7 +605,11 @@ lower_shuffle(nir_builder *b,
 
    nir_store_deref(b, deref_invoc, value, 1);
 
-   /* Load the value from the specified invocation. */
+   /* Load the value from the specified invocation.  Relative shuffles
+    * (shuffle_up/shuffle_down) can underflow/overflow index; mask to the
+    * subgroup range so the lookup cannot fault or hang the shader.
+    */
+   index = nir_iand_imm(b, index, ROGUE_MAX_INSTANCES_PER_TASK - 1);
    nir_def *invoc_index = nir_iadd(b, subgroup_base, index);
 
    deref_invoc = nir_build_deref_array(b, deref, invoc_index);
