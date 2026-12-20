@@ -190,6 +190,8 @@ struct tu_a5xx_cmd_state {
    struct tu_a5xx_pipeline *compute_pipeline;
    struct tu_a5xx_pipeline *gfx_pipeline;
    struct tu_a5xx_descriptor_set *sets[TU_A5XX_MAX_SETS];
+   uint32_t set_dyn_offsets[TU_A5XX_MAX_SETS][TU_A5XX_MAX_SSBOS + TU_A5XX_MAX_UBOS];
+   uint32_t set_dyn_counts[TU_A5XX_MAX_SETS];
    struct tu_a5xx_pipeline_layout *layout;
    struct tu_a5xx_framebuffer *fb;
    bool cs_dirty;
@@ -203,6 +205,7 @@ struct tu_a5xx_cmd_state {
    uint64_t idx_buf_iova;
    uint64_t idx_buf_size;
    VkIndexType idx_type;
+   uint32_t indirect_seq;
 };
 
 static simple_mtx_t tu_a5xx_state_mtx = SIMPLE_MTX_INITIALIZER;
@@ -1051,12 +1054,29 @@ tu_a5xx_CmdBindDescriptorSets(VkCommandBuffer commandBuffer,
    struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
    VK_FROM_HANDLE(tu_a5xx_pipeline_layout, pl, layout);
    st->layout = pl;
+   uint32_t dyn_idx = 0;
    for (uint32_t i = 0; i < descriptorSetCount; i++) {
       uint32_t s = firstSet + i;
       if (s >= TU_A5XX_MAX_SETS)
          break;
       VK_FROM_HANDLE(tu_a5xx_descriptor_set, ds, pDescriptorSets[i]);
       st->sets[s] = ds;
+      st->set_dyn_counts[s] = 0;
+      if (ds && ds->layout) {
+         for (uint32_t b = 0; b < ds->layout->binding_count; b++) {
+            VkDescriptorType t = ds->layout->bindings[b].type;
+            if (t == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
+                t == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
+               for (uint32_t c = 0; c < ds->layout->bindings[b].count; c++) {
+                  if (dyn_idx < dynamicOffsetCount &&
+                      st->set_dyn_counts[s] < ARRAY_SIZE(st->set_dyn_offsets[s])) {
+                     st->set_dyn_offsets[s][st->set_dyn_counts[s]++] =
+                        pDynamicOffsets[dyn_idx++];
+                  }
+               }
+            }
+         }
+      }
    }
 }
 
@@ -1093,9 +1113,22 @@ tu_a5xx_emit_cs_common(struct tu_cmd_buffer *cmd,
          if (!ds)
             continue;
          uint32_t base = st->layout->set_ssbo_offset[s];
+         uint32_t dyn_i = 0;
          for (uint32_t b = 0; b < ds->ssbo_count; b++) {
             if (base + b < TU_A5XX_MAX_SSBOS) {
-               addrs[base + b] = ds->ssbo_addrs[b];
+               uint32_t dyn_off = 0;
+               if (ds->layout) {
+                  for (uint32_t bi = 0; bi < ds->layout->binding_count; bi++) {
+                     if (ds->layout->bindings[bi].ssbo_offset <= b &&
+                         b < ds->layout->bindings[bi].ssbo_offset + ds->layout->bindings[bi].count &&
+                         ds->layout->bindings[bi].type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
+                        if (dyn_i < st->set_dyn_counts[s])
+                           dyn_off = st->set_dyn_offsets[s][dyn_i++];
+                        break;
+                     }
+                  }
+               }
+               addrs[base + b] = ds->ssbo_addrs[b] + dyn_off;
                sizes[base + b] = ds->ssbo_sizes[b];
                if (base + b + 1 > count)
                   count = base + b + 1;
@@ -1146,9 +1179,24 @@ tu_a5xx_emit_cs_common(struct tu_cmd_buffer *cmd,
          uint32_t dp_off =
             const_state->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4 * 4;
          if (is_indirect) {
+            /* Copy 3 dwords into a fresh 16B-aligned scratch slot so SS4_INDIRECT
+             * works even when indirect_iova is only 4B-aligned and across
+             * back-to-back indirect dispatches in the same command buffer.
+             */
+            uint64_t scratch = cmd->device->global_bo->iova + 128 +
+                               (uint64_t)(st->indirect_seq++ & 15u) * 128u;
+            uint32_t cp_buf[8];
+            for (unsigned w = 0; w < 3; w++) {
+               unsigned cndw = tu_a5xx_hw_emit_mem_to_mem(
+                  cp_buf, scratch + w * 4, indirect_iova + w * 4);
+               tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
+            }
+            unsigned cndw = tu_a5xx_hw_emit_cache_flush_ts(
+               cp_buf, cmd->device->global_bo->iova, 0);
+            tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
             uint32_t dp_buf[8];
             unsigned dndw = tu_a5xx_hw_emit_const_bo(
-               dp_buf, 2, dp_off / 4, 1, indirect_iova);
+               dp_buf, 2, dp_off / 4, 1, scratch);
             tu_a5xx_emit_dwords(&cmd->cs, dp_buf, dndw);
          } else {
             struct ir3_driver_params_cs dp = {};
