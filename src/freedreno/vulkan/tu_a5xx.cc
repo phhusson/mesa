@@ -62,6 +62,13 @@ struct tu_a5xx_pipeline_layout {
    uint32_t set_ubo_offset[TU_A5XX_MAX_SETS];
    uint32_t total_ssbos;
    uint32_t total_ubos;
+   struct {
+      uint32_t set;
+      uint32_t binding;
+      bool is_ubo;
+      uint32_t slot;
+   } map[TU_A5XX_MAX_SETS * 16];
+   uint32_t map_count;
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_pipeline_layout, base,
                                VkPipelineLayout,
@@ -635,6 +642,19 @@ tu_a5xx_CreatePipelineLayout(VkDevice _device,
       layout->set_ssbo_offset[s] = ssbo_off;
       layout->set_ubo_offset[s] = ubo_off;
       if (dsl) {
+         for (uint32_t b = 0; b < dsl->binding_count; b++) {
+            if (layout->map_count >= ARRAY_SIZE(layout->map))
+               break;
+            bool is_ubo = (dsl->bindings[b].type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+                           dsl->bindings[b].type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC);
+            layout->map[layout->map_count].set = s;
+            layout->map[layout->map_count].binding = dsl->bindings[b].binding;
+            layout->map[layout->map_count].is_ubo = is_ubo;
+            layout->map[layout->map_count].slot = is_ubo
+               ? ubo_off + dsl->bindings[b].ubo_offset
+               : ssbo_off + dsl->bindings[b].ssbo_offset;
+            layout->map_count++;
+         }
          ssbo_off += dsl->total_ssbos;
          ubo_off += dsl->total_ubos;
       }
@@ -809,12 +829,17 @@ tu_a5xx_lower_vk_resource_index(nir_builder *b, nir_intrinsic_instr *intr,
       unsigned binding = nir_intrinsic_binding(intr);
       nir_descriptor_type dtype = nir_intrinsic_desc_type(intr);
       bool is_ubo = (dtype == nir_descriptor_type_uniform_buffer);
-      unsigned base = 0;
-      if (layout && set < TU_A5XX_MAX_SETS) {
-         base = is_ubo ? layout->set_ubo_offset[set]
-                       : layout->set_ssbo_offset[set];
+      unsigned slot = binding;
+      if (layout) {
+         for (uint32_t m = 0; m < layout->map_count; m++) {
+            if (layout->map[m].set == set &&
+                layout->map[m].binding == binding &&
+                layout->map[m].is_ubo == is_ubo) {
+               slot = layout->map[m].slot;
+               break;
+            }
+         }
       }
-      unsigned slot = base + binding;
       b->cursor = nir_before_instr(&intr->instr);
       nir_def *idx = nir_imm_int(b, slot);
       nir_def_rewrite_uses(&intr->def, idx);
@@ -1012,6 +1037,14 @@ tu_a5xx_CmdBindDescriptorSets(VkCommandBuffer commandBuffer,
    }
 }
 
+static void
+tu_a5xx_emit_ubo_ranges(struct tu_cs *cs,
+                        const struct ir3_shader_variant *v,
+                        int stage,
+                        const uint64_t *ubo_addrs,
+                        const uint32_t *ubo_sizes,
+                        unsigned ubo_count);
+
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdDispatch(VkCommandBuffer commandBuffer,
                     uint32_t groupCountX,
@@ -1081,6 +1114,8 @@ tu_a5xx_CmdDispatch(VkCommandBuffer commandBuffer,
       if (ubo_count > 0) {
          unsigned undw = tu_a5xx_hw_emit_ubos(tmp, 2, ubo_count, ubo_addrs, ubo_sizes);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, undw);
+         tu_a5xx_emit_ubo_ranges(&cmd->cs, pipe->cs_variant, 2,
+                                 ubo_addrs, ubo_sizes, ubo_count);
       }
    }
 
@@ -1566,6 +1601,36 @@ tu_a5xx_CmdSetScissor(VkCommandBuffer commandBuffer,
 }
 
 static void
+tu_a5xx_emit_ubo_ranges(struct tu_cs *cs,
+                        const struct ir3_shader_variant *v,
+                        int stage,
+                        const uint64_t *ubo_addrs,
+                        const uint32_t *ubo_sizes,
+                        unsigned ubo_count)
+{
+   if (!v)
+      return;
+   const struct ir3_const_state *const_state = ir3_const_state(v);
+   const struct ir3_ubo_analysis_state *us = &const_state->ubo_state;
+   uint32_t tmp[8];
+   for (uint32_t r = 0; r < us->num_enabled; r++) {
+      const struct ir3_ubo_range *rng = &us->range[r];
+      uint32_t blk = rng->ubo.block;
+      if (rng->ubo.bindless || blk >= ubo_count || !ubo_addrs[blk])
+         continue;
+      if (rng->start >= ubo_sizes[blk])
+         continue;
+      uint32_t sz_bytes = rng->end - rng->start;
+      uint32_t num_vec4 = sz_bytes / 16u;
+      if (num_vec4 == 0)
+         continue;
+      unsigned ndw = tu_a5xx_hw_emit_const_bo(
+         tmp, stage, rng->offset / 16u, num_vec4, ubo_addrs[blk] + rng->start);
+      tu_a5xx_emit_dwords(cs, tmp, ndw);
+   }
+}
+
+static void
 tu_a5xx_emit_gfx_immediates(struct tu_cs *cs,
                             const struct ir3_shader_variant *v, bool is_fs)
 {
@@ -1705,6 +1770,12 @@ tu_a5xx_emit_gfx_ubos(struct tu_cs *cs, struct tu_a5xx_cmd_state *st)
    tu_a5xx_emit_dwords(cs, tmp, ndw);
    ndw = tu_a5xx_hw_emit_ubos(tmp, 1, ubo_count, ubo_addrs, ubo_sizes);
    tu_a5xx_emit_dwords(cs, tmp, ndw);
+   if (st->gfx_pipeline) {
+      tu_a5xx_emit_ubo_ranges(cs, st->gfx_pipeline->vs_variant, 0,
+                              ubo_addrs, ubo_sizes, ubo_count);
+      tu_a5xx_emit_ubo_ranges(cs, st->gfx_pipeline->fs_variant, 1,
+                              ubo_addrs, ubo_sizes, ubo_count);
+   }
 }
 
 static VKAPI_ATTR void VKAPI_CALL
