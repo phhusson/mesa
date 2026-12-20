@@ -8,6 +8,7 @@
  */
 
 #include "tu_cmd_buffer.h"
+#include "tu_a5xx.h"
 
 #include "vk_common_entrypoints.h"
 #include "vk_log.h"
@@ -4708,7 +4709,11 @@ tu_BeginCommandBuffer(VkCommandBuffer commandBuffer,
    if (cmd_buffer->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY) {
       switch (cmd_buffer->queue_family_index) {
       case TU_QUEUE_GENERAL:
-         TU_CALLX(cmd_buffer->device, tu_init_hw)(cmd_buffer, &cmd_buffer->cs);
+         if (cmd_buffer->device->physical_device->info->chip == A5XX) {
+            tu_a5xx_emit_preamble(cmd_buffer->device, &cmd_buffer->cs);
+         } else {
+            TU_CALLX(cmd_buffer->device, tu_init_hw)(cmd_buffer, &cmd_buffer->cs);
+         }
          result = tu_cs_get_status(&cmd_buffer->cs);
          if (result != VK_SUCCESS)
             return vk_command_buffer_set_error(&cmd_buffer->vk, result);
