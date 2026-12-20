@@ -879,6 +879,17 @@ tu_a5xx_lower_vk_resource_index(nir_builder *b, nir_intrinsic_instr *intr,
    return false;
 }
 
+static void
+tu_a5xx_shared_type_info(const struct glsl_type *type,
+                         unsigned *size, unsigned *align)
+{
+   unsigned comp_size =
+      glsl_type_is_boolean(type) ? 4 : glsl_get_bit_size(type) / 8;
+   unsigned length = glsl_get_vector_elements(type);
+   *size = comp_size * length;
+   *align = comp_size * (length == 3 ? 4 : length);
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL
 tu_a5xx_CreateComputePipelines(VkDevice _device,
                                VkPipelineCache pipelineCache,
@@ -909,6 +920,8 @@ tu_a5xx_CreateComputePipelines(VkDevice _device,
 
       NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_ssbo | nir_var_mem_ubo,
                nir_address_format_32bit_index_offset);
+      NIR_PASS(_, nir, nir_lower_vars_to_explicit_types,
+               nir_var_mem_shared, tu_a5xx_shared_type_info);
       NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_shared,
                nir_address_format_32bit_offset);
       NIR_PASS(_, nir, nir_lower_system_values);
@@ -1055,18 +1068,14 @@ tu_a5xx_emit_ubo_ranges(struct tu_cs *cs,
                         const uint32_t *ubo_sizes,
                         unsigned ubo_count);
 
-static VKAPI_ATTR void VKAPI_CALL
-tu_a5xx_CmdDispatch(VkCommandBuffer commandBuffer,
-                    uint32_t groupCountX,
-                    uint32_t groupCountY,
-                    uint32_t groupCountZ)
+static void
+tu_a5xx_emit_cs_common(struct tu_cmd_buffer *cmd,
+                       struct tu_a5xx_cmd_state *st,
+                       struct tu_a5xx_pipeline *pipe,
+                       uint32_t groupCountX, uint32_t groupCountY,
+                       uint32_t groupCountZ, bool is_indirect,
+                       uint64_t indirect_iova)
 {
-   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
-   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
-   if (!st || !st->compute_pipeline)
-      return;
-
-   struct tu_a5xx_pipeline *pipe = st->compute_pipeline;
    uint32_t tmp[128];
 
    if (st->cs_dirty) {
@@ -1134,24 +1143,31 @@ tu_a5xx_CmdDispatch(VkCommandBuffer commandBuffer,
       const struct ir3_shader_variant *v = pipe->cs_variant;
       const struct ir3_const_state *const_state = ir3_const_state(v);
       if (const_state->num_driver_params > 0) {
-         struct ir3_driver_params_cs dp = {};
-         dp.num_work_groups_x = groupCountX;
-         dp.num_work_groups_y = groupCountY;
-         dp.num_work_groups_z = groupCountZ;
-         dp.work_dim = 3;
-         dp.subgroup_size = 32;
-         dp.local_group_size_x = pipe->cs_hw_prog.local_size[0];
-         dp.local_group_size_y = pipe->cs_hw_prog.local_size[1];
-         dp.local_group_size_z = pipe->cs_hw_prog.local_size[2];
-         uint32_t dp_dwords = ALIGN_POT(const_state->num_driver_params, 4u);
          uint32_t dp_off =
             const_state->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4 * 4;
-         uint32_t dp_buf[3 + 16];
-         uint32_t dp_vals[16] = {};
-         memcpy(dp_vals, &dp, MIN2(sizeof(dp), (size_t)dp_dwords * 4u));
-         unsigned dndw = tu_a5xx_hw_emit_cs_consts(
-            dp_buf, dp_off, dp_dwords, dp_vals);
-         tu_a5xx_emit_dwords(&cmd->cs, dp_buf, dndw);
+         if (is_indirect) {
+            uint32_t dp_buf[8];
+            unsigned dndw = tu_a5xx_hw_emit_const_bo(
+               dp_buf, 2, dp_off / 4, 1, indirect_iova);
+            tu_a5xx_emit_dwords(&cmd->cs, dp_buf, dndw);
+         } else {
+            struct ir3_driver_params_cs dp = {};
+            dp.num_work_groups_x = groupCountX;
+            dp.num_work_groups_y = groupCountY;
+            dp.num_work_groups_z = groupCountZ;
+            dp.work_dim = 3;
+            dp.subgroup_size = 32;
+            dp.local_group_size_x = pipe->cs_hw_prog.local_size[0];
+            dp.local_group_size_y = pipe->cs_hw_prog.local_size[1];
+            dp.local_group_size_z = pipe->cs_hw_prog.local_size[2];
+            uint32_t dp_dwords = ALIGN_POT(const_state->num_driver_params, 4u);
+            uint32_t dp_buf[3 + 16];
+            uint32_t dp_vals[16] = {};
+            memcpy(dp_vals, &dp, MIN2(sizeof(dp), (size_t)dp_dwords * 4u));
+            unsigned dndw = tu_a5xx_hw_emit_cs_consts(
+               dp_buf, dp_off, dp_dwords, dp_vals);
+            tu_a5xx_emit_dwords(&cmd->cs, dp_buf, dndw);
+         }
       }
    }
 
@@ -1174,9 +1190,52 @@ tu_a5xx_CmdDispatch(VkCommandBuffer commandBuffer,
          tu_a5xx_emit_dwords(&cmd->cs, const_buf, cndw);
       }
    }
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdDispatch(VkCommandBuffer commandBuffer,
+                    uint32_t groupCountX,
+                    uint32_t groupCountY,
+                    uint32_t groupCountZ)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
+   if (!st || !st->compute_pipeline)
+      return;
+   if (groupCountX == 0 || groupCountY == 0 || groupCountZ == 0)
+      return;
+
+   struct tu_a5xx_pipeline *pipe = st->compute_pipeline;
+   uint32_t tmp[64];
+   tu_a5xx_emit_cs_common(cmd, st, pipe, groupCountX, groupCountY, groupCountZ,
+                          false, 0);
 
    unsigned ndw = tu_a5xx_hw_emit_cs_dispatch(
       tmp, pipe->cs_hw_prog.local_size, groupCountX, groupCountY, groupCountZ);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+
+   ndw = tu_a5xx_hw_emit_cache_flush_ts(tmp, cmd->device->global_bo->iova, 0);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdDispatchIndirect(VkCommandBuffer commandBuffer,
+                            VkBuffer buffer,
+                            VkDeviceSize offset)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_buffer, buf, buffer);
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
+   if (!st || !st->compute_pipeline || !buf)
+      return;
+
+   struct tu_a5xx_pipeline *pipe = st->compute_pipeline;
+   uint64_t indirect_iova = buf->vk.device_address + offset;
+   uint32_t tmp[64];
+   tu_a5xx_emit_cs_common(cmd, st, pipe, 0, 0, 0, true, indirect_iova);
+
+   unsigned ndw = tu_a5xx_hw_emit_cs_dispatch_indirect(
+      tmp, pipe->cs_hw_prog.local_size, indirect_iova);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
    ndw = tu_a5xx_hw_emit_cache_flush_ts(tmp, cmd->device->global_bo->iova, 0);
@@ -2051,6 +2110,7 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->CmdBindPipeline = tu_a5xx_CmdBindPipeline;
    dispatch_table->CmdBindDescriptorSets = tu_a5xx_CmdBindDescriptorSets;
    dispatch_table->CmdDispatch = tu_a5xx_CmdDispatch;
+   dispatch_table->CmdDispatchIndirect = tu_a5xx_CmdDispatchIndirect;
    dispatch_table->CmdBeginRenderPass = tu_a5xx_CmdBeginRenderPass;
    dispatch_table->CmdEndRenderPass = tu_a5xx_CmdEndRenderPass;
    dispatch_table->CmdSetViewport = tu_a5xx_CmdSetViewport;

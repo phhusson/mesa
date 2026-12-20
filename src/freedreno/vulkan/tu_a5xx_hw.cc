@@ -439,6 +439,45 @@ tu_a5xx_hw_emit_cs_dispatch(uint32_t *out, const uint32_t local_size[3],
    return (unsigned)(p - out);
 }
 
+extern "C" unsigned
+tu_a5xx_hw_emit_cs_dispatch_indirect(uint32_t *out,
+                                     const uint32_t local_size[3],
+                                     uint64_t indirect_iova)
+{
+   uint32_t *p = out;
+
+   emit_pkt4(&p, REG_A5XX_HLSQ_CS_NDRANGE_0, 7);
+   *p++ = A5XX_HLSQ_CS_NDRANGE_0_KERNELDIM(3) |
+          A5XX_HLSQ_CS_NDRANGE_0_LOCALSIZEX(local_size[0] - 1) |
+          A5XX_HLSQ_CS_NDRANGE_0_LOCALSIZEY(local_size[1] - 1) |
+          A5XX_HLSQ_CS_NDRANGE_0_LOCALSIZEZ(local_size[2] - 1);
+   *p++ = 0;
+   *p++ = 0;
+   *p++ = 0;
+   *p++ = 0;
+   *p++ = 0;
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_HLSQ_CS_KERNEL_GROUP_X, 3);
+   *p++ = 1;
+   *p++ = 1;
+   *p++ = 1;
+
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+
+   emit_pkt7(&p, CP_EXEC_CS_INDIRECT, 4);
+   *p++ = 0x00000000;
+   *p++ = (uint32_t)(indirect_iova & 0xffffffffu);
+   *p++ = (uint32_t)(indirect_iova >> 32);
+   *p++ = A5XX_CP_EXEC_CS_INDIRECT_3_LOCALSIZEX(local_size[0] - 1) |
+          A5XX_CP_EXEC_CS_INDIRECT_3_LOCALSIZEY(local_size[1] - 1) |
+          A5XX_CP_EXEC_CS_INDIRECT_3_LOCALSIZEZ(local_size[2] - 1);
+
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+
+   return (unsigned)(p - out);
+}
+
 /* -------------------------------------------------------------------------
  * Graphics (sysmem / bypass mode, linear RGBA8 / BGRA8 render target)
  * ------------------------------------------------------------------------- */
