@@ -367,6 +367,13 @@ tu_a5xx_hw_emit_sysmem_prep(uint32_t *out, uint32_t num_sp_cores,
    emit_pkt7(&p, CP_EVENT_WRITE, 1);
    *p++ = PC_CCU_INVALIDATE_COLOR;
 
+   emit_pkt4(&p, REG_A5XX_UCHE_CACHE_INVALIDATE_MIN, 5);
+   *p++ = 0x00000000;
+   *p++ = 0x00000000;
+   *p++ = 0x00000000;
+   *p++ = 0x00000000;
+   *p++ = 0x00000012;
+
    emit_pkt4(&p, REG_A5XX_PC_POWER_CNTL, 1);
    *p++ = num_sp_cores - 1;
 
