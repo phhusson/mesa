@@ -29,6 +29,7 @@
 
 #define TU_A5XX_MAX_SETS 4
 #define TU_A5XX_MAX_SSBOS 16
+#define TU_A5XX_MAX_UBOS 16
 #define TU_A5XX_MAX_VTX_ATTRS 16
 #define TU_A5XX_MAX_VTX_BINDINGS 16
 
@@ -45,8 +46,10 @@ struct tu_a5xx_descriptor_set_layout {
       VkDescriptorType type;
       uint32_t count;
       uint32_t ssbo_offset;
-   } bindings[TU_A5XX_MAX_SSBOS];
+      uint32_t ubo_offset;
+   } bindings[TU_A5XX_MAX_SSBOS + TU_A5XX_MAX_UBOS];
    uint32_t total_ssbos;
+   uint32_t total_ubos;
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_descriptor_set_layout, base,
                                VkDescriptorSetLayout,
@@ -56,7 +59,9 @@ struct tu_a5xx_pipeline_layout {
    struct vk_object_base base;
    uint32_t set_count;
    uint32_t set_ssbo_offset[TU_A5XX_MAX_SETS];
+   uint32_t set_ubo_offset[TU_A5XX_MAX_SETS];
    uint32_t total_ssbos;
+   uint32_t total_ubos;
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_pipeline_layout, base,
                                VkPipelineLayout,
@@ -75,6 +80,9 @@ struct tu_a5xx_descriptor_set {
    uint64_t ssbo_addrs[TU_A5XX_MAX_SSBOS];
    uint32_t ssbo_sizes[TU_A5XX_MAX_SSBOS];
    uint32_t ssbo_count;
+   uint64_t ubo_addrs[TU_A5XX_MAX_UBOS];
+   uint32_t ubo_sizes[TU_A5XX_MAX_UBOS];
+   uint32_t ubo_count;
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_descriptor_set, base,
                                VkDescriptorSet,
@@ -496,6 +504,29 @@ tu_a5xx_CmdFillBuffer(VkCommandBuffer commandBuffer,
 }
 
 static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdUpdateBuffer(VkCommandBuffer commandBuffer,
+                        VkBuffer dstBuffer,
+                        VkDeviceSize dstOffset,
+                        VkDeviceSize dataSize,
+                        const void *pData)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_buffer, dst, dstBuffer);
+   struct tu_cs *cs = &cmd->cs;
+   const uint32_t *words = (const uint32_t *)pData;
+   uint64_t addr = dst->vk.device_address + dstOffset;
+   uint64_t nwords = dataSize / 4;
+   uint32_t tmp[4];
+
+   for (uint64_t i = 0; i < nwords; i++) {
+      unsigned ndw = tu_a5xx_hw_emit_mem_write(tmp, addr + i * 4, words[i], 1);
+      tu_a5xx_emit_dwords(cs, tmp, ndw);
+   }
+   unsigned ndw = tu_a5xx_hw_emit_wfi(tmp);
+   tu_a5xx_emit_dwords(cs, tmp, ndw);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdCopyBuffer(VkCommandBuffer commandBuffer,
                       VkBuffer srcBuffer,
                       VkBuffer dstBuffer,
@@ -543,20 +574,26 @@ tu_a5xx_CreateDescriptorSetLayout(VkDevice _device,
    vk_object_base_init(&device->vk, &layout->base,
                        VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT);
 
-   uint32_t ssbo_off = 0;
-   for (uint32_t i = 0; i < pCreateInfo->bindingCount && i < TU_A5XX_MAX_SSBOS; i++) {
+   uint32_t ssbo_off = 0, ubo_off = 0;
+   uint32_t max_bindings = TU_A5XX_MAX_SSBOS + TU_A5XX_MAX_UBOS;
+   for (uint32_t i = 0; i < pCreateInfo->bindingCount && i < max_bindings; i++) {
       const VkDescriptorSetLayoutBinding *b = &pCreateInfo->pBindings[i];
       layout->bindings[i].binding = b->binding;
       layout->bindings[i].type = b->descriptorType;
       layout->bindings[i].count = b->descriptorCount;
       layout->bindings[i].ssbo_offset = ssbo_off;
+      layout->bindings[i].ubo_offset = ubo_off;
       if (b->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
           b->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
          ssbo_off += b->descriptorCount;
+      } else if (b->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+                 b->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) {
+         ubo_off += b->descriptorCount;
       }
       layout->binding_count++;
    }
    layout->total_ssbos = ssbo_off;
+   layout->total_ubos = ubo_off;
    *pSetLayout = tu_a5xx_descriptor_set_layout_to_handle(layout);
    return VK_SUCCESS;
 }
@@ -591,15 +628,19 @@ tu_a5xx_CreatePipelineLayout(VkDevice _device,
    vk_object_base_init(&device->vk, &layout->base,
                        VK_OBJECT_TYPE_PIPELINE_LAYOUT);
 
-   uint32_t ssbo_off = 0;
+   uint32_t ssbo_off = 0, ubo_off = 0;
    layout->set_count = MIN2(pCreateInfo->setLayoutCount, TU_A5XX_MAX_SETS);
    for (uint32_t s = 0; s < layout->set_count; s++) {
       VK_FROM_HANDLE(tu_a5xx_descriptor_set_layout, dsl, pCreateInfo->pSetLayouts[s]);
       layout->set_ssbo_offset[s] = ssbo_off;
-      if (dsl)
+      layout->set_ubo_offset[s] = ubo_off;
+      if (dsl) {
          ssbo_off += dsl->total_ssbos;
+         ubo_off += dsl->total_ubos;
+      }
    }
    layout->total_ssbos = ssbo_off;
+   layout->total_ubos = ubo_off;
    *pPipelineLayout = tu_a5xx_pipeline_layout_to_handle(layout);
    return VK_SUCCESS;
 }
@@ -675,6 +716,7 @@ tu_a5xx_AllocateDescriptorSets(VkDevice _device,
                           VK_OBJECT_TYPE_DESCRIPTOR_SET);
       set->layout = dsl;
       set->ssbo_count = dsl ? dsl->total_ssbos : 0;
+      set->ubo_count = dsl ? dsl->total_ubos : 0;
       pDescriptorSets[i] = tu_a5xx_descriptor_set_to_handle(set);
    }
    return VK_SUCCESS;
@@ -709,15 +751,19 @@ tu_a5xx_UpdateDescriptorSets(VkDevice _device,
       VK_FROM_HANDLE(tu_a5xx_descriptor_set, set, wr->dstSet);
       if (!set || !set->layout)
          continue;
-      if (wr->descriptorType != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER &&
-          wr->descriptorType != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC)
+      bool is_ssbo = (wr->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
+                      wr->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC);
+      bool is_ubo = (wr->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+                     wr->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC);
+      if (!is_ssbo && !is_ubo)
          continue;
 
       uint32_t base_slot = 0;
       bool found = false;
       for (uint32_t b = 0; b < set->layout->binding_count; b++) {
          if (set->layout->bindings[b].binding == wr->dstBinding) {
-            base_slot = set->layout->bindings[b].ssbo_offset;
+            base_slot = is_ubo ? set->layout->bindings[b].ubo_offset
+                               : set->layout->bindings[b].ssbo_offset;
             found = true;
             break;
          }
@@ -725,18 +771,24 @@ tu_a5xx_UpdateDescriptorSets(VkDevice _device,
       if (!found)
          continue;
 
+      uint32_t max_slots = is_ubo ? TU_A5XX_MAX_UBOS : TU_A5XX_MAX_SSBOS;
       for (uint32_t i = 0; i < wr->descriptorCount; i++) {
          uint32_t slot = base_slot + wr->dstArrayElement + i;
-         if (slot >= TU_A5XX_MAX_SSBOS)
+         if (slot >= max_slots)
             break;
          const VkDescriptorBufferInfo *bi = &wr->pBufferInfo[i];
          VK_FROM_HANDLE(tu_buffer, buf, bi->buffer);
          if (!buf)
             continue;
-         set->ssbo_addrs[slot] = buf->vk.device_address + bi->offset;
          VkDeviceSize range = bi->range == VK_WHOLE_SIZE
             ? buf->vk.size - bi->offset : bi->range;
-         set->ssbo_sizes[slot] = (uint32_t)range;
+         if (is_ubo) {
+            set->ubo_addrs[slot] = buf->vk.device_address + bi->offset;
+            set->ubo_sizes[slot] = (uint32_t)range;
+         } else {
+            set->ssbo_addrs[slot] = buf->vk.device_address + bi->offset;
+            set->ssbo_sizes[slot] = (uint32_t)range;
+         }
       }
    }
 }
@@ -755,7 +807,14 @@ tu_a5xx_lower_vk_resource_index(nir_builder *b, nir_intrinsic_instr *intr,
    if (intr->intrinsic == nir_intrinsic_vulkan_resource_index) {
       unsigned set = nir_intrinsic_desc_set(intr);
       unsigned binding = nir_intrinsic_binding(intr);
-      unsigned slot = (set < TU_A5XX_MAX_SETS ? layout->set_ssbo_offset[set] : 0) + binding;
+      nir_descriptor_type dtype = nir_intrinsic_desc_type(intr);
+      bool is_ubo = (dtype == nir_descriptor_type_uniform_buffer);
+      unsigned base = 0;
+      if (layout && set < TU_A5XX_MAX_SETS) {
+         base = is_ubo ? layout->set_ubo_offset[set]
+                       : layout->set_ssbo_offset[set];
+      }
+      unsigned slot = base + binding;
       b->cursor = nir_before_instr(&intr->instr);
       nir_def *idx = nir_imm_int(b, slot);
       nir_def_rewrite_uses(&intr->def, idx);
@@ -823,6 +882,7 @@ tu_a5xx_CreateComputePipelines(VkDevice _device,
                tu_a5xx_lower_vk_resource_index, nir_metadata_none, layout);
 
       nir->info.num_ssbos = layout ? layout->total_ssbos : 0;
+      nir->info.num_ubos = layout ? layout->total_ubos : 0;
 
       struct ir3_shader_options shader_opts = {};
       struct ir3_shader *shader =
@@ -995,6 +1055,33 @@ tu_a5xx_CmdDispatch(VkCommandBuffer commandBuffer,
    if (count > 0) {
       unsigned ndw = tu_a5xx_hw_emit_cs_ssbos(tmp, count, addrs, sizes);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   }
+
+   /* Collect and emit CS UBOs */
+   {
+      uint64_t ubo_addrs[TU_A5XX_MAX_UBOS] = {};
+      uint32_t ubo_sizes[TU_A5XX_MAX_UBOS] = {};
+      unsigned ubo_count = 0;
+      if (st->layout) {
+         for (uint32_t s = 0; s < st->layout->set_count; s++) {
+            struct tu_a5xx_descriptor_set *ds = st->sets[s];
+            if (!ds)
+               continue;
+            uint32_t base = st->layout->set_ubo_offset[s];
+            for (uint32_t b = 0; b < ds->ubo_count; b++) {
+               if (base + b < TU_A5XX_MAX_UBOS) {
+                  ubo_addrs[base + b] = ds->ubo_addrs[b];
+                  ubo_sizes[base + b] = ds->ubo_sizes[b];
+                  if (base + b + 1 > ubo_count)
+                     ubo_count = base + b + 1;
+               }
+            }
+         }
+      }
+      if (ubo_count > 0) {
+         unsigned undw = tu_a5xx_hw_emit_ubos(tmp, 2, ubo_count, ubo_addrs, ubo_sizes);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, undw);
+      }
    }
 
    /* Upload immediate constants (c0..) via CP_LOAD_STATE4 (full 16-dword bank) */
@@ -1269,6 +1356,8 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
          nir_assign_io_var_locations(nir, nir_var_shader_out);
          ir3_nir_lower_io(nir);
          nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
+         nir->info.num_ssbos = layout ? layout->total_ssbos : 0;
+         nir->info.num_ubos = layout ? layout->total_ubos : 0;
 
          struct ir3_shader_options shader_opts = {};
          struct ir3_shader *sh =
@@ -1587,6 +1676,37 @@ tu_a5xx_emit_vfd_if_needed(struct tu_cs *cs,
    tu_a5xx_emit_dwords(cs, vfd_buf, vndw);
 }
 
+static void
+tu_a5xx_emit_gfx_ubos(struct tu_cs *cs, struct tu_a5xx_cmd_state *st)
+{
+   if (!st->layout)
+      return;
+   uint64_t ubo_addrs[TU_A5XX_MAX_UBOS] = {};
+   uint32_t ubo_sizes[TU_A5XX_MAX_UBOS] = {};
+   unsigned ubo_count = 0;
+   for (uint32_t s = 0; s < st->layout->set_count; s++) {
+      struct tu_a5xx_descriptor_set *ds = st->sets[s];
+      if (!ds)
+         continue;
+      uint32_t base = st->layout->set_ubo_offset[s];
+      for (uint32_t b = 0; b < ds->ubo_count; b++) {
+         if (base + b < TU_A5XX_MAX_UBOS) {
+            ubo_addrs[base + b] = ds->ubo_addrs[b];
+            ubo_sizes[base + b] = ds->ubo_sizes[b];
+            if (base + b + 1 > ubo_count)
+               ubo_count = base + b + 1;
+         }
+      }
+   }
+   if (ubo_count == 0)
+      return;
+   uint32_t tmp[128];
+   unsigned ndw = tu_a5xx_hw_emit_ubos(tmp, 0, ubo_count, ubo_addrs, ubo_sizes);
+   tu_a5xx_emit_dwords(cs, tmp, ndw);
+   ndw = tu_a5xx_hw_emit_ubos(tmp, 1, ubo_count, ubo_addrs, ubo_sizes);
+   tu_a5xx_emit_dwords(cs, tmp, ndw);
+}
+
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
                 uint32_t vertexCount, uint32_t instanceCount,
@@ -1613,6 +1733,7 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
       tu_a5xx_emit_vfd_if_needed(&cmd->cs, st, pipe);
       st->vtx_dirty = false;
    }
+   tu_a5xx_emit_gfx_ubos(&cmd->cs, st);
 
    unsigned ndw = tu_a5xx_hw_emit_draw(tmp, pipe->topology, vertexCount, instanceCount);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
@@ -1645,6 +1766,7 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
       tu_a5xx_emit_vfd_if_needed(&cmd->cs, st, pipe);
       st->vtx_dirty = false;
    }
+   tu_a5xx_emit_gfx_ubos(&cmd->cs, st);
 
    bool is_u16 = (st->idx_type == VK_INDEX_TYPE_UINT16);
    uint32_t elem_sz = is_u16 ? 2u : 4u;
@@ -1668,6 +1790,7 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->EndCommandBuffer = tu_a5xx_EndCommandBuffer;
    dispatch_table->CmdPipelineBarrier = tu_a5xx_CmdPipelineBarrier;
    dispatch_table->CmdFillBuffer = tu_a5xx_CmdFillBuffer;
+   dispatch_table->CmdUpdateBuffer = tu_a5xx_CmdUpdateBuffer;
    dispatch_table->CmdCopyBuffer = tu_a5xx_CmdCopyBuffer;
    dispatch_table->CreateDescriptorSetLayout = tu_a5xx_CreateDescriptorSetLayout;
    dispatch_table->DestroyDescriptorSetLayout = tu_a5xx_DestroyDescriptorSetLayout;
