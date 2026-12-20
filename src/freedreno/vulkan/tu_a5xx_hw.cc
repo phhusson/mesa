@@ -376,6 +376,7 @@ tu_a5xx_hw_emit_const_bo(uint32_t *out, int stage,
    enum a4xx_state_block sb = stage == 2 ? SB4_CS_SHADER
                             : stage == 1 ? SB4_FS_SHADER
                             : SB4_VS_SHADER;
+   emit_pkt7(&p, CP_WAIT_FOR_ME, 0);
    emit_pkt7(&p, CP_LOAD_STATE4, 3);
    *p++ = CP_LOAD_STATE4_0_DST_OFF(dst_vec4_off) |
           CP_LOAD_STATE4_0_STATE_SRC(SS4_INDIRECT) |
