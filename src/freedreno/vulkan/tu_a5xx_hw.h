@@ -186,12 +186,15 @@ unsigned tu_a5xx_hw_emit_vfd(uint32_t *out, unsigned count,
 
 /* Emit non-indexed draw. */
 unsigned tu_a5xx_hw_emit_draw(uint32_t *out, uint32_t prim_type,
-                              uint32_t vertex_count, uint32_t instance_count);
+                              uint32_t vertex_count, uint32_t instance_count,
+                              uint32_t first_vertex, uint32_t first_instance);
 
 /* Emit indexed draw. */
 unsigned tu_a5xx_hw_emit_draw_indexed(uint32_t *out, uint32_t prim_type,
                                       uint32_t index_count,
                                       uint32_t instance_count,
+                                      int32_t vertex_offset,
+                                      uint32_t first_instance,
                                       uint64_t idx_iova,
                                       uint32_t max_indices,
                                       bool is_u16);
