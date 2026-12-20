@@ -33,7 +33,44 @@ struct tu_a5xx_cs_prog {
    bool has_ssbo;
 };
 
-/* Returns number of dwords written into out. Max 32 dwords. */
+struct tu_a5xx_gfx_stage {
+   uint64_t shader_iova;
+   uint32_t instrlen;          /* in 16-instruction (128B) units */
+   uint32_t constlen;          /* in vec4 units (multiple of 4) */
+   uint32_t max_reg;
+   uint32_t max_half_reg;
+   uint32_t branchstack;
+   bool double_threadsize;
+   bool has_ssbo;
+};
+
+struct tu_a5xx_gfx_prog {
+   struct tu_a5xx_gfx_stage vs;
+   struct tu_a5xx_gfx_stage fs;
+
+   uint32_t vertex_regid;
+   uint32_t instance_regid;
+   uint32_t pos_regid;
+   uint32_t pos_loc;
+   uint32_t color_regid[8];
+   uint32_t ij_regid[6];
+   uint32_t face_regid;
+   uint32_t coord_regid;
+   uint32_t zwcoord_regid;
+   uint32_t samp_id_regid;
+   uint32_t samp_mask_regid;
+   uint32_t fs_total_in;
+   uint32_t fragcoord_compmask;
+   uint32_t vs_out_cnt;
+   uint32_t vs_out_regid[8];
+   uint32_t vs_out_compmask[8];
+   uint32_t vs_out_loc[8];
+   uint32_t max_loc;
+   uint32_t varmask[4];
+   uint32_t vinterp[8];
+};
+
+/* Returns number of dwords written into out. Max 64 dwords. */
 unsigned tu_a5xx_hw_emit_preamble(uint32_t *out, uint32_t highest_bank_bit);
 
 /* Returns number of dwords written into out for a CP_MEM_WRITE chunk.
@@ -57,24 +94,54 @@ unsigned tu_a5xx_hw_emit_cache_flush_ts(uint32_t *out, uint64_t ts_addr,
 unsigned tu_a5xx_hw_emit_cs_program(uint32_t *out,
                                     const struct tu_a5xx_cs_prog *prog);
 
-/* Emit compute SSBO descriptors (lengths + 64-bit base addrs).
- * count must be in [1, 16]. Max 128 dwords.
- */
+/* Emit compute SSBO descriptors (lengths + 64-bit base addrs). */
 unsigned tu_a5xx_hw_emit_cs_ssbos(uint32_t *out, unsigned count,
                                   const uint64_t *addrs,
                                   const uint32_t *sizes_bytes);
 
-/* Emit compute constants directly via CP_LOAD_STATE4.
- * sizedwords must be a multiple of 4.
- */
+/* Emit compute constants directly via CP_LOAD_STATE4. */
 unsigned tu_a5xx_hw_emit_cs_consts(uint32_t *out, uint32_t regid,
                                    uint32_t sizedwords,
                                    const uint32_t *dwords);
 
-/* Emit compute NDRANGE + CP_EXEC_CS + WFI. Max 32 dwords. */
+/* Emit compute NDRANGE + CP_EXEC_CS + WFI. */
 unsigned tu_a5xx_hw_emit_cs_dispatch(uint32_t *out,
                                      const uint32_t local_size[3],
                                      uint32_t x, uint32_t y, uint32_t z);
+
+/* Emit sysmem (bypass) renderpass begin state for a single linear RGBA8 RT. */
+unsigned tu_a5xx_hw_emit_sysmem_prep(uint32_t *out, uint32_t num_sp_cores,
+                                     uint32_t width, uint32_t height,
+                                     uint64_t color_iova, uint32_t color_pitch,
+                                     uint32_t color_size, bool is_bgra);
+
+/* Emit hardware fast-clear of MRT0 color attachment. */
+unsigned tu_a5xx_hw_emit_clear_mrt0(uint32_t *out, uint32_t width,
+                                    uint32_t height, uint32_t rgba_packed,
+                                    uint64_t ts_addr);
+
+/* Emit sysmem (bypass) renderpass end flush. */
+unsigned tu_a5xx_hw_emit_sysmem_fini(uint32_t *out, uint64_t ts_addr);
+
+/* Emit graphics VS+FS program & linkage state. Max 256 dwords. */
+unsigned tu_a5xx_hw_emit_gfx_program(uint32_t *out,
+                                     const struct tu_a5xx_gfx_prog *prog);
+
+/* Emit VS or FS constants directly via CP_LOAD_STATE4. */
+unsigned tu_a5xx_hw_emit_gfx_consts(uint32_t *out, bool is_fs, uint32_t regid,
+                                    uint32_t sizedwords,
+                                    const uint32_t *dwords);
+
+/* Emit viewport transform and scissor rect. */
+unsigned tu_a5xx_hw_emit_viewport_scissor(uint32_t *out,
+                                          float x, float y, float w, float h,
+                                          float min_z, float max_z,
+                                          uint32_t sc_x, uint32_t sc_y,
+                                          uint32_t sc_w, uint32_t sc_h);
+
+/* Emit non-indexed triangle list draw. */
+unsigned tu_a5xx_hw_emit_draw(uint32_t *out, uint32_t vertex_count,
+                              uint32_t instance_count);
 
 #ifdef __cplusplus
 }

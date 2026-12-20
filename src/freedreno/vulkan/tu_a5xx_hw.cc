@@ -8,6 +8,8 @@
 #include "fd5_hw.h"
 #include "common/freedreno_pm4.h"
 
+#include <string.h>
+
 static inline void
 emit_pkt4(uint32_t **out, uint32_t reg, uint32_t cnt)
 {
@@ -18,6 +20,14 @@ static inline void
 emit_pkt7(uint32_t **out, uint32_t opcode, uint32_t cnt)
 {
    *(*out)++ = pm4_pkt7_hdr(opcode, cnt);
+}
+
+static inline uint32_t
+f2u(float f)
+{
+   uint32_t u;
+   memcpy(&u, &f, sizeof(u));
+   return u;
 }
 
 extern "C" unsigned
@@ -81,6 +91,37 @@ tu_a5xx_hw_emit_preamble(uint32_t *out, uint32_t highest_bank_bit)
    *p++ = A5XX_HLSQ_MODE_CNTL_SSBO_CONSTS_ENABLE;
 
    emit_pkt4(&p, REG_A5XX_VPC_MODE_CNTL, 1);
+   *p++ = 0x00000000;
+
+   emit_pkt7(&p, CP_SET_DRAW_STATE, 3);
+   *p++ = CP_SET_DRAW_STATE__0_COUNT(0) |
+          CP_SET_DRAW_STATE__0_DISABLE_ALL_GROUPS |
+          CP_SET_DRAW_STATE__0_GROUP_ID(0);
+   *p++ = 0;
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_GRAS_SC_BIN_CNTL, 1);
+   *p++ = 0x00000000;
+
+   emit_pkt4(&p, REG_A5XX_VPC_SO_OVERRIDE, 1);
+   *p++ = A5XX_VPC_SO_OVERRIDE_SO_DISABLE;
+   emit_pkt4(&p, REG_A5XX_PC_GS_PARAM, 1);
+   *p++ = 0x00000000;
+   emit_pkt4(&p, REG_A5XX_PC_HS_PARAM, 1);
+   *p++ = 0x00000000;
+   emit_pkt4(&p, REG_A5XX_TPL1_TP_FS_ROTATION_CNTL, 1);
+   *p++ = 0x00000000;
+   emit_pkt4(&p, REG_A5XX_GRAS_CL_ARRAY_SIZE, 1);
+   *p++ = 0x00000000;
+   emit_pkt4(&p, REG_A5XX_GRAS_SU_LAYERED, 1);
+   *p++ = 0x00000000;
+   emit_pkt4(&p, REG_A5XX_VPC_SO_BUF_CNTL, 1);
+   *p++ = 0x00000000;
+   emit_pkt4(&p, REG_A5XX_PC_GS_LAYERED, 1);
+   *p++ = 0x00000000;
+   emit_pkt4(&p, REG_A5XX_SP_HS_CTRL_REG0, 1);
+   *p++ = 0x00000000;
+   emit_pkt4(&p, REG_A5XX_SP_GS_CTRL_REG0, 1);
    *p++ = 0x00000000;
 
    emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
@@ -179,7 +220,6 @@ tu_a5xx_hw_emit_cs_program(uint32_t *out, const struct tu_a5xx_cs_prog *prog)
    *p++ = constlen;
    *p++ = instrlen;
 
-   /* SP_CS_OBJ_START (6 dwords: OBJ_START_LO/HI, PVT_MEM_PARAM, PVT_MEM_ADDR_LO/HI, PVT_MEM_SIZE) */
    emit_pkt4(&p, REG_A5XX_SP_CS_OBJ_START, 6);
    *p++ = (uint32_t)(prog->shader_iova & 0xffffffffu);
    *p++ = (uint32_t)(prog->shader_iova >> 32);
@@ -210,7 +250,6 @@ tu_a5xx_hw_emit_cs_program(uint32_t *out, const struct tu_a5xx_cs_prog *prog)
       *p++ = (uint32_t)(prog->shader_iova >> 32);
    }
 
-   /* Always emit TPL1_CS_TEX_COUNT = 0 for SSBO-only compute shaders. */
    emit_pkt4(&p, REG_A5XX_TPL1_CS_TEX_COUNT, 1);
    *p++ = 0;
 
@@ -306,5 +345,612 @@ tu_a5xx_hw_emit_cs_dispatch(uint32_t *out, const uint32_t local_size[3],
 
    emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
 
+   return (unsigned)(p - out);
+}
+
+/* -------------------------------------------------------------------------
+ * Graphics (sysmem / bypass mode, linear RGBA8 / BGRA8 render target)
+ * ------------------------------------------------------------------------- */
+
+extern "C" unsigned
+tu_a5xx_hw_emit_sysmem_prep(uint32_t *out, uint32_t num_sp_cores,
+                            uint32_t width, uint32_t height,
+                            uint64_t color_iova, uint32_t color_pitch,
+                            uint32_t color_size, bool is_bgra)
+{
+   uint32_t *p = out;
+   enum a3xx_color_swap swap = is_bgra ? WXYZ : WZYX;
+
+   emit_pkt7(&p, CP_SKIP_IB2_ENABLE_GLOBAL, 1);
+   *p++ = 0x0;
+
+   emit_pkt7(&p, CP_EVENT_WRITE, 1);
+   *p++ = PC_CCU_INVALIDATE_COLOR;
+
+   emit_pkt4(&p, REG_A5XX_PC_POWER_CNTL, 1);
+   *p++ = num_sp_cores - 1;
+
+   emit_pkt4(&p, REG_A5XX_VFD_POWER_CNTL, 1);
+   *p++ = num_sp_cores - 1;
+
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+
+   emit_pkt4(&p, REG_A5XX_RB_CCU_CNTL, 1);
+   *p++ = A5XX_RB_CCU_CNTL_COLOR_OFFSET(32 * num_sp_cores);
+
+   emit_pkt4(&p, REG_A5XX_RB_CNTL, 1);
+   *p++ = A5XX_RB_CNTL_WIDTH(0) | A5XX_RB_CNTL_HEIGHT(0) |
+          A5XX_RB_CNTL_BYPASS;
+
+   emit_pkt4(&p, REG_A5XX_GRAS_SC_WINDOW_SCISSOR_TL, 2);
+   *p++ = A5XX_GRAS_SC_WINDOW_SCISSOR_TL_X(0) |
+          A5XX_GRAS_SC_WINDOW_SCISSOR_TL_Y(0);
+   *p++ = A5XX_GRAS_SC_WINDOW_SCISSOR_BR_X(width - 1) |
+          A5XX_GRAS_SC_WINDOW_SCISSOR_BR_Y(height - 1);
+
+   emit_pkt4(&p, REG_A5XX_RB_RESOLVE_CNTL_1, 2);
+   *p++ = A5XX_RB_RESOLVE_CNTL_1_X(0) | A5XX_RB_RESOLVE_CNTL_1_Y(0);
+   *p++ = A5XX_RB_RESOLVE_CNTL_2_X(width - 1) |
+          A5XX_RB_RESOLVE_CNTL_2_Y(height - 1);
+
+   emit_pkt4(&p, REG_A5XX_RB_WINDOW_OFFSET, 1);
+   *p++ = A5XX_RB_WINDOW_OFFSET_X(0) | A5XX_RB_WINDOW_OFFSET_Y(0);
+
+   emit_pkt4(&p, REG_A5XX_VPC_SO_OVERRIDE, 1);
+   *p++ = 0;
+
+   emit_pkt7(&p, CP_SET_VISIBILITY_OVERRIDE, 1);
+   *p++ = 0x1;
+
+   /* Single linear R8G8B8A8/B8G8R8A8 UNORM color attachment */
+   emit_pkt4(&p, REG_A5XX_RB_MRT_BUF_INFO(0), 5);
+   *p++ = A5XX_RB_MRT_BUF_INFO_COLOR_FORMAT(RB5_R8G8B8A8_UNORM) |
+          A5XX_RB_MRT_BUF_INFO_COLOR_TILE_MODE(TILE5_LINEAR) |
+          A5XX_RB_MRT_BUF_INFO_COLOR_SWAP(swap);
+   *p++ = A5XX_RB_MRT_PITCH(color_pitch);
+   *p++ = A5XX_RB_MRT_ARRAY_PITCH(color_size);
+   *p++ = (uint32_t)(color_iova & 0xffffffffu);
+   *p++ = (uint32_t)(color_iova >> 32);
+
+   emit_pkt4(&p, REG_A5XX_SP_FS_MRT_REG(0), 1);
+   *p++ = A5XX_SP_FS_MRT_REG_COLOR_FORMAT(RB5_R8G8B8A8_UNORM);
+
+   emit_pkt4(&p, REG_A5XX_RB_MRT_FLAG_BUFFER(0), 4);
+   *p++ = 0;
+   *p++ = 0;
+   *p++ = 0;
+   *p++ = 0;
+
+   /* Disable depth/stencil */
+   emit_pkt4(&p, REG_A5XX_RB_DEPTH_BUFFER_INFO, 1);
+   *p++ = A5XX_RB_DEPTH_BUFFER_INFO_DEPTH_FORMAT(DEPTH5_NONE);
+
+   emit_pkt4(&p, REG_A5XX_RB_DEPTH_CNTL, 1);
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_RB_STENCIL_CONTROL, 1);
+   *p++ = 0;
+
+   /* 1x MSAA */
+   emit_pkt4(&p, REG_A5XX_TPL1_TP_RAS_MSAA_CNTL, 2);
+   *p++ = A5XX_TPL1_TP_RAS_MSAA_CNTL_SAMPLES(MSAA_ONE);
+   *p++ = A5XX_TPL1_TP_DEST_MSAA_CNTL_SAMPLES(MSAA_ONE) |
+          A5XX_TPL1_TP_DEST_MSAA_CNTL_MSAA_DISABLE;
+
+   emit_pkt4(&p, REG_A5XX_GRAS_SC_RAS_MSAA_CNTL, 2);
+   *p++ = A5XX_GRAS_SC_RAS_MSAA_CNTL_SAMPLES(MSAA_ONE);
+   *p++ = A5XX_GRAS_SC_DEST_MSAA_CNTL_SAMPLES(MSAA_ONE) |
+          A5XX_GRAS_SC_DEST_MSAA_CNTL_MSAA_DISABLE;
+
+   emit_pkt4(&p, REG_A5XX_RB_RAS_MSAA_CNTL, 2);
+   *p++ = A5XX_RB_RAS_MSAA_CNTL_SAMPLES(MSAA_ONE);
+   *p++ = A5XX_RB_DEST_MSAA_CNTL_SAMPLES(MSAA_ONE) |
+          A5XX_RB_DEST_MSAA_CNTL_MSAA_DISABLE;
+
+   emit_pkt4(&p, REG_A5XX_RB_FS_OUTPUT_CNTL, 1);
+   *p++ = A5XX_RB_FS_OUTPUT_CNTL_MRT(1);
+
+   emit_pkt4(&p, REG_A5XX_RB_RENDER_COMPONENTS, 1);
+   *p++ = A5XX_RB_RENDER_COMPONENTS_RT0(0xf);
+
+   emit_pkt4(&p, REG_A5XX_SP_FS_OUTPUT_CNTL, 1);
+   *p++ = A5XX_SP_FS_OUTPUT_CNTL_MRT(1) |
+          A5XX_SP_FS_OUTPUT_CNTL_DEPTH_REGID((63u << 2)) |
+          A5XX_SP_FS_OUTPUT_CNTL_SAMPLEMASK_REGID((63u << 2));
+
+   emit_pkt4(&p, REG_A5XX_SP_BLEND_CNTL, 1);
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_RB_BLEND_CNTL, 1);
+   *p++ = A5XX_RB_BLEND_CNTL_ENABLE_BLEND(0) |
+          A5XX_RB_BLEND_CNTL_SAMPLE_MASK(0xffff);
+
+   emit_pkt4(&p, REG_A5XX_RB_MRT_BLEND_CONTROL(0), 1);
+   *p++ = A5XX_RB_MRT_BLEND_CONTROL_RGB_SRC_FACTOR(FACTOR_ONE) |
+          A5XX_RB_MRT_BLEND_CONTROL_RGB_BLEND_OPCODE(BLEND_DST_PLUS_SRC) |
+          A5XX_RB_MRT_BLEND_CONTROL_RGB_DEST_FACTOR(FACTOR_ZERO) |
+          A5XX_RB_MRT_BLEND_CONTROL_ALPHA_SRC_FACTOR(FACTOR_ONE) |
+          A5XX_RB_MRT_BLEND_CONTROL_ALPHA_BLEND_OPCODE(BLEND_DST_PLUS_SRC) |
+          A5XX_RB_MRT_BLEND_CONTROL_ALPHA_DEST_FACTOR(FACTOR_ZERO);
+
+   emit_pkt4(&p, REG_A5XX_RB_MRT_CONTROL(0), 1);
+   *p++ = A5XX_RB_MRT_CONTROL_COMPONENT_ENABLE(0xf);
+
+   emit_pkt4(&p, REG_A5XX_GRAS_SU_CNTL, 1);
+   *p++ = A5XX_GRAS_SU_CNTL_LINEHALFWIDTH(0.5f);
+
+   emit_pkt4(&p, REG_A5XX_GRAS_CL_CNTL, 1);
+   *p++ = A5XX_GRAS_CL_CNTL_ZERO_GB_SCALE_Z;
+
+   emit_pkt4(&p, REG_A5XX_GRAS_CL_GUARDBAND_CLIP_ADJ, 1);
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_RB_DEPTH_PLANE_CNTL, 1);
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_GRAS_SU_DEPTH_PLANE_CNTL, 1);
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_GRAS_CL_VIEWPORT_ZCLAMP_NEAR_0, 2);
+   *p++ = f2u(0.0f);
+   *p++ = f2u(1.0f);
+
+   emit_pkt4(&p, REG_A5XX_RB_VIEWPORT_ZCLAMP_NEAR, 2);
+   *p++ = f2u(0.0f);
+   *p++ = f2u(1.0f);
+
+   emit_pkt4(&p, REG_A5XX_RB_RENDER_CNTL, 1);
+   *p++ = 0x00000008;
+
+   emit_pkt4(&p, REG_A5XX_RB_ALPHA_CONTROL, 1);
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_GRAS_LRZ_CNTL, 1);
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_RB_BLIT_CNTL, 1);
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_RB_CLEAR_CNTL, 1);
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_GRAS_SU_DEPTH_BUFFER_INFO, 1);
+   *p++ = A5XX_GRAS_SU_DEPTH_BUFFER_INFO_DEPTH_FORMAT(DEPTH5_NONE);
+
+   emit_pkt4(&p, REG_A5XX_GRAS_SC_CNTL, 1);
+   *p++ = 0x00000008;
+
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_clear_mrt0(uint32_t *out, uint32_t width, uint32_t height,
+                           uint32_t rgba_packed, uint64_t ts_addr)
+{
+   uint32_t *p = out;
+
+   emit_pkt4(&p, REG_A5XX_RB_RENDER_CNTL, 1);
+   *p++ = 0x00000000;
+
+   emit_pkt4(&p, REG_A5XX_RB_BLIT_CNTL, 1);
+   *p++ = A5XX_RB_BLIT_CNTL_BUF(BLIT_MRT0);
+
+   emit_pkt4(&p, REG_A5XX_RB_CLEAR_CNTL, 1);
+   *p++ = A5XX_RB_CLEAR_CNTL_FAST_CLEAR | A5XX_RB_CLEAR_CNTL_MASK(0xf);
+
+   emit_pkt4(&p, REG_A5XX_RB_CLEAR_COLOR_DW0, 4);
+   *p++ = rgba_packed;
+   *p++ = 0;
+   *p++ = 0;
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_VSC_RESOLVE_CNTL, 2);
+   *p++ = A5XX_VSC_RESOLVE_CNTL_X(width) | A5XX_VSC_RESOLVE_CNTL_Y(height);
+   *p++ = 0x00000000;
+
+   emit_pkt7(&p, CP_EVENT_WRITE, 4);
+   *p++ = CCU_RESOLVE;
+   *p++ = (uint32_t)(ts_addr & 0xffffffffu);
+   *p++ = (uint32_t)(ts_addr >> 32);
+   *p++ = 0;
+
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+
+   /* Restore draw mode state */
+   emit_pkt4(&p, REG_A5XX_RB_CLEAR_CNTL, 1);
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_RB_BLIT_CNTL, 1);
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_RB_RENDER_CNTL, 1);
+   *p++ = 0x00000008;
+
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_sysmem_fini(uint32_t *out, uint64_t ts_addr)
+{
+   uint32_t *p = out;
+
+   emit_pkt7(&p, CP_SKIP_IB2_ENABLE_GLOBAL, 1);
+   *p++ = 0x0;
+
+   emit_pkt7(&p, CP_EVENT_WRITE, 4);
+   *p++ = PC_CCU_FLUSH_COLOR_TS;
+   *p++ = (uint32_t)(ts_addr & 0xffffffffu);
+   *p++ = (uint32_t)(ts_addr >> 32);
+   *p++ = 0;
+
+   emit_pkt7(&p, CP_EVENT_WRITE, 4);
+   *p++ = PC_CCU_FLUSH_DEPTH_TS;
+   *p++ = (uint32_t)(ts_addr & 0xffffffffu);
+   *p++ = (uint32_t)(ts_addr >> 32);
+   *p++ = 0;
+
+   emit_pkt7(&p, CP_EVENT_WRITE, 4);
+   *p++ = CACHE_FLUSH_TS;
+   *p++ = (uint32_t)(ts_addr & 0xffffffffu);
+   *p++ = (uint32_t)(ts_addr >> 32);
+   *p++ = 0;
+
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
+{
+   uint32_t *p = out;
+   uint32_t vs_instrlen = prog->vs.instrlen > 32 ? 0 : prog->vs.instrlen;
+   uint32_t fs_instrlen = prog->fs.instrlen > 32 ? 0 : prog->fs.instrlen;
+   uint32_t vs_constlen = prog->vs.constlen / 4;
+   uint32_t fs_constlen = prog->fs.constlen / 4;
+   enum a3xx_threadsize fssz = prog->fs.double_threadsize ? FOUR_QUADS : TWO_QUADS;
+
+   uint32_t fs_constoff = 0; /* fs_constlen == 0 */
+   uint32_t fs_instroff = 64 - fs_instrlen;
+   if (fs_instrlen == 0)
+      fs_instroff = 64;
+   /* Emit WFI before FS shader preload */
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+
+   /* VS/FS HLSQ config & const/instr lengths */
+   emit_pkt4(&p, REG_A5XX_HLSQ_VS_CONFIG, 5);
+   *p++ = A5XX_HLSQ_VS_CONFIG_CONSTOBJECTOFFSET(0) |
+          A5XX_HLSQ_VS_CONFIG_SHADEROBJOFFSET(0) |
+          A5XX_HLSQ_VS_CONFIG_ENABLED;
+   *p++ = A5XX_HLSQ_FS_CONFIG_CONSTOBJECTOFFSET(fs_constoff) |
+          A5XX_HLSQ_FS_CONFIG_SHADEROBJOFFSET(fs_instroff) |
+          A5XX_HLSQ_FS_CONFIG_ENABLED;
+   *p++ = 0; /* HS */
+   *p++ = 0; /* DS */
+   *p++ = 0; /* GS */
+
+   emit_pkt4(&p, REG_A5XX_HLSQ_CS_CONFIG, 1);
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_HLSQ_VS_CNTL, 5);
+   *p++ = A5XX_HLSQ_VS_CNTL_INSTRLEN(vs_instrlen) |
+          (prog->vs.has_ssbo ? A5XX_HLSQ_VS_CNTL_SSBO_ENABLE : 0);
+   *p++ = A5XX_HLSQ_FS_CNTL_INSTRLEN(fs_instrlen) |
+          (prog->fs.has_ssbo ? A5XX_HLSQ_FS_CNTL_SSBO_ENABLE : 0);
+   *p++ = 0; /* HS */
+   *p++ = 0; /* DS */
+   *p++ = 0; /* GS */
+
+   emit_pkt4(&p, REG_A5XX_SP_VS_CONFIG, 5);
+   *p++ = A5XX_SP_VS_CONFIG_CONSTOBJECTOFFSET(0) |
+          A5XX_SP_VS_CONFIG_SHADEROBJOFFSET(0) |
+          A5XX_SP_VS_CONFIG_ENABLED;
+   *p++ = A5XX_SP_FS_CONFIG_CONSTOBJECTOFFSET(fs_constoff) |
+          A5XX_SP_FS_CONFIG_SHADEROBJOFFSET(fs_instroff) |
+          A5XX_SP_FS_CONFIG_ENABLED;
+   *p++ = 0; /* HS */
+   *p++ = 0; /* DS */
+   *p++ = 0; /* GS */
+
+   emit_pkt4(&p, REG_A5XX_SP_CS_CONFIG, 1);
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_HLSQ_VS_CONSTLEN, 2);
+   *p++ = vs_constlen;
+   *p++ = vs_instrlen;
+
+   emit_pkt4(&p, REG_A5XX_HLSQ_FS_CONSTLEN, 2);
+   *p++ = fs_constlen;
+   *p++ = fs_instrlen;
+
+   emit_pkt4(&p, REG_A5XX_HLSQ_HS_CONSTLEN, 2);
+   *p++ = 0;
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_HLSQ_DS_CONSTLEN, 2);
+   *p++ = 0;
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_HLSQ_GS_CONSTLEN, 2);
+   *p++ = 0;
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_HLSQ_CS_CONSTLEN, 2);
+   *p++ = 0;
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_SP_VS_CTRL_REG0, 1);
+   *p++ = A5XX_SP_VS_CTRL_REG0_HALFREGFOOTPRINT(prog->vs.max_half_reg + 1) |
+          A5XX_SP_VS_CTRL_REG0_FULLREGFOOTPRINT(prog->vs.max_reg + 1) |
+          (vs_instrlen != 0 ? A5XX_SP_VS_CTRL_REG0_BUFFER : 0) |
+          0x2 |
+          A5XX_SP_VS_CTRL_REG0_BRANCHSTACK(prog->vs.branchstack);
+
+   emit_pkt4(&p, REG_A5XX_VFD_CONTROL_0, 6);
+   *p++ = A5XX_VFD_CONTROL_0_VTXCNT(0);
+   *p++ = A5XX_VFD_CONTROL_1_REGID4VTX(prog->vertex_regid) |
+          A5XX_VFD_CONTROL_1_REGID4INST(prog->instance_regid) |
+          0x00fc0000;
+   *p++ = 0x0000fcfc; /* VFD_CONTROL_2 */
+   *p++ = 0x0000fcfc; /* VFD_CONTROL_3 */
+   *p++ = 0x000000fc; /* VFD_CONTROL_4 */
+   *p++ = 0x00000000; /* VFD_CONTROL_5 */
+
+   emit_pkt4(&p, REG_A5XX_VPC_VAR_DISABLE(0), 4);
+   *p++ = ~prog->varmask[0];
+   *p++ = ~prog->varmask[1];
+   *p++ = ~prog->varmask[2];
+   *p++ = ~prog->varmask[3];
+
+   for (unsigned i = 0, j = 0; i < 16 && j < prog->vs_out_cnt; i++) {
+      uint32_t reg = 0;
+      emit_pkt4(&p, REG_A5XX_SP_VS_OUT_REG(i), 1);
+      reg |= A5XX_SP_VS_OUT_REG_A_REGID(prog->vs_out_regid[j]);
+      reg |= A5XX_SP_VS_OUT_REG_A_COMPMASK(prog->vs_out_compmask[j]);
+      j++;
+      if (j < prog->vs_out_cnt) {
+         reg |= A5XX_SP_VS_OUT_REG_B_REGID(prog->vs_out_regid[j]);
+         reg |= A5XX_SP_VS_OUT_REG_B_COMPMASK(prog->vs_out_compmask[j]);
+      } else {
+         reg |= A5XX_SP_VS_OUT_REG_B_REGID((63u << 2));
+      }
+      j++;
+      *p++ = reg;
+   }
+
+   for (unsigned i = 0, j = 0; i < 8 && j < prog->vs_out_cnt; i++) {
+      uint32_t reg = 0;
+      emit_pkt4(&p, REG_A5XX_SP_VS_VPC_DST_REG(i), 1);
+      reg |= A5XX_SP_VS_VPC_DST_REG_OUTLOC0(prog->vs_out_loc[j]);
+      j++;
+      reg |= A5XX_SP_VS_VPC_DST_REG_OUTLOC1(j < prog->vs_out_cnt ? prog->vs_out_loc[j] : 0);
+      j++;
+      reg |= A5XX_SP_VS_VPC_DST_REG_OUTLOC2(j < prog->vs_out_cnt ? prog->vs_out_loc[j] : 0);
+      j++;
+      reg |= A5XX_SP_VS_VPC_DST_REG_OUTLOC3(j < prog->vs_out_cnt ? prog->vs_out_loc[j] : 0);
+      j++;
+      *p++ = reg;
+   }
+
+   emit_pkt4(&p, REG_A5XX_SP_VS_OBJ_START, 6);
+   *p++ = (uint32_t)(prog->vs.shader_iova & 0xffffffffu);
+   *p++ = (uint32_t)(prog->vs.shader_iova >> 32);
+   *p++ = 0;
+   *p++ = 0;
+   *p++ = 0;
+   *p++ = 0;
+
+   if (vs_instrlen > 0) {
+      emit_pkt7(&p, CP_LOAD_STATE4, 3);
+      *p++ = CP_LOAD_STATE4_0_DST_OFF(0) |
+             CP_LOAD_STATE4_0_STATE_SRC(SS4_INDIRECT) |
+             CP_LOAD_STATE4_0_STATE_BLOCK(SB4_VS_SHADER) |
+             CP_LOAD_STATE4_0_NUM_UNIT(vs_instrlen);
+      *p++ = (uint32_t)(prog->vs.shader_iova & 0xffffffffu) |
+             CP_LOAD_STATE4_1_STATE_TYPE(ST4_SHADER);
+      *p++ = (uint32_t)(prog->vs.shader_iova >> 32);
+   }
+
+   emit_pkt4(&p, REG_A5XX_PC_PRIM_VTX_CNTL, 1);
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_PC_PRIMITIVE_CNTL, 1);
+   *p++ = A5XX_PC_PRIMITIVE_CNTL_STRIDE_IN_VPC(prog->max_loc);
+
+   emit_pkt4(&p, REG_A5XX_SP_PRIMITIVE_CNTL, 1);
+   *p++ = A5XX_SP_PRIMITIVE_CNTL_VSOUT(prog->vs_out_cnt);
+
+   emit_pkt4(&p, REG_A5XX_VPC_CNTL_0, 1);
+   *p++ = A5XX_VPC_CNTL_0_STRIDE_IN_VPC(prog->max_loc) |
+          (prog->fs_total_in > 0 ? A5XX_VPC_CNTL_0_VARYING : 0) |
+          0x10000;
+
+   emit_pkt4(&p, REG_A5XX_SP_FS_OBJ_START, 6);
+   *p++ = (uint32_t)(prog->fs.shader_iova & 0xffffffffu);
+   *p++ = (uint32_t)(prog->fs.shader_iova >> 32);
+   *p++ = 0;
+   *p++ = 0;
+   *p++ = 0;
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_HLSQ_CONTROL_0_REG, 5);
+   *p++ = A5XX_HLSQ_CONTROL_0_REG_FSTHREADSIZE(fssz) |
+          A5XX_HLSQ_CONTROL_0_REG_CSTHREADSIZE(TWO_QUADS) |
+          0x00000880;
+   *p++ = A5XX_HLSQ_CONTROL_1_REG_PRIMALLOCTHRESHOLD(63);
+   *p++ = A5XX_HLSQ_CONTROL_2_REG_FACEREGID(prog->face_regid) |
+          A5XX_HLSQ_CONTROL_2_REG_SAMPLEID(prog->samp_id_regid) |
+          A5XX_HLSQ_CONTROL_2_REG_SAMPLEMASK(prog->samp_mask_regid) |
+          A5XX_HLSQ_CONTROL_2_REG_CENTERRHW((63u << 2));
+   *p++ = A5XX_HLSQ_CONTROL_3_REG_IJ_PERSP_PIXEL(prog->ij_regid[0]) |
+          A5XX_HLSQ_CONTROL_3_REG_IJ_LINEAR_PIXEL(prog->ij_regid[1]) |
+          A5XX_HLSQ_CONTROL_3_REG_IJ_PERSP_CENTROID(prog->ij_regid[2]) |
+          A5XX_HLSQ_CONTROL_3_REG_IJ_LINEAR_CENTROID(prog->ij_regid[3]);
+   *p++ = A5XX_HLSQ_CONTROL_4_REG_XYCOORDREGID(prog->coord_regid) |
+          A5XX_HLSQ_CONTROL_4_REG_ZWCOORDREGID(prog->zwcoord_regid) |
+          A5XX_HLSQ_CONTROL_4_REG_IJ_PERSP_SAMPLE(prog->ij_regid[4]) |
+          A5XX_HLSQ_CONTROL_4_REG_IJ_LINEAR_SAMPLE(prog->ij_regid[5]);
+
+   emit_pkt4(&p, REG_A5XX_SP_FS_CTRL_REG0, 1);
+   *p++ = (prog->fs_total_in > 0 ? A5XX_SP_FS_CTRL_REG0_VARYING : 0) |
+          0x40002 |
+          (fs_instrlen != 0 ? A5XX_SP_FS_CTRL_REG0_BUFFER : 0) |
+          A5XX_SP_FS_CTRL_REG0_THREADSIZE(fssz) |
+          A5XX_SP_FS_CTRL_REG0_HALFREGFOOTPRINT(prog->fs.max_half_reg + 1) |
+          A5XX_SP_FS_CTRL_REG0_FULLREGFOOTPRINT(prog->fs.max_reg + 1) |
+          A5XX_SP_FS_CTRL_REG0_BRANCHSTACK(prog->fs.branchstack);
+
+   emit_pkt4(&p, REG_A5XX_HLSQ_UPDATE_CNTL, 1);
+   *p++ = 0x020fffff;
+
+   emit_pkt4(&p, REG_A5XX_VPC_GS_SIV_CNTL, 1);
+   *p++ = 0x0000ffff;
+
+   emit_pkt4(&p, REG_A5XX_SP_SP_CNTL, 1);
+   *p++ = 0x00000010;
+
+   uint32_t ij_cntl = 0;
+   if (prog->ij_regid[0] != (63u << 2))
+      ij_cntl |= A5XX_GRAS_CNTL_IJ_PERSP_PIXEL;
+   if (prog->ij_regid[1] != (63u << 2))
+      ij_cntl |= A5XX_GRAS_CNTL_IJ_LINEAR_PIXEL;
+   if (prog->fragcoord_compmask)
+      ij_cntl |= A5XX_GRAS_CNTL_COORD_MASK(prog->fragcoord_compmask) |
+                 A5XX_GRAS_CNTL_IJ_LINEAR_PIXEL;
+
+   emit_pkt4(&p, REG_A5XX_GRAS_CNTL, 1);
+   *p++ = ij_cntl;
+
+   emit_pkt4(&p, REG_A5XX_RB_RENDER_CONTROL0, 2);
+   *p++ = ij_cntl;
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_SP_FS_OUTPUT_REG(0), 8);
+   for (unsigned i = 0; i < 8; i++) {
+      *p++ = A5XX_SP_FS_OUTPUT_REG_REGID(prog->color_regid[i]);
+   }
+
+   emit_pkt4(&p, REG_A5XX_VPC_PACK, 1);
+   *p++ = A5XX_VPC_PACK_NUMNONPOSVAR(prog->pos_loc) |
+          A5XX_VPC_PACK_PSIZELOC(0xff);
+
+   emit_pkt4(&p, REG_A5XX_VPC_VARYING_INTERP_MODE(0), 8);
+   for (unsigned i = 0; i < 8; i++)
+      *p++ = prog->vinterp[i];
+
+   emit_pkt4(&p, REG_A5XX_VPC_VARYING_PS_REPL_MODE(0), 8);
+   for (unsigned i = 0; i < 8; i++)
+      *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_VPC_FS_PRIMITIVEID_CNTL, 1);
+   *p++ = 0x000000ff;
+
+   emit_pkt4(&p, REG_A5XX_GRAS_VS_CL_CNTL, 1);
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_VPC_CLIP_CNTL, 1);
+   *p++ = A5XX_VPC_CLIP_CNTL_CLIP_DIST_03_LOC(0xff) |
+          A5XX_VPC_CLIP_CNTL_CLIP_DIST_47_LOC(0xff);
+
+   emit_pkt4(&p, REG_A5XX_SP_VS_CONFIG_MAX_CONST, 1);
+   *p++ = 0;
+   emit_pkt4(&p, REG_A5XX_SP_FS_CONFIG_MAX_CONST, 1);
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_VFD_INDEX_OFFSET, 2);
+   *p++ = 0;
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_PC_CLIP_CNTL, 1);
+   *p++ = 0;
+
+   if (fs_instrlen > 0) {
+      emit_pkt7(&p, CP_LOAD_STATE4, 3);
+      *p++ = CP_LOAD_STATE4_0_DST_OFF(0) |
+             CP_LOAD_STATE4_0_STATE_SRC(SS4_INDIRECT) |
+             CP_LOAD_STATE4_0_STATE_BLOCK(SB4_FS_SHADER) |
+             CP_LOAD_STATE4_0_NUM_UNIT(fs_instrlen);
+      *p++ = (uint32_t)(prog->fs.shader_iova & 0xffffffffu) |
+             CP_LOAD_STATE4_1_STATE_TYPE(ST4_SHADER);
+      *p++ = (uint32_t)(prog->fs.shader_iova >> 32);
+   }
+
+   emit_pkt4(&p, REG_A5XX_TPL1_VS_TEX_COUNT, 1);
+   *p++ = 0;
+   emit_pkt4(&p, REG_A5XX_TPL1_FS_TEX_COUNT, 1);
+   *p++ = 0;
+
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_gfx_consts(uint32_t *out, bool is_fs, uint32_t regid,
+                           uint32_t sizedwords, const uint32_t *dwords)
+{
+   uint32_t *p = out;
+   enum a4xx_state_block sb = is_fs ? SB4_FS_SHADER : SB4_VS_SHADER;
+   emit_pkt7(&p, CP_LOAD_STATE4, 3 + sizedwords);
+   *p++ = CP_LOAD_STATE4_0_DST_OFF(regid / 4) |
+          CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
+          CP_LOAD_STATE4_0_STATE_BLOCK(sb) |
+          CP_LOAD_STATE4_0_NUM_UNIT(sizedwords / 4);
+   *p++ = CP_LOAD_STATE4_1_EXT_SRC_ADDR(0) |
+          CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS);
+   *p++ = CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0);
+   for (uint32_t i = 0; i < sizedwords; i++)
+      *p++ = dwords[i];
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_viewport_scissor(uint32_t *out,
+                                 float x, float y, float w, float h,
+                                 float min_z, float max_z,
+                                 uint32_t sc_x, uint32_t sc_y,
+                                 uint32_t sc_w, uint32_t sc_h)
+{
+   uint32_t *p = out;
+   float xscale = w * 0.5f;
+   float xoffset = x + xscale;
+   float yscale = h * 0.5f;
+   float yoffset = y + yscale;
+   float zscale = max_z - min_z;
+   float zoffset = min_z;
+
+   emit_pkt4(&p, REG_A5XX_GRAS_CL_VPORT_XOFFSET_0, 6);
+   *p++ = f2u(xoffset);
+   *p++ = f2u(xscale);
+   *p++ = f2u(yoffset);
+   *p++ = f2u(yscale);
+   *p++ = f2u(zoffset);
+   *p++ = f2u(zscale);
+
+   emit_pkt4(&p, REG_A5XX_GRAS_SC_SCREEN_SCISSOR_TL_0, 2);
+   *p++ = A5XX_GRAS_SC_SCREEN_SCISSOR_TL_0_X(sc_x) |
+          A5XX_GRAS_SC_SCREEN_SCISSOR_TL_0_Y(sc_y);
+   *p++ = A5XX_GRAS_SC_SCREEN_SCISSOR_BR_0_X(sc_x + sc_w - 1) |
+          A5XX_GRAS_SC_SCREEN_SCISSOR_BR_0_Y(sc_y + sc_h - 1);
+
+   emit_pkt4(&p, REG_A5XX_GRAS_SC_VIEWPORT_SCISSOR_TL_0, 2);
+   *p++ = A5XX_GRAS_SC_VIEWPORT_SCISSOR_TL_0_X(sc_x) |
+          A5XX_GRAS_SC_VIEWPORT_SCISSOR_TL_0_Y(sc_y);
+   *p++ = A5XX_GRAS_SC_VIEWPORT_SCISSOR_BR_0_X(sc_x + sc_w - 1) |
+          A5XX_GRAS_SC_VIEWPORT_SCISSOR_BR_0_Y(sc_y + sc_h - 1);
+
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_draw(uint32_t *out, uint32_t vertex_count,
+                     uint32_t instance_count)
+{
+   uint32_t *p = out;
+   emit_pkt7(&p, CP_DRAW_INDX_OFFSET, 3);
+   *p++ = CP_DRAW_INDX_OFFSET_0_PRIM_TYPE(DI_PT_TRILIST) |
+          CP_DRAW_INDX_OFFSET_0_SOURCE_SELECT(DI_SRC_SEL_AUTO_INDEX) |
+          CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(INDEX4_SIZE_32_BIT) |
+          CP_DRAW_INDX_OFFSET_0_VIS_CULL(IGNORE_VISIBILITY);
+   *p++ = instance_count;
+   *p++ = vertex_count;
    return (unsigned)(p - out);
 }
