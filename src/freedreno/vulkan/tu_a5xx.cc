@@ -1208,10 +1208,10 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
          NIR_PASS(_, nir, nir_lower_system_values);
          NIR_PASS(_, nir, nir_shader_intrinsics_pass,
                   tu_a5xx_lower_vk_resource_index, nir_metadata_none, layout);
+         ir3_nir_lower_io_vars_to_temporaries(nir);
          nir_assign_io_var_locations(nir, nir_var_shader_in);
          nir_assign_io_var_locations(nir, nir_var_shader_out);
-         nir_lower_io(nir, nir_var_shader_in | nir_var_shader_out,
-                      ir3_glsl_type_size, nir_lower_io_lower_64bit_to_32);
+         ir3_nir_lower_io(nir);
          nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
 
          struct ir3_shader_options shader_opts = {};
@@ -1320,8 +1320,9 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
       fb->width, fb->height, img->iova, img->pitch, img->size, img->is_bgra);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
-   /* Temporarily skip fast-clear to isolate draw hang */
-   (void)tu_a5xx_hw_emit_clear_mrt0;
+   ndw = tu_a5xx_hw_emit_clear_mrt0(tmp, fb->width, fb->height, 0xff00ff00u,
+                                    cmd->device->global_bo->iova);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
    if (!st->has_vp) {
       st->vp_x = 0.0f; st->vp_y = 0.0f;
