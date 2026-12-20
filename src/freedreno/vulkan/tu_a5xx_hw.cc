@@ -685,6 +685,94 @@ tu_a5xx_hw_emit_clear_mrt0(uint32_t *out, uint32_t width, uint32_t height,
    return (unsigned)(p - out);
 }
 
+static enum adreno_rb_blend_factor
+vk_blend_factor(uint32_t f)
+{
+   switch (f) {
+   case 0: return FACTOR_ZERO;
+   case 1: return FACTOR_ONE;
+   case 2: return FACTOR_SRC_COLOR;
+   case 3: return FACTOR_ONE_MINUS_SRC_COLOR;
+   case 4: return FACTOR_DST_COLOR;
+   case 5: return FACTOR_ONE_MINUS_DST_COLOR;
+   case 6: return FACTOR_SRC_ALPHA;
+   case 7: return FACTOR_ONE_MINUS_SRC_ALPHA;
+   case 8: return FACTOR_DST_ALPHA;
+   case 9: return FACTOR_ONE_MINUS_DST_ALPHA;
+   case 10: return FACTOR_CONSTANT_COLOR;
+   case 11: return FACTOR_ONE_MINUS_CONSTANT_COLOR;
+   case 12: return FACTOR_CONSTANT_ALPHA;
+   case 13: return FACTOR_ONE_MINUS_CONSTANT_ALPHA;
+   case 14: return FACTOR_SRC_ALPHA_SATURATE;
+   default: return FACTOR_ONE;
+   }
+}
+
+static enum a3xx_rb_blend_opcode
+vk_blend_op(uint32_t op)
+{
+   switch (op) {
+   case 0: return BLEND_DST_PLUS_SRC;
+   case 1: return BLEND_SRC_MINUS_DST;
+   case 2: return BLEND_DST_MINUS_SRC;
+   case 3: return BLEND_MIN_DST_SRC;
+   case 4: return BLEND_MAX_DST_SRC;
+   default: return BLEND_DST_PLUS_SRC;
+   }
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_raster(uint32_t *out, uint32_t cull_mode,
+                       bool front_cw, float line_width)
+{
+   uint32_t *p = out;
+   uint32_t val = A5XX_GRAS_SU_CNTL_LINEHALFWIDTH(line_width * 0.5f);
+   if (cull_mode & 1u) /* VK_CULL_MODE_FRONT_BIT */
+      val |= A5XX_GRAS_SU_CNTL_CULL_FRONT;
+   if (cull_mode & 2u) /* VK_CULL_MODE_BACK_BIT */
+      val |= A5XX_GRAS_SU_CNTL_CULL_BACK;
+   if (front_cw)
+      val |= A5XX_GRAS_SU_CNTL_FRONT_CW;
+   emit_pkt4(&p, REG_A5XX_GRAS_SU_CNTL, 1);
+   *p++ = val;
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
+                           uint32_t src_c, uint32_t dst_c, uint32_t op_c,
+                           uint32_t src_a, uint32_t dst_a, uint32_t op_a,
+                           uint32_t write_mask, const float bc[4])
+{
+   uint32_t *p = out;
+   emit_pkt4(&p, REG_A5XX_RB_BLEND_CNTL, 1);
+   *p++ = A5XX_RB_BLEND_CNTL_ENABLE_BLEND(enable ? 1u : 0u) |
+          A5XX_RB_BLEND_CNTL_SAMPLE_MASK(0xffff);
+
+   emit_pkt4(&p, REG_A5XX_RB_MRT_BLEND_CONTROL(0), 1);
+   *p++ = A5XX_RB_MRT_BLEND_CONTROL_RGB_SRC_FACTOR(vk_blend_factor(src_c)) |
+          A5XX_RB_MRT_BLEND_CONTROL_RGB_BLEND_OPCODE(vk_blend_op(op_c)) |
+          A5XX_RB_MRT_BLEND_CONTROL_RGB_DEST_FACTOR(vk_blend_factor(dst_c)) |
+          A5XX_RB_MRT_BLEND_CONTROL_ALPHA_SRC_FACTOR(vk_blend_factor(src_a)) |
+          A5XX_RB_MRT_BLEND_CONTROL_ALPHA_BLEND_OPCODE(vk_blend_op(op_a)) |
+          A5XX_RB_MRT_BLEND_CONTROL_ALPHA_DEST_FACTOR(vk_blend_factor(dst_a));
+
+   emit_pkt4(&p, REG_A5XX_RB_MRT_CONTROL(0), 1);
+   *p++ = A5XX_RB_MRT_CONTROL_COMPONENT_ENABLE(write_mask) |
+          (enable ? (A5XX_RB_MRT_CONTROL_BLEND | A5XX_RB_MRT_CONTROL_BLEND2) : 0);
+
+   emit_pkt4(&p, REG_A5XX_RB_RENDER_COMPONENTS, 1);
+   *p++ = A5XX_RB_RENDER_COMPONENTS_RT0(write_mask);
+
+   emit_pkt4(&p, REG_A5XX_RB_BLEND_RED, 4);
+   *p++ = f2u(bc[0]);
+   *p++ = f2u(bc[1]);
+   *p++ = f2u(bc[2]);
+   *p++ = f2u(bc[3]);
+
+   return (unsigned)(p - out);
+}
+
 extern "C" unsigned
 tu_a5xx_hw_emit_sysmem_fini(uint32_t *out, uint64_t ts_addr)
 {

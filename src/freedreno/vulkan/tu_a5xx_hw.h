@@ -130,6 +130,16 @@ unsigned tu_a5xx_hw_emit_clear_mrt0(uint32_t *out, uint32_t width,
                                     uint32_t height, uint32_t rgba_packed,
                                     uint64_t ts_addr);
 
+/* Emit GRAS_SU_CNTL culling / winding / line width. */
+unsigned tu_a5xx_hw_emit_raster(uint32_t *out, uint32_t cull_mode,
+                                bool front_cw, float line_width);
+
+/* Emit MRT0 color blend state and write mask. */
+unsigned tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
+                                    uint32_t src_c, uint32_t dst_c, uint32_t op_c,
+                                    uint32_t src_a, uint32_t dst_a, uint32_t op_a,
+                                    uint32_t write_mask, const float bc[4]);
+
 /* Emit sysmem (bypass) renderpass end flush. */
 unsigned tu_a5xx_hw_emit_sysmem_fini(uint32_t *out, uint64_t ts_addr);
 

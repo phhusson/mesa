@@ -171,6 +171,16 @@ struct tu_a5xx_pipeline {
       uint32_t regid;
       uint32_t compmask;
    } vtx_attrs[TU_A5XX_MAX_VTX_ATTRS];
+   /* Rasterization */
+   uint32_t cull_mode;
+   bool front_cw;
+   float line_width;
+   /* Blend MRT0 */
+   bool blend_enable;
+   uint32_t blend_src_c, blend_dst_c, blend_op_c;
+   uint32_t blend_src_a, blend_dst_a, blend_op_a;
+   uint32_t color_write_mask;
+   float blend_constants[4];
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_pipeline, base,
                                VkPipeline,
@@ -1344,6 +1354,30 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
       pipe->topology = ci->pInputAssemblyState
          ? (uint32_t)ci->pInputAssemblyState->topology
          : (uint32_t)VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+      pipe->cull_mode = ci->pRasterizationState
+         ? (uint32_t)ci->pRasterizationState->cullMode : 0u;
+      pipe->front_cw = ci->pRasterizationState
+         ? (ci->pRasterizationState->frontFace == VK_FRONT_FACE_CLOCKWISE) : false;
+      pipe->line_width = ci->pRasterizationState
+         ? ci->pRasterizationState->lineWidth : 1.0f;
+      pipe->color_write_mask = 0xf;
+      if (ci->pColorBlendState) {
+         memcpy(pipe->blend_constants, ci->pColorBlendState->blendConstants,
+                sizeof(pipe->blend_constants));
+         if (ci->pColorBlendState->attachmentCount > 0 &&
+             ci->pColorBlendState->pAttachments) {
+            const VkPipelineColorBlendAttachmentState *att =
+               &ci->pColorBlendState->pAttachments[0];
+            pipe->blend_enable = att->blendEnable;
+            pipe->blend_src_c = (uint32_t)att->srcColorBlendFactor;
+            pipe->blend_dst_c = (uint32_t)att->dstColorBlendFactor;
+            pipe->blend_op_c = (uint32_t)att->colorBlendOp;
+            pipe->blend_src_a = (uint32_t)att->srcAlphaBlendFactor;
+            pipe->blend_dst_a = (uint32_t)att->dstAlphaBlendFactor;
+            pipe->blend_op_a = (uint32_t)att->alphaBlendOp;
+            pipe->color_write_mask = (uint32_t)att->colorWriteMask;
+         }
+      }
       if (ci->pVertexInputState) {
          pipe->vtx_binding_count =
             MIN2(ci->pVertexInputState->vertexBindingDescriptionCount,
@@ -1793,6 +1827,13 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
    if (st->gfx_dirty) {
       unsigned ndw = tu_a5xx_hw_emit_gfx_program(tmp, &pipe->gfx_hw_prog);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_raster(tmp, pipe->cull_mode, pipe->front_cw, pipe->line_width);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable,
+                                       pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
+                                       pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
+                                       pipe->color_write_mask, pipe->blend_constants);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       if (pipe->vs_variant)
          tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->vs_variant, false);
       if (pipe->fs_variant)
@@ -1811,6 +1852,91 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
 }
 
 static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+                             VkBuffer srcBuffer,
+                             VkImage dstImage,
+                             VkImageLayout dstImageLayout,
+                             uint32_t regionCount,
+                             const VkBufferImageCopy *pRegions)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_buffer, src, srcBuffer);
+   VK_FROM_HANDLE(tu_a5xx_image, dst, dstImage);
+   uint32_t tmp[8];
+
+   for (uint32_t r = 0; r < regionCount; r++) {
+      const VkBufferImageCopy *rg = &pRegions[r];
+      uint32_t row_len = rg->bufferRowLength ? rg->bufferRowLength : rg->imageExtent.width;
+      uint32_t src_pitch = row_len * 4u;
+      for (uint32_t y = 0; y < rg->imageExtent.height; y++) {
+         uint64_t sa = src->vk.device_address + rg->bufferOffset + (uint64_t)y * src_pitch;
+         uint64_t da = dst->iova + (uint64_t)(rg->imageOffset.y + y) * dst->pitch +
+                       (uint64_t)rg->imageOffset.x * 4u;
+         for (uint32_t x = 0; x < rg->imageExtent.width; x++) {
+            unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, da + x * 4u, sa + x * 4u);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         }
+      }
+   }
+   unsigned ndw = tu_a5xx_hw_emit_wfi(tmp);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdCopyImageToBuffer(VkCommandBuffer commandBuffer,
+                             VkImage srcImage,
+                             VkImageLayout srcImageLayout,
+                             VkBuffer dstBuffer,
+                             uint32_t regionCount,
+                             const VkBufferImageCopy *pRegions)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_a5xx_image, src, srcImage);
+   VK_FROM_HANDLE(tu_buffer, dst, dstBuffer);
+   uint32_t tmp[8];
+
+   for (uint32_t r = 0; r < regionCount; r++) {
+      const VkBufferImageCopy *rg = &pRegions[r];
+      uint32_t row_len = rg->bufferRowLength ? rg->bufferRowLength : rg->imageExtent.width;
+      uint32_t dst_pitch = row_len * 4u;
+      for (uint32_t y = 0; y < rg->imageExtent.height; y++) {
+         uint64_t sa = src->iova + (uint64_t)(rg->imageOffset.y + y) * src->pitch +
+                       (uint64_t)rg->imageOffset.x * 4u;
+         uint64_t da = dst->vk.device_address + rg->bufferOffset + (uint64_t)y * dst_pitch;
+         for (uint32_t x = 0; x < rg->imageExtent.width; x++) {
+            unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, da + x * 4u, sa + x * 4u);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         }
+      }
+   }
+   unsigned ndw = tu_a5xx_hw_emit_wfi(tmp);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdClearColorImage(VkCommandBuffer commandBuffer,
+                           VkImage image,
+                           VkImageLayout imageLayout,
+                           const VkClearColorValue *pColor,
+                           uint32_t rangeCount,
+                           const VkImageSubresourceRange *pRanges)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_a5xx_image, img, image);
+   uint32_t tmp[256];
+   unsigned ndw = tu_a5xx_hw_emit_sysmem_prep(
+      tmp, cmd->device->physical_device->info->num_sp_cores,
+      img->width, img->height, img->iova, img->pitch, img->size, img->is_bgra);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   uint32_t rgba = tu_a5xx_pack_clear_rgba(pColor);
+   ndw = tu_a5xx_hw_emit_clear_mrt0(tmp, img->width, img->height, rgba,
+                                    cmd->device->global_bo->iova);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
                        uint32_t indexCount, uint32_t instanceCount,
                        uint32_t firstIndex, int32_t vertexOffset,
@@ -1825,6 +1951,13 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
 
    if (st->gfx_dirty) {
       unsigned ndw = tu_a5xx_hw_emit_gfx_program(tmp, &pipe->gfx_hw_prog);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_raster(tmp, pipe->cull_mode, pipe->front_cw, pipe->line_width);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable,
+                                       pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
+                                       pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
+                                       pipe->color_write_mask, pipe->blend_constants);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       if (pipe->vs_variant)
          tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->vs_variant, false);
@@ -1863,6 +1996,9 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->CmdFillBuffer = tu_a5xx_CmdFillBuffer;
    dispatch_table->CmdUpdateBuffer = tu_a5xx_CmdUpdateBuffer;
    dispatch_table->CmdCopyBuffer = tu_a5xx_CmdCopyBuffer;
+   dispatch_table->CmdCopyBufferToImage = tu_a5xx_CmdCopyBufferToImage;
+   dispatch_table->CmdCopyImageToBuffer = tu_a5xx_CmdCopyImageToBuffer;
+   dispatch_table->CmdClearColorImage = tu_a5xx_CmdClearColorImage;
    dispatch_table->CreateDescriptorSetLayout = tu_a5xx_CreateDescriptorSetLayout;
    dispatch_table->DestroyDescriptorSetLayout = tu_a5xx_DestroyDescriptorSetLayout;
    dispatch_table->CreatePipelineLayout = tu_a5xx_CreatePipelineLayout;
