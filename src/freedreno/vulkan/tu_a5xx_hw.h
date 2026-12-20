@@ -139,9 +139,37 @@ unsigned tu_a5xx_hw_emit_viewport_scissor(uint32_t *out,
                                           uint32_t sc_x, uint32_t sc_y,
                                           uint32_t sc_w, uint32_t sc_h);
 
-/* Emit non-indexed triangle list draw. */
-unsigned tu_a5xx_hw_emit_draw(uint32_t *out, uint32_t vertex_count,
-                              uint32_t instance_count);
+struct tu_a5xx_vfd_attr {
+   uint64_t iova;
+   uint32_t size;
+   uint32_t stride;
+   uint32_t fmt;        /* enum a5xx_vtx_fmt */
+   uint32_t swap;       /* enum a3xx_color_swap */
+   bool is_int;
+   bool instanced;
+   uint32_t compmask;
+   uint32_t regid;
+};
+
+/* Map VkFormat to (a5xx_vtx_fmt, swap, is_int). Returns false if unsupported. */
+bool tu_a5xx_hw_vk_to_vtx_fmt(uint32_t vk_format, uint32_t *out_fmt,
+                              uint32_t *out_swap, bool *out_is_int);
+
+/* Emit VFD fetch/decode/dest state + VFD_CONTROL_0. */
+unsigned tu_a5xx_hw_emit_vfd(uint32_t *out, unsigned count,
+                             const struct tu_a5xx_vfd_attr *attrs);
+
+/* Emit non-indexed draw. */
+unsigned tu_a5xx_hw_emit_draw(uint32_t *out, uint32_t prim_type,
+                              uint32_t vertex_count, uint32_t instance_count);
+
+/* Emit indexed draw. */
+unsigned tu_a5xx_hw_emit_draw_indexed(uint32_t *out, uint32_t prim_type,
+                                      uint32_t index_count,
+                                      uint32_t instance_count,
+                                      uint64_t idx_iova,
+                                      uint32_t max_indices,
+                                      bool is_u16);
 
 #ifdef __cplusplus
 }
