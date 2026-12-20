@@ -479,6 +479,24 @@ tu_a5xx_hw_emit_sysmem_prep(uint32_t *out, uint32_t num_sp_cores,
    emit_pkt4(&p, REG_A5XX_GRAS_SU_CNTL, 1);
    *p++ = A5XX_GRAS_SU_CNTL_LINEHALFWIDTH(0.5f);
 
+   emit_pkt4(&p, REG_A5XX_GRAS_SU_POINT_MINMAX, 2);
+   *p++ = A5XX_GRAS_SU_POINT_MINMAX_MIN(1.0f) |
+          A5XX_GRAS_SU_POINT_MINMAX_MAX(4092.0f);
+   *p++ = A5XX_GRAS_SU_POINT_SIZE(0.5f);
+
+   emit_pkt4(&p, REG_A5XX_GRAS_SU_POLY_OFFSET_SCALE, 3);
+   *p++ = 0;
+   *p++ = 0;
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_RB_STENCILREFMASK, 2);
+   *p++ = 0;
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_RB_BLEND_RED, 8);
+   for (unsigned i = 0; i < 8; i++)
+      *p++ = 0;
+
    emit_pkt4(&p, REG_A5XX_GRAS_CL_CNTL, 1);
    *p++ = A5XX_GRAS_CL_CNTL_ZERO_GB_SCALE_Z;
 
@@ -604,16 +622,14 @@ extern "C" unsigned
 tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
 {
    uint32_t *p = out;
-   uint32_t vs_instrlen = prog->vs.instrlen > 32 ? 0 : prog->vs.instrlen;
-   uint32_t fs_instrlen = prog->fs.instrlen > 32 ? 0 : prog->fs.instrlen;
+   uint32_t vs_instrlen = 0;
+   uint32_t fs_instrlen = 0;
    uint32_t vs_constlen = prog->vs.constlen / 4;
    uint32_t fs_constlen = prog->fs.constlen / 4;
    enum a3xx_threadsize fssz = prog->fs.double_threadsize ? FOUR_QUADS : TWO_QUADS;
 
-   uint32_t fs_constoff = 0; /* fs_constlen == 0 */
-   uint32_t fs_instroff = 64 - fs_instrlen;
-   if (fs_instrlen == 0)
-      fs_instroff = 64;
+   uint32_t fs_constoff = vs_constlen;
+   uint32_t fs_instroff = 0;
    /* Emit WFI before FS shader preload */
    emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
 
@@ -773,6 +789,11 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
    *p++ = 0;
    *p++ = 0;
 
+   /* Pass r0.x (0) as IJ_PERSP_PIXEL when FS reads varyings with bary.f (ei)r63.x */
+   uint32_t ij0 = prog->ij_regid[0];
+   if (ij0 == (63u << 2) && prog->fs_total_in > 0)
+      ij0 = 0;
+
    emit_pkt4(&p, REG_A5XX_HLSQ_CONTROL_0_REG, 5);
    *p++ = A5XX_HLSQ_CONTROL_0_REG_FSTHREADSIZE(fssz) |
           A5XX_HLSQ_CONTROL_0_REG_CSTHREADSIZE(TWO_QUADS) |
@@ -782,7 +803,7 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
           A5XX_HLSQ_CONTROL_2_REG_SAMPLEID(prog->samp_id_regid) |
           A5XX_HLSQ_CONTROL_2_REG_SAMPLEMASK(prog->samp_mask_regid) |
           A5XX_HLSQ_CONTROL_2_REG_CENTERRHW((63u << 2));
-   *p++ = A5XX_HLSQ_CONTROL_3_REG_IJ_PERSP_PIXEL(prog->ij_regid[0]) |
+   *p++ = A5XX_HLSQ_CONTROL_3_REG_IJ_PERSP_PIXEL(ij0) |
           A5XX_HLSQ_CONTROL_3_REG_IJ_LINEAR_PIXEL(prog->ij_regid[1]) |
           A5XX_HLSQ_CONTROL_3_REG_IJ_PERSP_CENTROID(prog->ij_regid[2]) |
           A5XX_HLSQ_CONTROL_3_REG_IJ_LINEAR_CENTROID(prog->ij_regid[3]);
@@ -810,7 +831,7 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
    *p++ = 0x00000010;
 
    uint32_t ij_cntl = 0;
-   if (prog->ij_regid[0] != (63u << 2))
+   if (prog->ij_regid[0] != (63u << 2) || prog->fs_total_in > 0)
       ij_cntl |= A5XX_GRAS_CNTL_IJ_PERSP_PIXEL;
    if (prog->ij_regid[1] != (63u << 2))
       ij_cntl |= A5XX_GRAS_CNTL_IJ_LINEAR_PIXEL;
@@ -945,6 +966,8 @@ tu_a5xx_hw_emit_draw(uint32_t *out, uint32_t vertex_count,
                      uint32_t instance_count)
 {
    uint32_t *p = out;
+   emit_pkt7(&p, CP_WAIT_FOR_ME, 0);
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
    emit_pkt7(&p, CP_DRAW_INDX_OFFSET, 3);
    *p++ = CP_DRAW_INDX_OFFSET_0_PRIM_TYPE(DI_PT_TRILIST) |
           CP_DRAW_INDX_OFFSET_0_SOURCE_SELECT(DI_SRC_SEL_AUTO_INDEX) |
