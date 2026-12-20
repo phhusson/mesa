@@ -34,6 +34,8 @@ libtu_files = files(
   'bvh/tu_bvh_defines.h',
   'layers/tu_rmv_layer.cc',
   'tu_acceleration_structure.cc',
+  'tu_a5xx.cc',
+  'tu_a5xx_hw.cc',
   'tu_autotune.cc',
   'tu_buffer.cc',
   'tu_buffer_view.cc',
