@@ -961,19 +961,150 @@ tu_a5xx_hw_emit_viewport_scissor(uint32_t *out,
    return (unsigned)(p - out);
 }
 
+extern "C" bool
+tu_a5xx_hw_vk_to_vtx_fmt(uint32_t vk_format, uint32_t *out_fmt,
+                         uint32_t *out_swap, bool *out_is_int)
+{
+   *out_swap = WZYX;
+   *out_is_int = false;
+   switch (vk_format) {
+   case 100: /* VK_FORMAT_R32_SFLOAT */
+      *out_fmt = VFMT5_32_FLOAT;
+      return true;
+   case 103: /* VK_FORMAT_R32G32_SFLOAT */
+      *out_fmt = VFMT5_32_32_FLOAT;
+      return true;
+   case 106: /* VK_FORMAT_R32G32B32_SFLOAT */
+      *out_fmt = VFMT5_32_32_32_FLOAT;
+      return true;
+   case 109: /* VK_FORMAT_R32G32B32A32_SFLOAT */
+      *out_fmt = VFMT5_32_32_32_32_FLOAT;
+      return true;
+   case 98: /* VK_FORMAT_R32_UINT */
+      *out_fmt = VFMT5_32_UINT;
+      *out_is_int = true;
+      return true;
+   case 99: /* VK_FORMAT_R32_SINT */
+      *out_fmt = VFMT5_32_SINT;
+      *out_is_int = true;
+      return true;
+   case 101: /* VK_FORMAT_R32G32_UINT */
+      *out_fmt = VFMT5_32_32_UINT;
+      *out_is_int = true;
+      return true;
+   case 102: /* VK_FORMAT_R32G32_SINT */
+      *out_fmt = VFMT5_32_32_SINT;
+      *out_is_int = true;
+      return true;
+   case 107: /* VK_FORMAT_R32G32B32A32_UINT */
+      *out_fmt = VFMT5_32_32_32_32_UINT;
+      *out_is_int = true;
+      return true;
+   case 108: /* VK_FORMAT_R32G32B32A32_SINT */
+      *out_fmt = VFMT5_32_32_32_32_SINT;
+      *out_is_int = true;
+      return true;
+   case 37: /* VK_FORMAT_R8G8B8A8_UNORM */
+      *out_fmt = VFMT5_8_8_8_8_UNORM;
+      return true;
+   case 44: /* VK_FORMAT_B8G8R8A8_UNORM */
+      *out_fmt = VFMT5_8_8_8_8_UNORM;
+      *out_swap = WXYZ;
+      return true;
+   case 41: /* VK_FORMAT_R8G8B8A8_UINT */
+      *out_fmt = VFMT5_8_8_8_8_UINT;
+      *out_is_int = true;
+      return true;
+   case 42: /* VK_FORMAT_R8G8B8A8_SINT */
+      *out_fmt = VFMT5_8_8_8_8_SINT;
+      *out_is_int = true;
+      return true;
+   default:
+      return false;
+   }
+}
+
 extern "C" unsigned
-tu_a5xx_hw_emit_draw(uint32_t *out, uint32_t vertex_count,
-                     uint32_t instance_count)
+tu_a5xx_hw_emit_vfd(uint32_t *out, unsigned count,
+                    const struct tu_a5xx_vfd_attr *attrs)
+{
+   uint32_t *p = out;
+   for (unsigned j = 0; j < count; j++) {
+      const struct tu_a5xx_vfd_attr *a = &attrs[j];
+      emit_pkt4(&p, REG_A5XX_VFD_FETCH(j), 4);
+      *p++ = (uint32_t)(a->iova & 0xffffffffu);
+      *p++ = (uint32_t)(a->iova >> 32);
+      *p++ = a->size;
+      *p++ = a->stride;
+
+      emit_pkt4(&p, REG_A5XX_VFD_DECODE(j), 2);
+      *p++ = A5XX_VFD_DECODE_INSTR_IDX(j) |
+             A5XX_VFD_DECODE_INSTR_FORMAT((enum a5xx_vtx_fmt)a->fmt) |
+             (a->instanced ? A5XX_VFD_DECODE_INSTR_INSTANCED : 0) |
+             A5XX_VFD_DECODE_INSTR_SWAP((enum a3xx_color_swap)a->swap) |
+             A5XX_VFD_DECODE_INSTR_UNK30 |
+             (!a->is_int ? A5XX_VFD_DECODE_INSTR_FLOAT : 0);
+      *p++ = 1; /* STEP_RATE */
+
+      emit_pkt4(&p, REG_A5XX_VFD_DEST_CNTL(j), 1);
+      *p++ = A5XX_VFD_DEST_CNTL_INSTR_WRITEMASK(a->compmask) |
+             A5XX_VFD_DEST_CNTL_INSTR_REGID(a->regid);
+   }
+   emit_pkt4(&p, REG_A5XX_VFD_CONTROL_0, 1);
+   *p++ = A5XX_VFD_CONTROL_0_VTXCNT(count);
+   return (unsigned)(p - out);
+}
+
+static enum pc_di_primtype
+vk_topo_to_primtype(uint32_t topo)
+{
+   switch (topo) {
+   case 0: return DI_PT_POINTLIST;
+   case 1: return DI_PT_LINELIST;
+   case 2: return DI_PT_LINESTRIP;
+   case 3: return DI_PT_TRILIST;
+   case 4: return DI_PT_TRISTRIP;
+   case 5: return DI_PT_TRIFAN;
+   default: return DI_PT_TRILIST;
+   }
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_draw(uint32_t *out, uint32_t prim_type,
+                     uint32_t vertex_count, uint32_t instance_count)
 {
    uint32_t *p = out;
    emit_pkt7(&p, CP_WAIT_FOR_ME, 0);
    emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
    emit_pkt7(&p, CP_DRAW_INDX_OFFSET, 3);
-   *p++ = CP_DRAW_INDX_OFFSET_0_PRIM_TYPE(DI_PT_TRILIST) |
+   *p++ = CP_DRAW_INDX_OFFSET_0_PRIM_TYPE(vk_topo_to_primtype(prim_type)) |
           CP_DRAW_INDX_OFFSET_0_SOURCE_SELECT(DI_SRC_SEL_AUTO_INDEX) |
           CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(INDEX4_SIZE_32_BIT) |
           CP_DRAW_INDX_OFFSET_0_VIS_CULL(IGNORE_VISIBILITY);
    *p++ = instance_count;
    *p++ = vertex_count;
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_draw_indexed(uint32_t *out, uint32_t prim_type,
+                             uint32_t index_count, uint32_t instance_count,
+                             uint64_t idx_iova, uint32_t max_indices,
+                             bool is_u16)
+{
+   uint32_t *p = out;
+   emit_pkt7(&p, CP_WAIT_FOR_ME, 0);
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+   emit_pkt7(&p, CP_DRAW_INDX_OFFSET, 7);
+   *p++ = CP_DRAW_INDX_OFFSET_0_PRIM_TYPE(vk_topo_to_primtype(prim_type)) |
+          CP_DRAW_INDX_OFFSET_0_SOURCE_SELECT(DI_SRC_SEL_DMA) |
+          CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(is_u16 ? INDEX4_SIZE_16_BIT : INDEX4_SIZE_32_BIT) |
+          CP_DRAW_INDX_OFFSET_0_VIS_CULL(IGNORE_VISIBILITY);
+   *p++ = instance_count;
+   *p++ = index_count;
+   *p++ = 0x0;
+   *p++ = (uint32_t)(idx_iova & 0xffffffffu);
+   *p++ = (uint32_t)(idx_iova >> 32);
+   *p++ = max_indices;
    return (unsigned)(p - out);
 }

@@ -29,6 +29,8 @@
 
 #define TU_A5XX_MAX_SETS 4
 #define TU_A5XX_MAX_SSBOS 16
+#define TU_A5XX_MAX_VTX_ATTRS 16
+#define TU_A5XX_MAX_VTX_BINDINGS 16
 
 /* -------------------------------------------------------------------------
  * Minimal A5XX Vulkan objects (kept self-contained so A6XX+ structs stay
@@ -104,6 +106,7 @@ struct tu_a5xx_render_pass {
    struct vk_object_base base;
    uint32_t attachment_count;
    VkFormat formats[8];
+   VkAttachmentLoadOp load_ops[8];
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_render_pass, base,
                                VkRenderPass,
@@ -137,6 +140,22 @@ struct tu_a5xx_pipeline {
    struct ir3_shader_variant *fs_variant;
    struct tu_suballoc_bo fs_binary_bo;
    struct tu_a5xx_gfx_prog gfx_hw_prog;
+   uint32_t topology;
+   uint32_t vtx_binding_count;
+   struct {
+      uint32_t binding;
+      uint32_t stride;
+      bool instanced;
+   } vtx_bindings[TU_A5XX_MAX_VTX_BINDINGS];
+   uint32_t vtx_attr_count;
+   struct {
+      uint32_t location;
+      uint32_t binding;
+      VkFormat format;
+      uint32_t offset;
+      uint32_t regid;
+      uint32_t compmask;
+   } vtx_attrs[TU_A5XX_MAX_VTX_ATTRS];
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_pipeline, base,
                                VkPipeline,
@@ -153,6 +172,12 @@ struct tu_a5xx_cmd_state {
    float vp_x, vp_y, vp_w, vp_h, vp_min_z, vp_max_z;
    uint32_t sc_x, sc_y, sc_w, sc_h;
    bool has_vp;
+   uint64_t vtx_buf_iova[TU_A5XX_MAX_VTX_BINDINGS];
+   uint64_t vtx_buf_size[TU_A5XX_MAX_VTX_BINDINGS];
+   bool vtx_dirty;
+   uint64_t idx_buf_iova;
+   uint64_t idx_buf_size;
+   VkIndexType idx_type;
 };
 
 static simple_mtx_t tu_a5xx_state_mtx = SIMPLE_MTX_INITIALIZER;
@@ -1108,8 +1133,10 @@ tu_a5xx_CreateRenderPass(VkDevice _device,
       return VK_ERROR_OUT_OF_HOST_MEMORY;
    vk_object_base_init(&device->vk, &rp->base, VK_OBJECT_TYPE_RENDER_PASS);
    rp->attachment_count = MIN2(pCreateInfo->attachmentCount, 8u);
-   for (uint32_t i = 0; i < rp->attachment_count; i++)
+   for (uint32_t i = 0; i < rp->attachment_count; i++) {
       rp->formats[i] = pCreateInfo->pAttachments[i].format;
+      rp->load_ops[i] = pCreateInfo->pAttachments[i].loadOp;
+   }
    *pRenderPass = tu_a5xx_render_pass_to_handle(rp);
    return VK_SUCCESS;
 }
@@ -1192,6 +1219,35 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
       vk_object_base_init(&device->vk, &pipe->base, VK_OBJECT_TYPE_PIPELINE);
       pipe->is_compute = false;
       pipe->device = device;
+      pipe->topology = ci->pInputAssemblyState
+         ? (uint32_t)ci->pInputAssemblyState->topology
+         : (uint32_t)VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+      if (ci->pVertexInputState) {
+         pipe->vtx_binding_count =
+            MIN2(ci->pVertexInputState->vertexBindingDescriptionCount,
+                 TU_A5XX_MAX_VTX_BINDINGS);
+         for (uint32_t b = 0; b < pipe->vtx_binding_count; b++) {
+            const VkVertexInputBindingDescription *bd =
+               &ci->pVertexInputState->pVertexBindingDescriptions[b];
+            pipe->vtx_bindings[b].binding = bd->binding;
+            pipe->vtx_bindings[b].stride = bd->stride;
+            pipe->vtx_bindings[b].instanced =
+               (bd->inputRate == VK_VERTEX_INPUT_RATE_INSTANCE);
+         }
+         pipe->vtx_attr_count =
+            MIN2(ci->pVertexInputState->vertexAttributeDescriptionCount,
+                 TU_A5XX_MAX_VTX_ATTRS);
+         for (uint32_t a = 0; a < pipe->vtx_attr_count; a++) {
+            const VkVertexInputAttributeDescription *ad =
+               &ci->pVertexInputState->pVertexAttributeDescriptions[a];
+            pipe->vtx_attrs[a].location = ad->location;
+            pipe->vtx_attrs[a].binding = ad->binding;
+            pipe->vtx_attrs[a].format = ad->format;
+            pipe->vtx_attrs[a].offset = ad->offset;
+            pipe->vtx_attrs[a].regid = (63u << 2);
+            pipe->vtx_attrs[a].compmask = 0;
+         }
+      }
 
       for (uint32_t s = 0; s < ci->stageCount; s++) {
          const VkPipelineShaderStageCreateInfo *st = &ci->pStages[s];
@@ -1293,10 +1349,40 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
          gp->vs_out_loc[k] = l.var[k].loc;
       }
 
+      /* Resolve VS input regid / compmask for vertex attributes */
+      for (uint32_t a = 0; a < pipe->vtx_attr_count; a++) {
+         unsigned slot = VERT_ATTRIB_GENERIC0 + pipe->vtx_attrs[a].location;
+         for (unsigned k = 0; k < vs->inputs_count; k++) {
+            if (!vs->inputs[k].sysval && vs->inputs[k].slot == slot) {
+               pipe->vtx_attrs[a].regid = vs->inputs[k].regid;
+               pipe->vtx_attrs[a].compmask = vs->inputs[k].compmask;
+               break;
+            }
+         }
+      }
+
       pPipelines[i] = tu_a5xx_pipeline_to_handle(pipe);
    }
 
    return VK_SUCCESS;
+}
+
+static uint32_t
+tu_a5xx_pack_unorm8(float v)
+{
+   if (v <= 0.0f) return 0u;
+   if (v >= 1.0f) return 255u;
+   return (uint32_t)(v * 255.0f + 0.5f);
+}
+
+static uint32_t
+tu_a5xx_pack_clear_rgba(const VkClearColorValue *c)
+{
+   uint32_t r = tu_a5xx_pack_unorm8(c->float32[0]);
+   uint32_t g = tu_a5xx_pack_unorm8(c->float32[1]);
+   uint32_t b = tu_a5xx_pack_unorm8(c->float32[2]);
+   uint32_t a = tu_a5xx_pack_unorm8(c->float32[3]);
+   return r | (g << 8) | (b << 16) | (a << 24);
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -1306,9 +1392,11 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(tu_a5xx_framebuffer, fb, pRenderPassBegin->framebuffer);
+   VK_FROM_HANDLE(tu_a5xx_render_pass, rp, pRenderPassBegin->renderPass);
    struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
    st->fb = fb;
    st->gfx_dirty = true;
+   st->vtx_dirty = true;
 
    if (!fb || fb->attachment_count == 0 || !fb->attachments[0] || !fb->attachments[0]->image)
       return;
@@ -1320,9 +1408,15 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
       fb->width, fb->height, img->iova, img->pitch, img->size, img->is_bgra);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
-   ndw = tu_a5xx_hw_emit_clear_mrt0(tmp, fb->width, fb->height, 0xff00ff00u,
-                                    cmd->device->global_bo->iova);
-   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   if (rp && rp->attachment_count > 0 &&
+       rp->load_ops[0] == VK_ATTACHMENT_LOAD_OP_CLEAR &&
+       pRenderPassBegin->clearValueCount > 0 &&
+       pRenderPassBegin->pClearValues) {
+      uint32_t rgba = tu_a5xx_pack_clear_rgba(&pRenderPassBegin->pClearValues[0].color);
+      ndw = tu_a5xx_hw_emit_clear_mrt0(tmp, fb->width, fb->height, rgba,
+                                       cmd->device->global_bo->iova);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   }
 
    if (!st->has_vp) {
       st->vp_x = 0.0f; st->vp_y = 0.0f;
@@ -1404,6 +1498,96 @@ tu_a5xx_emit_gfx_immediates(struct tu_cs *cs,
 }
 
 static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdBindVertexBuffers(VkCommandBuffer commandBuffer,
+                             uint32_t firstBinding,
+                             uint32_t bindingCount,
+                             const VkBuffer *pBuffers,
+                             const VkDeviceSize *pOffsets)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   for (uint32_t i = 0; i < bindingCount; i++) {
+      uint32_t b = firstBinding + i;
+      if (b >= TU_A5XX_MAX_VTX_BINDINGS)
+         break;
+      VK_FROM_HANDLE(tu_buffer, buf, pBuffers[i]);
+      if (buf) {
+         st->vtx_buf_iova[b] = buf->vk.device_address + pOffsets[i];
+         st->vtx_buf_size[b] = buf->vk.size - pOffsets[i];
+      } else {
+         st->vtx_buf_iova[b] = 0;
+         st->vtx_buf_size[b] = 0;
+      }
+   }
+   st->vtx_dirty = true;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdBindIndexBuffer(VkCommandBuffer commandBuffer,
+                           VkBuffer buffer,
+                           VkDeviceSize offset,
+                           VkIndexType indexType)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   VK_FROM_HANDLE(tu_buffer, buf, buffer);
+   if (buf) {
+      st->idx_buf_iova = buf->vk.device_address + offset;
+      st->idx_buf_size = buf->vk.size - offset;
+   } else {
+      st->idx_buf_iova = 0;
+      st->idx_buf_size = 0;
+   }
+   st->idx_type = indexType;
+}
+
+static void
+tu_a5xx_emit_vfd_if_needed(struct tu_cs *cs,
+                           struct tu_a5xx_cmd_state *st,
+                           const struct tu_a5xx_pipeline *pipe)
+{
+   if (pipe->vtx_attr_count == 0)
+      return;
+   struct tu_a5xx_vfd_attr attrs[TU_A5XX_MAX_VTX_ATTRS];
+   unsigned cnt = 0;
+   for (uint32_t a = 0; a < pipe->vtx_attr_count; a++) {
+      uint32_t fmt = 0, swap = 0;
+      bool is_int = false;
+      if (pipe->vtx_attrs[a].regid == (63u << 2) ||
+          pipe->vtx_attrs[a].compmask == 0)
+         continue;
+      if (!tu_a5xx_hw_vk_to_vtx_fmt((uint32_t)pipe->vtx_attrs[a].format,
+                                    &fmt, &swap, &is_int))
+         continue;
+      uint32_t binding = pipe->vtx_attrs[a].binding;
+      uint32_t stride = 0;
+      bool instanced = false;
+      for (uint32_t b = 0; b < pipe->vtx_binding_count; b++) {
+         if (pipe->vtx_bindings[b].binding == binding) {
+            stride = pipe->vtx_bindings[b].stride;
+            instanced = pipe->vtx_bindings[b].instanced;
+            break;
+         }
+      }
+      if (binding >= TU_A5XX_MAX_VTX_BINDINGS)
+         continue;
+      attrs[cnt].iova = st->vtx_buf_iova[binding] + pipe->vtx_attrs[a].offset;
+      attrs[cnt].size = st->vtx_buf_size[binding] > pipe->vtx_attrs[a].offset
+         ? (uint32_t)(st->vtx_buf_size[binding] - pipe->vtx_attrs[a].offset)
+         : 0;
+      attrs[cnt].stride = stride;
+      attrs[cnt].fmt = fmt;
+      attrs[cnt].swap = swap;
+      attrs[cnt].is_int = is_int;
+      attrs[cnt].instanced = instanced;
+      attrs[cnt].compmask = pipe->vtx_attrs[a].compmask;
+      attrs[cnt].regid = pipe->vtx_attrs[a].regid;
+      cnt++;
+   }
+   uint32_t vfd_buf[16 * TU_A5XX_MAX_VTX_ATTRS + 8];
+   unsigned vndw = tu_a5xx_hw_emit_vfd(vfd_buf, cnt, attrs);
+   tu_a5xx_emit_dwords(cs, vfd_buf, vndw);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
                 uint32_t vertexCount, uint32_t instanceCount,
                 uint32_t firstVertex, uint32_t firstInstance)
@@ -1423,9 +1607,54 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
       if (pipe->fs_variant)
          tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->fs_variant, true);
       st->gfx_dirty = false;
+      st->vtx_dirty = true;
+   }
+   if (st->vtx_dirty) {
+      tu_a5xx_emit_vfd_if_needed(&cmd->cs, st, pipe);
+      st->vtx_dirty = false;
    }
 
-   unsigned ndw = tu_a5xx_hw_emit_draw(tmp, vertexCount, instanceCount);
+   unsigned ndw = tu_a5xx_hw_emit_draw(tmp, pipe->topology, vertexCount, instanceCount);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
+                       uint32_t indexCount, uint32_t instanceCount,
+                       uint32_t firstIndex, int32_t vertexOffset,
+                       uint32_t firstInstance)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
+   if (!st || !st->gfx_pipeline)
+      return;
+   struct tu_a5xx_pipeline *pipe = st->gfx_pipeline;
+   uint32_t tmp[256];
+
+   if (st->gfx_dirty) {
+      unsigned ndw = tu_a5xx_hw_emit_gfx_program(tmp, &pipe->gfx_hw_prog);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      if (pipe->vs_variant)
+         tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->vs_variant, false);
+      if (pipe->fs_variant)
+         tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->fs_variant, true);
+      st->gfx_dirty = false;
+      st->vtx_dirty = true;
+   }
+   if (st->vtx_dirty) {
+      tu_a5xx_emit_vfd_if_needed(&cmd->cs, st, pipe);
+      st->vtx_dirty = false;
+   }
+
+   bool is_u16 = (st->idx_type == VK_INDEX_TYPE_UINT16);
+   uint32_t elem_sz = is_u16 ? 2u : 4u;
+   uint64_t idx_iova = st->idx_buf_iova + (uint64_t)firstIndex * elem_sz;
+   uint32_t max_indices = st->idx_buf_size > (uint64_t)firstIndex * elem_sz
+      ? (uint32_t)((st->idx_buf_size - (uint64_t)firstIndex * elem_sz) / elem_sz)
+      : 0;
+   unsigned ndw = tu_a5xx_hw_emit_draw_indexed(
+      tmp, pipe->topology, indexCount, instanceCount,
+      idx_iova, max_indices, is_u16);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
 
@@ -1470,7 +1699,10 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->CmdEndRenderPass = tu_a5xx_CmdEndRenderPass;
    dispatch_table->CmdSetViewport = tu_a5xx_CmdSetViewport;
    dispatch_table->CmdSetScissor = tu_a5xx_CmdSetScissor;
+   dispatch_table->CmdBindVertexBuffers = tu_a5xx_CmdBindVertexBuffers;
+   dispatch_table->CmdBindIndexBuffer = tu_a5xx_CmdBindIndexBuffer;
    dispatch_table->CmdDraw = tu_a5xx_CmdDraw;
+   dispatch_table->CmdDrawIndexed = tu_a5xx_CmdDrawIndexed;
 }
 
 VkResult
