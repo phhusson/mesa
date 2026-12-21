@@ -3769,6 +3769,9 @@ static struct tu_device *tu_a5xx_s8_cs_dev = NULL;
 static struct tu_suballoc_bo tu_a5xx_s8_cs_bo;
 static struct tu_a5xx_cs_prog tu_a5xx_s8_cs_prog;
 static bool tu_a5xx_s8_cs_ready = false;
+static uint32_t tu_a5xx_s8_cs_imm_base_reg = 0;
+static uint32_t tu_a5xx_s8_cs_imm_sz_dw = 0;
+static uint32_t tu_a5xx_s8_cs_imm_values[64];
 
 static bool
 tu_a5xx_ensure_s8_extract_cs(struct tu_device *device)
@@ -3842,6 +3845,22 @@ tu_a5xx_ensure_s8_extract_cs(struct tu_device *device)
    tu_a5xx_s8_cs_prog.double_threadsize = v->info.double_threadsize;
    tu_a5xx_s8_cs_prog.has_ssbo = true;
 
+   tu_a5xx_s8_cs_imm_base_reg = 0;
+   tu_a5xx_s8_cs_imm_sz_dw = 0;
+   memset(tu_a5xx_s8_cs_imm_values, 0, sizeof(tu_a5xx_s8_cs_imm_values));
+   {
+      const struct ir3_const_state *const_state = ir3_const_state(v);
+      uint32_t base = const_state->allocs.max_const_offset_vec4;
+      int sz_vec4 = (int)DIV_ROUND_UP(v->imm_state.count, 4);
+      sz_vec4 = MIN2(sz_vec4 + (int)base, (int)v->constlen) - (int)base;
+      if (sz_vec4 > 0) {
+         tu_a5xx_s8_cs_imm_base_reg = base * 4;
+         tu_a5xx_s8_cs_imm_sz_dw = ALIGN_POT((uint32_t)sz_vec4 * 4, 16);
+         memcpy(tu_a5xx_s8_cs_imm_values, v->imm_state.values,
+                MIN2(v->imm_state.count, 64u) * sizeof(uint32_t));
+      }
+   }
+
    ir3_shader_destroy(sh);
    tu_a5xx_s8_cs_ready = true;
    return true;
@@ -3884,6 +3903,14 @@ tu_a5xx_copy_stencil_to_buf(struct tu_cmd_buffer *cmd,
 
    ndw = tu_a5xx_hw_emit_cs_program(tmp, &tu_a5xx_s8_cs_prog);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+
+   if (tu_a5xx_s8_cs_imm_sz_dw > 0) {
+      uint32_t const_buf[3 + 64];
+      unsigned cndw = tu_a5xx_hw_emit_cs_consts(
+         const_buf, tu_a5xx_s8_cs_imm_base_reg,
+         tu_a5xx_s8_cs_imm_sz_dw, tu_a5xx_s8_cs_imm_values);
+      tu_a5xx_emit_dwords(&cmd->cs, const_buf, cndw);
+   }
 
    uint64_t saddrs[2] = { stg_iova, dst_base };
    uint32_t ssizes[2] = { lin_size, num_dw * 4u };
