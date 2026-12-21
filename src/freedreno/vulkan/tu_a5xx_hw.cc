@@ -1137,11 +1137,35 @@ tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
    emit_pkt4(&p, REG_A5XX_RB_RENDER_COMPONENTS, 1);
    *p++ = rcomp;
 
-   emit_pkt4(&p, REG_A5XX_RB_BLEND_RED, 4);
-   *p++ = f2u(bc[0]);
-   *p++ = f2u(bc[1]);
-   *p++ = f2u(bc[2]);
-   *p++ = f2u(bc[3]);
+   emit_pkt4(&p, REG_A5XX_RB_BLEND_RED, 8);
+   float c0 = bc[0], c1 = bc[1], c2 = bc[2], c3 = bc[3];
+   float cl0 = c0 < 0.0f ? 0.0f : (c0 > 1.0f ? 1.0f : c0);
+   float cl1 = c1 < 0.0f ? 0.0f : (c1 > 1.0f ? 1.0f : c1);
+   float cl2 = c2 < 0.0f ? 0.0f : (c2 > 1.0f ? 1.0f : c2);
+   float cl3 = c3 < 0.0f ? 0.0f : (c3 > 1.0f ? 1.0f : c3);
+   float s0 = c0 < -1.0f ? -1.0f : (c0 > 1.0f ? 1.0f : c0);
+   float s1 = c1 < -1.0f ? -1.0f : (c1 > 1.0f ? 1.0f : c1);
+   float s2 = c2 < -1.0f ? -1.0f : (c2 > 1.0f ? 1.0f : c2);
+   float s3 = c3 < -1.0f ? -1.0f : (c3 > 1.0f ? 1.0f : c3);
+   *p++ = A5XX_RB_BLEND_RED_FLOAT(c0) |
+          A5XX_RB_BLEND_RED_UINT((uint32_t)(cl0 * 255.0f)) |
+          A5XX_RB_BLEND_RED_SINT((int32_t)(s0 * 127.0f));
+   *p++ = A5XX_RB_BLEND_RED_F32(c0);
+   *p++ = A5XX_RB_BLEND_GREEN_FLOAT(c1) |
+          A5XX_RB_BLEND_GREEN_UINT((uint32_t)(cl1 * 255.0f)) |
+          A5XX_RB_BLEND_GREEN_SINT((int32_t)(s1 * 127.0f));
+   *p++ = A5XX_RB_BLEND_GREEN_F32(c1);
+   *p++ = A5XX_RB_BLEND_BLUE_FLOAT(c2) |
+          A5XX_RB_BLEND_BLUE_UINT((uint32_t)(cl2 * 255.0f)) |
+          A5XX_RB_BLEND_BLUE_SINT((int32_t)(s2 * 127.0f));
+   *p++ = A5XX_RB_BLEND_BLUE_F32(c2);
+   *p++ = A5XX_RB_BLEND_ALPHA_FLOAT(c3) |
+          A5XX_RB_BLEND_ALPHA_UINT((uint32_t)(cl3 * 255.0f)) |
+          A5XX_RB_BLEND_ALPHA_SINT((int32_t)(s3 * 127.0f));
+   *p++ = A5XX_RB_BLEND_ALPHA_F32(c3);
+
+   emit_pkt4(&p, REG_A5XX_SP_BLEND_CNTL, 1);
+   *p++ = A5XX_SP_BLEND_CNTL_ENABLE_BLEND(enable ? 1u : 0u);
 
    return (unsigned)(p - out);
 }
