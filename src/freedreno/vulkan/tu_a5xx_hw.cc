@@ -1342,3 +1342,41 @@ tu_a5xx_hw_emit_draw_indexed(uint32_t *out, uint32_t prim_type,
    *p++ = max_indices;
    return (unsigned)(p - out);
 }
+
+extern "C" unsigned
+tu_a5xx_hw_emit_draw_indirect(uint32_t *out, uint32_t prim_type,
+                              uint64_t indirect_iova)
+{
+   uint32_t *p = out;
+   emit_pkt7(&p, CP_WAIT_FOR_ME, 0);
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+   emit_pkt7(&p, CP_DRAW_INDIRECT, 3);
+   *p++ = CP_DRAW_INDX_OFFSET_0_PRIM_TYPE(vk_topo_to_primtype(prim_type)) |
+          CP_DRAW_INDX_OFFSET_0_SOURCE_SELECT(DI_SRC_SEL_AUTO_INDEX) |
+          CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(INDEX4_SIZE_32_BIT) |
+          CP_DRAW_INDX_OFFSET_0_VIS_CULL(IGNORE_VISIBILITY);
+   *p++ = (uint32_t)(indirect_iova & 0xffffffffu);
+   *p++ = (uint32_t)(indirect_iova >> 32);
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_draw_indexed_indirect(uint32_t *out, uint32_t prim_type,
+                                      uint64_t idx_iova, uint32_t max_indices,
+                                      bool is_u16, uint64_t indirect_iova)
+{
+   uint32_t *p = out;
+   emit_pkt7(&p, CP_WAIT_FOR_ME, 0);
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+   emit_pkt7(&p, CP_DRAW_INDX_INDIRECT, 6);
+   *p++ = CP_DRAW_INDX_OFFSET_0_PRIM_TYPE(vk_topo_to_primtype(prim_type)) |
+          CP_DRAW_INDX_OFFSET_0_SOURCE_SELECT(DI_SRC_SEL_DMA) |
+          CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(is_u16 ? INDEX4_SIZE_16_BIT : INDEX4_SIZE_32_BIT) |
+          CP_DRAW_INDX_OFFSET_0_VIS_CULL(IGNORE_VISIBILITY);
+   *p++ = (uint32_t)(idx_iova & 0xffffffffu);
+   *p++ = (uint32_t)(idx_iova >> 32);
+   *p++ = max_indices;
+   *p++ = (uint32_t)(indirect_iova & 0xffffffffu);
+   *p++ = (uint32_t)(indirect_iova >> 32);
+   return (unsigned)(p - out);
+}

@@ -199,6 +199,17 @@ unsigned tu_a5xx_hw_emit_draw_indexed(uint32_t *out, uint32_t prim_type,
                                       uint32_t max_indices,
                                       bool is_u16);
 
+/* Emit indirect non-indexed draw. */
+unsigned tu_a5xx_hw_emit_draw_indirect(uint32_t *out, uint32_t prim_type,
+                                       uint64_t indirect_iova);
+
+/* Emit indirect indexed draw. */
+unsigned tu_a5xx_hw_emit_draw_indexed_indirect(uint32_t *out, uint32_t prim_type,
+                                               uint64_t idx_iova,
+                                               uint32_t max_indices,
+                                               bool is_u16,
+                                               uint64_t indirect_iova);
+
 #ifdef __cplusplus
 }
 #endif
