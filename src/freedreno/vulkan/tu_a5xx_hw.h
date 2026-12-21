@@ -62,6 +62,7 @@ struct tu_a5xx_gfx_prog {
    uint32_t fs_total_in;
    uint32_t fragcoord_compmask;
    bool fs_need_pixlod;
+   bool fs_need_full_quad;
    uint32_t vs_out_cnt;
    uint32_t vs_out_regid[32];
    uint32_t vs_out_compmask[32];

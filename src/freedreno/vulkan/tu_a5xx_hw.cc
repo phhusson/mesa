@@ -1338,6 +1338,7 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
           A5XX_SP_FS_CTRL_REG0_HALFREGFOOTPRINT(prog->fs.max_half_reg + 1) |
           A5XX_SP_FS_CTRL_REG0_FULLREGFOOTPRINT(prog->fs.max_reg + 1) |
           A5XX_SP_FS_CTRL_REG0_BRANCHSTACK(prog->fs.branchstack) |
+          (prog->fs_need_full_quad ? A5XX_SP_FS_CTRL_REG0_LODPIXMASK : 0) |
           (prog->fs_need_pixlod ? A5XX_SP_FS_CTRL_REG0_PIXLODENABLE : 0);
 
    emit_pkt4(&p, REG_A5XX_HLSQ_UPDATE_CNTL, 1);
