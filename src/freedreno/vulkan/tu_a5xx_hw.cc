@@ -2432,6 +2432,14 @@ tu_a5xx_hw_vk_to_vtx_fmt(uint32_t vk_format, uint32_t *out_fmt,
       *out_fmt = VFMT5_32_32_SINT;
       *out_is_int = true;
       return true;
+   case 104: /* VK_FORMAT_R32G32B32_UINT */
+      *out_fmt = VFMT5_32_32_32_UINT;
+      *out_is_int = true;
+      return true;
+   case 105: /* VK_FORMAT_R32G32B32_SINT */
+      *out_fmt = VFMT5_32_32_32_SINT;
+      *out_is_int = true;
+      return true;
    case 107: /* VK_FORMAT_R32G32B32A32_UINT */
       *out_fmt = VFMT5_32_32_32_32_UINT;
       *out_is_int = true;
