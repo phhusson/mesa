@@ -2923,6 +2923,8 @@ tu_a5xx_vk_fmt_is_srgb(VkFormat fmt)
    }
 }
 
+static uint64_t tu_a5xx_get_staging_iova(struct tu_device *device, size_t size);
+
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
                            const VkRenderPassBeginInfo *pRenderPassBegin,
@@ -3000,7 +3002,16 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
       uint32_t dfmt = tu_a5xx_hw_vk_to_depth_fmt((uint32_t)dimg->format);
       uint32_t dsize = dimg->format == VK_FORMAT_D32_SFLOAT_S8_UINT
                           ? dimg->stencil_offset : dimg->size;
-      ndw = tu_a5xx_hw_emit_depth_buf(tmp, dfmt, dimg->iova, dimg->pitch, dsize);
+      uint64_t diova = dimg->iova;
+      uint32_t dpitch = dimg->pitch;
+      if (dimg->format == VK_FORMAT_S8_UINT) {
+         /* A5xx requires a non-NONE depth format for separate S8 writes. */
+         dfmt = 4; /* DEPTH5_32 */
+         dpitch = ALIGN_POT(fb->width * 4u, 128u);
+         dsize = dpitch * ALIGN_POT(fb->height, 16u);
+         diova = tu_a5xx_get_staging_iova(cmd->device, dsize);
+      }
+      ndw = tu_a5xx_hw_emit_depth_buf(tmp, dfmt, diova, dpitch, dsize);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       if (dimg->has_separate_stencil) {
          ndw = tu_a5xx_hw_emit_stencil_buf(tmp, dimg->stencil_iova,
