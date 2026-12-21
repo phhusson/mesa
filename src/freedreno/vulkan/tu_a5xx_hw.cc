@@ -581,6 +581,40 @@ tu_a5xx_hw_vk_to_depth_fmt(uint32_t vk_format)
    }
 }
 
+static uint32_t
+a5xx_sp_fs_mrt_reg(uint32_t rb_fmt)
+{
+   uint32_t reg = A5XX_SP_FS_MRT_REG_COLOR_FORMAT((enum a5xx_color_fmt)rb_fmt);
+   switch ((enum a5xx_color_fmt)rb_fmt) {
+   case RB5_R8_UINT:
+   case RB5_R8G8_UINT:
+   case RB5_R8G8B8A8_UINT:
+   case RB5_R10G10B10A2_UINT:
+   case RB5_R16_UINT:
+   case RB5_R16G16_UINT:
+   case RB5_R16G16B16A16_UINT:
+   case RB5_R32_UINT:
+   case RB5_R32G32_UINT:
+   case RB5_R32G32B32A32_UINT:
+      reg |= A5XX_SP_FS_MRT_REG_COLOR_UINT;
+      break;
+   case RB5_R8_SINT:
+   case RB5_R8G8_SINT:
+   case RB5_R8G8B8A8_SINT:
+   case RB5_R16_SINT:
+   case RB5_R16G16_SINT:
+   case RB5_R16G16B16A16_SINT:
+   case RB5_R32_SINT:
+   case RB5_R32G32_SINT:
+   case RB5_R32G32B32A32_SINT:
+      reg |= A5XX_SP_FS_MRT_REG_COLOR_SINT;
+      break;
+   default:
+      break;
+   }
+   return reg;
+}
+
 extern "C" unsigned
 tu_a5xx_hw_emit_color_rt0(uint32_t *out, uint32_t rb_fmt,
                           uint32_t swap, uint64_t color_iova,
@@ -611,7 +645,7 @@ tu_a5xx_hw_emit_color_rt0(uint32_t *out, uint32_t rb_fmt,
       *p++ = (uint32_t)(color_iova & 0xffffffffu);
       *p++ = (uint32_t)(color_iova >> 32);
       emit_pkt4(&p, REG_A5XX_SP_FS_MRT_REG(0), 1);
-      *p++ = A5XX_SP_FS_MRT_REG_COLOR_FORMAT((enum a5xx_color_fmt)rb_fmt);
+      *p++ = a5xx_sp_fs_mrt_reg(rb_fmt);
    }
    return (unsigned)(p - out);
 }
@@ -632,7 +666,7 @@ tu_a5xx_hw_emit_mrt_slot(uint32_t *out, uint32_t idx, uint32_t rb_fmt,
    *p++ = (uint32_t)(color_iova >> 32);
 
    emit_pkt4(&p, REG_A5XX_SP_FS_MRT_REG(idx), 1);
-   *p++ = A5XX_SP_FS_MRT_REG_COLOR_FORMAT((enum a5xx_color_fmt)rb_fmt);
+   *p++ = a5xx_sp_fs_mrt_reg(rb_fmt);
 
    emit_pkt4(&p, REG_A5XX_RB_MRT_FLAG_BUFFER(idx), 4);
    *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0;
