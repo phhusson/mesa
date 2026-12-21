@@ -1941,7 +1941,8 @@ tu_a5xx_CreateImage(VkDevice _device,
    img->mip_levels = pCreateInfo->mipLevels ? pCreateInfo->mipLevels : 1u;
    if (img->mip_levels > 16u)
       img->mip_levels = 16u;
-   if ((img->mip_levels > 1u || img->array_layers > 1u || img->is_3d || is_compressed) && !img->is_depth) {
+   if ((img->mip_levels > 1u || img->array_layers > 1u || img->is_3d || is_compressed) &&
+       (!img->is_depth || img->mip_levels > 1u || img->array_layers > 1u)) {
       uint32_t cpp_shift = img->cpp ? (uint32_t)(ffs(img->cpp) - 1) : 0u;
       uint32_t pa_bytes = 64u << cpp_shift;
       img->pitch_align = cpp_shift;
