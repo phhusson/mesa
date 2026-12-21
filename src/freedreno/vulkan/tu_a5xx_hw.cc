@@ -1285,7 +1285,8 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
           A5XX_SP_FS_CTRL_REG0_THREADSIZE(fssz) |
           A5XX_SP_FS_CTRL_REG0_HALFREGFOOTPRINT(prog->fs.max_half_reg + 1) |
           A5XX_SP_FS_CTRL_REG0_FULLREGFOOTPRINT(prog->fs.max_reg + 1) |
-          A5XX_SP_FS_CTRL_REG0_BRANCHSTACK(prog->fs.branchstack);
+          A5XX_SP_FS_CTRL_REG0_BRANCHSTACK(prog->fs.branchstack) |
+          (prog->fs_need_pixlod ? A5XX_SP_FS_CTRL_REG0_PIXLODENABLE : 0);
 
    emit_pkt4(&p, REG_A5XX_HLSQ_UPDATE_CNTL, 1);
    *p++ = 0x020fffff;
@@ -1813,6 +1814,144 @@ tu_a5xx_hw_emit_blit_2d(uint32_t *out,
    *p++ = A5XX_HLSQ_MODE_CNTL_SSBO_CONSTS_ENABLE;
    emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
 
+   return (unsigned)(p - out);
+}
+
+static enum a4xx_state_block
+stage_to_tex_sb(uint32_t stage)
+{
+   switch (stage) {
+   case 0: return SB4_VS_TEX;
+   case 1: return SB4_FS_TEX;
+   default: return SB4_CS_TEX;
+   }
+}
+
+static enum a5xx_tex_clamp
+vk_addr_to_a5xx_clamp(uint32_t addr)
+{
+   switch (addr) {
+   case 0: return A5XX_TEX_REPEAT;               /* VK_SAMPLER_ADDRESS_MODE_REPEAT */
+   case 1: return A5XX_TEX_MIRROR_REPEAT;        /* VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT */
+   case 2: return A5XX_TEX_CLAMP_TO_EDGE;        /* VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE */
+   case 3: return A5XX_TEX_CLAMP_TO_BORDER;      /* VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER */
+   case 4: return A5XX_TEX_MIRROR_CLAMP;         /* VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE */
+   default: return A5XX_TEX_CLAMP_TO_EDGE;
+   }
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_sampler(uint32_t *out, uint32_t stage, uint32_t slot,
+                        uint32_t mag_filter, uint32_t min_filter,
+                        uint32_t mipmap_mode,
+                        uint32_t addr_u, uint32_t addr_v, uint32_t addr_w,
+                        float mip_lod_bias, float min_lod, float max_lod,
+                        bool compare_enable, uint32_t compare_op,
+                        bool unnorm_coords)
+{
+   uint32_t *p = out;
+   enum a4xx_state_block sb = stage_to_tex_sb(stage);
+   enum a5xx_tex_filter mag = mag_filter ? A5XX_TEX_LINEAR : A5XX_TEX_NEAREST;
+   enum a5xx_tex_filter min = min_filter ? A5XX_TEX_LINEAR : A5XX_TEX_NEAREST;
+   uint32_t samp0 =
+      (mipmap_mode ? A5XX_TEX_SAMP_0_MIPFILTER_LINEAR_NEAR : 0) |
+      A5XX_TEX_SAMP_0_XY_MAG(mag) |
+      A5XX_TEX_SAMP_0_XY_MIN(min) |
+      A5XX_TEX_SAMP_0_WRAP_S(vk_addr_to_a5xx_clamp(addr_u)) |
+      A5XX_TEX_SAMP_0_WRAP_T(vk_addr_to_a5xx_clamp(addr_v)) |
+      A5XX_TEX_SAMP_0_WRAP_R(vk_addr_to_a5xx_clamp(addr_w)) |
+      A5XX_TEX_SAMP_0_LOD_BIAS(mip_lod_bias);
+   float eff_min_lod = mipmap_mode ? min_lod : (min_lod < 0.125f ? min_lod : 0.125f);
+   float eff_max_lod = mipmap_mode ? max_lod : (max_lod < 0.125f ? max_lod : 0.125f);
+   uint32_t samp1 =
+      A5XX_TEX_SAMP_1_CUBEMAPSEAMLESSFILTOFF |
+      (unnorm_coords ? A5XX_TEX_SAMP_1_UNNORM_COORDS : 0) |
+      A5XX_TEX_SAMP_1_MIN_LOD(eff_min_lod) |
+      A5XX_TEX_SAMP_1_MAX_LOD(eff_max_lod);
+   if (compare_enable)
+      samp1 |= A5XX_TEX_SAMP_1_COMPARE_FUNC((enum adreno_compare_func)compare_op);
+
+   emit_pkt7(&p, CP_LOAD_STATE4, 3 + 4);
+   *p++ = CP_LOAD_STATE4_0_DST_OFF(slot) |
+          CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
+          CP_LOAD_STATE4_0_STATE_BLOCK(sb) |
+          CP_LOAD_STATE4_0_NUM_UNIT(1);
+   *p++ = CP_LOAD_STATE4_1_STATE_TYPE(ST4_SHADER) |
+          CP_LOAD_STATE4_1_EXT_SRC_ADDR(0);
+   *p++ = CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0);
+   *p++ = samp0;
+   *p++ = samp1;
+   *p++ = 0;
+   *p++ = 0;
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_sampled_image(uint32_t *out, uint32_t stage, uint32_t slot,
+                              uint32_t vk_format,
+                              uint32_t width, uint32_t height, uint32_t depth,
+                              uint32_t pitch, uint32_t array_pitch,
+                              uint64_t iova, bool is_depth)
+{
+   uint32_t *p = out;
+   enum a4xx_state_block sb = stage_to_tex_sb(stage);
+   uint32_t fmt = 0, swap = WZYX, swiz = 0;
+   bool srgb = false;
+   if (vk_format == 124 /* D16_UNORM */) {
+      fmt = TFMT5_16_UNORM;
+      swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_X) |
+             A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_ZERO) |
+             A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_ZERO) |
+             A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_ONE);
+   } else if (vk_format == 126 /* D32_SFLOAT */) {
+      fmt = TFMT5_32_FLOAT;
+      swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_X) |
+             A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_ZERO) |
+             A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_ZERO) |
+             A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_ONE);
+   } else {
+      tu_a5xx_hw_vk_to_tex_fmt(vk_format, &fmt, &swap, &srgb, &swiz);
+   }
+   uint32_t aligned_array_pitch = (array_pitch + 4095u) & ~4095u;
+   enum a5xx_tile_mode tm = is_depth ? TILE5_3 : TILE5_LINEAR;
+
+   emit_pkt7(&p, CP_LOAD_STATE4, 3 + 12);
+   *p++ = CP_LOAD_STATE4_0_DST_OFF(slot) |
+          CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
+          CP_LOAD_STATE4_0_STATE_BLOCK(sb) |
+          CP_LOAD_STATE4_0_NUM_UNIT(1);
+   *p++ = CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS) |
+          CP_LOAD_STATE4_1_EXT_SRC_ADDR(0);
+   *p++ = CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0);
+   *p++ = A5XX_TEX_CONST_0_FMT((enum a5xx_tex_fmt)fmt) | swiz |
+          A5XX_TEX_CONST_0_TILE_MODE(tm) |
+          (srgb ? A5XX_TEX_CONST_0_SRGB : 0);
+   *p++ = A5XX_TEX_CONST_1_WIDTH(width) |
+          A5XX_TEX_CONST_1_HEIGHT(height);
+   *p++ = A5XX_TEX_CONST_2_TYPE(A5XX_TEX_2D) |
+          A5XX_TEX_CONST_2_PITCHALIGN(0) |
+          A5XX_TEX_CONST_2_PITCH(pitch);
+   *p++ = A5XX_TEX_CONST_3_ARRAY_PITCH(aligned_array_pitch);
+   *p++ = (uint32_t)(iova & 0xffffffffu);
+   *p++ = (uint32_t)(iova >> 32) | A5XX_TEX_CONST_5_DEPTH(depth);
+   *p++ = 0;
+   *p++ = 0;
+   *p++ = 0;
+   *p++ = 0;
+   *p++ = 0;
+   *p++ = 0;
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_tex_count(uint32_t *out, uint32_t stage, uint32_t count)
+{
+   uint32_t *p = out;
+   uint32_t reg = (stage == 0) ? REG_A5XX_TPL1_VS_TEX_COUNT :
+                  (stage == 1) ? REG_A5XX_TPL1_FS_TEX_COUNT :
+                                 REG_A5XX_TPL1_CS_TEX_COUNT;
+   emit_pkt4(&p, reg, 1);
+   *p++ = count;
    return (unsigned)(p - out);
 }
 

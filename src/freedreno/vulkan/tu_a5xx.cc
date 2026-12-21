@@ -31,6 +31,7 @@
 #define TU_A5XX_MAX_SSBOS 16
 #define TU_A5XX_MAX_UBOS 16
 #define TU_A5XX_MAX_IMAGES 16
+#define TU_A5XX_MAX_TEXTURES 16
 #define TU_A5XX_MAX_VTX_ATTRS 16
 #define TU_A5XX_MAX_VTX_BINDINGS 16
 
@@ -40,6 +41,7 @@
  * ------------------------------------------------------------------------- */
 
 struct tu_a5xx_image_view;
+struct tu_a5xx_sampler;
 
 struct tu_a5xx_descriptor_set_layout {
    struct vk_object_base base;
@@ -51,10 +53,14 @@ struct tu_a5xx_descriptor_set_layout {
       uint32_t ssbo_offset;
       uint32_t ubo_offset;
       uint32_t image_offset;
-   } bindings[TU_A5XX_MAX_SSBOS + TU_A5XX_MAX_UBOS + TU_A5XX_MAX_IMAGES];
+      uint32_t tex_offset;
+      uint32_t samp_offset;
+   } bindings[TU_A5XX_MAX_SSBOS + TU_A5XX_MAX_UBOS + TU_A5XX_MAX_IMAGES + TU_A5XX_MAX_TEXTURES];
    uint32_t total_ssbos;
    uint32_t total_ubos;
    uint32_t total_images;
+   uint32_t total_tex;
+   uint32_t total_samp;
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_descriptor_set_layout, base,
                                VkDescriptorSetLayout,
@@ -66,17 +72,24 @@ struct tu_a5xx_pipeline_layout {
    uint32_t set_ssbo_offset[TU_A5XX_MAX_SETS];
    uint32_t set_ubo_offset[TU_A5XX_MAX_SETS];
    uint32_t set_image_offset[TU_A5XX_MAX_SETS];
+   uint32_t set_tex_offset[TU_A5XX_MAX_SETS];
+   uint32_t set_samp_offset[TU_A5XX_MAX_SETS];
    uint32_t total_ssbos;
    uint32_t total_ubos;
    uint32_t total_images;
+   uint32_t total_tex;
+   uint32_t total_samp;
    uint32_t push_const_size;
    struct {
       uint32_t set;
       uint32_t binding;
       bool is_ubo;
       bool is_image;
+      bool is_tex;
+      bool is_samp;
       uint32_t slot;
-   } map[TU_A5XX_MAX_SETS * 24];
+      uint32_t samp_slot;
+   } map[TU_A5XX_MAX_SETS * 32];
    uint32_t map_count;
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_pipeline_layout, base,
@@ -90,6 +103,25 @@ VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_descriptor_pool, base,
                                VkDescriptorPool,
                                VK_OBJECT_TYPE_DESCRIPTOR_POOL)
 
+struct tu_a5xx_sampler {
+   struct vk_object_base base;
+   uint32_t mag_filter;
+   uint32_t min_filter;
+   uint32_t mipmap_mode;
+   uint32_t addr_u;
+   uint32_t addr_v;
+   uint32_t addr_w;
+   float mip_lod_bias;
+   float min_lod;
+   float max_lod;
+   bool compare_enable;
+   uint32_t compare_op;
+   bool unnorm_coords;
+};
+VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_sampler, base,
+                               VkSampler,
+                               VK_OBJECT_TYPE_SAMPLER)
+
 struct tu_a5xx_descriptor_set {
    struct vk_object_base base;
    const struct tu_a5xx_descriptor_set_layout *layout;
@@ -101,6 +133,10 @@ struct tu_a5xx_descriptor_set {
    uint32_t ubo_count;
    struct tu_a5xx_image_view *image_views[TU_A5XX_MAX_IMAGES];
    uint32_t image_count;
+   struct tu_a5xx_image_view *tex_views[TU_A5XX_MAX_TEXTURES];
+   uint32_t tex_count;
+   struct tu_a5xx_sampler *samplers[TU_A5XX_MAX_TEXTURES];
+   uint32_t samp_count;
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_descriptor_set, base,
                                VkDescriptorSet,
@@ -641,8 +677,8 @@ tu_a5xx_CreateDescriptorSetLayout(VkDevice _device,
    vk_object_base_init(&device->vk, &layout->base,
                        VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT);
 
-   uint32_t ssbo_off = 0, ubo_off = 0, img_off = 0;
-   uint32_t max_bindings = TU_A5XX_MAX_SSBOS + TU_A5XX_MAX_UBOS + TU_A5XX_MAX_IMAGES;
+   uint32_t ssbo_off = 0, ubo_off = 0, img_off = 0, tex_off = 0, samp_off = 0;
+   uint32_t max_bindings = ARRAY_SIZE(layout->bindings);
    for (uint32_t i = 0; i < pCreateInfo->bindingCount && i < max_bindings; i++) {
       const VkDescriptorSetLayoutBinding *b = &pCreateInfo->pBindings[i];
       layout->bindings[i].binding = b->binding;
@@ -651,6 +687,8 @@ tu_a5xx_CreateDescriptorSetLayout(VkDevice _device,
       layout->bindings[i].ssbo_offset = ssbo_off;
       layout->bindings[i].ubo_offset = ubo_off;
       layout->bindings[i].image_offset = img_off;
+      layout->bindings[i].tex_offset = tex_off;
+      layout->bindings[i].samp_offset = samp_off;
       if (b->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
           b->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
          ssbo_off += b->descriptorCount;
@@ -659,12 +697,21 @@ tu_a5xx_CreateDescriptorSetLayout(VkDevice _device,
          ubo_off += b->descriptorCount;
       } else if (b->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
          img_off += b->descriptorCount;
+      } else if (b->descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
+         tex_off += b->descriptorCount;
+         samp_off += b->descriptorCount;
+      } else if (b->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) {
+         tex_off += b->descriptorCount;
+      } else if (b->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER) {
+         samp_off += b->descriptorCount;
       }
       layout->binding_count++;
    }
    layout->total_ssbos = ssbo_off;
    layout->total_ubos = ubo_off;
    layout->total_images = img_off;
+   layout->total_tex = tex_off;
+   layout->total_samp = samp_off;
    *pSetLayout = tu_a5xx_descriptor_set_layout_to_handle(layout);
    return VK_SUCCESS;
 }
@@ -699,38 +746,53 @@ tu_a5xx_CreatePipelineLayout(VkDevice _device,
    vk_object_base_init(&device->vk, &layout->base,
                        VK_OBJECT_TYPE_PIPELINE_LAYOUT);
 
-   uint32_t ssbo_off = 0, ubo_off = 0, img_off = 0;
+   uint32_t ssbo_off = 0, ubo_off = 0, img_off = 0, tex_off = 0, samp_off = 0;
    layout->set_count = MIN2(pCreateInfo->setLayoutCount, TU_A5XX_MAX_SETS);
    for (uint32_t s = 0; s < layout->set_count; s++) {
       VK_FROM_HANDLE(tu_a5xx_descriptor_set_layout, dsl, pCreateInfo->pSetLayouts[s]);
       layout->set_ssbo_offset[s] = ssbo_off;
       layout->set_ubo_offset[s] = ubo_off;
       layout->set_image_offset[s] = img_off;
+      layout->set_tex_offset[s] = tex_off;
+      layout->set_samp_offset[s] = samp_off;
       if (dsl) {
          for (uint32_t b = 0; b < dsl->binding_count; b++) {
             if (layout->map_count >= ARRAY_SIZE(layout->map))
                break;
-            bool is_ubo = (dsl->bindings[b].type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
-                           dsl->bindings[b].type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC);
-            bool is_image = (dsl->bindings[b].type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
+            VkDescriptorType dt = dsl->bindings[b].type;
+            bool is_ubo = (dt == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+                           dt == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC);
+            bool is_image = (dt == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
+            bool is_tex = (dt == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ||
+                           dt == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
+            bool is_samp = (dt == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ||
+                            dt == VK_DESCRIPTOR_TYPE_SAMPLER);
             layout->map[layout->map_count].set = s;
             layout->map[layout->map_count].binding = dsl->bindings[b].binding;
             layout->map[layout->map_count].is_ubo = is_ubo;
             layout->map[layout->map_count].is_image = is_image;
-            layout->map[layout->map_count].slot = is_image
-               ? img_off + dsl->bindings[b].image_offset
-               : (is_ubo ? ubo_off + dsl->bindings[b].ubo_offset
-                         : ssbo_off + dsl->bindings[b].ssbo_offset);
+            layout->map[layout->map_count].is_tex = is_tex;
+            layout->map[layout->map_count].is_samp = is_samp;
+            layout->map[layout->map_count].slot = is_tex
+               ? tex_off + dsl->bindings[b].tex_offset
+               : (is_image ? img_off + dsl->bindings[b].image_offset
+                           : (is_ubo ? ubo_off + dsl->bindings[b].ubo_offset
+                                     : ssbo_off + dsl->bindings[b].ssbo_offset));
+            layout->map[layout->map_count].samp_slot = samp_off + dsl->bindings[b].samp_offset;
             layout->map_count++;
          }
          ssbo_off += dsl->total_ssbos;
          ubo_off += dsl->total_ubos;
          img_off += dsl->total_images;
+         tex_off += dsl->total_tex;
+         samp_off += dsl->total_samp;
       }
    }
    layout->total_ssbos = ssbo_off;
    layout->total_ubos = ubo_off;
    layout->total_images = img_off;
+   layout->total_tex = tex_off;
+   layout->total_samp = samp_off;
    for (uint32_t p = 0; p < pCreateInfo->pushConstantRangeCount; p++) {
       uint32_t end = pCreateInfo->pPushConstantRanges[p].offset +
                      pCreateInfo->pPushConstantRanges[p].size;
@@ -815,6 +877,8 @@ tu_a5xx_AllocateDescriptorSets(VkDevice _device,
       set->ssbo_count = dsl ? dsl->total_ssbos : 0;
       set->ubo_count = dsl ? dsl->total_ubos : 0;
       set->image_count = dsl ? dsl->total_images : 0;
+      set->tex_count = dsl ? dsl->total_tex : 0;
+      set->samp_count = dsl ? dsl->total_samp : 0;
       pDescriptorSets[i] = tu_a5xx_descriptor_set_to_handle(set);
    }
    return VK_SUCCESS;
@@ -837,6 +901,48 @@ tu_a5xx_FreeDescriptorSets(VkDevice _device,
    return VK_SUCCESS;
 }
 
+static VKAPI_ATTR VkResult VKAPI_CALL
+tu_a5xx_CreateSampler(VkDevice _device,
+                      const VkSamplerCreateInfo *pCreateInfo,
+                      const VkAllocationCallbacks *pAllocator,
+                      VkSampler *pSampler)
+{
+   VK_FROM_HANDLE(tu_device, device, _device);
+   struct tu_a5xx_sampler *s =
+      (struct tu_a5xx_sampler *)vk_zalloc2(
+         &device->vk.alloc, pAllocator, sizeof(*s), 8,
+         VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+   if (!s)
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+   vk_object_base_init(&device->vk, &s->base, VK_OBJECT_TYPE_SAMPLER);
+   s->mag_filter = (uint32_t)pCreateInfo->magFilter;
+   s->min_filter = (uint32_t)pCreateInfo->minFilter;
+   s->mipmap_mode = (uint32_t)pCreateInfo->mipmapMode;
+   s->addr_u = (uint32_t)pCreateInfo->addressModeU;
+   s->addr_v = (uint32_t)pCreateInfo->addressModeV;
+   s->addr_w = (uint32_t)pCreateInfo->addressModeW;
+   s->mip_lod_bias = pCreateInfo->mipLodBias;
+   s->min_lod = pCreateInfo->minLod;
+   s->max_lod = pCreateInfo->maxLod;
+   s->compare_enable = pCreateInfo->compareEnable;
+   s->compare_op = (uint32_t)pCreateInfo->compareOp;
+   s->unnorm_coords = pCreateInfo->unnormalizedCoordinates;
+   *pSampler = tu_a5xx_sampler_to_handle(s);
+   return VK_SUCCESS;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_DestroySampler(VkDevice _device, VkSampler _sampler,
+                       const VkAllocationCallbacks *pAllocator)
+{
+   VK_FROM_HANDLE(tu_device, device, _device);
+   VK_FROM_HANDLE(tu_a5xx_sampler, s, _sampler);
+   if (!s)
+      return;
+   vk_object_base_finish(&s->base);
+   vk_free2(&device->vk.alloc, pAllocator, s);
+}
+
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_UpdateDescriptorSets(VkDevice _device,
                              uint32_t descriptorWriteCount,
@@ -854,22 +960,47 @@ tu_a5xx_UpdateDescriptorSets(VkDevice _device,
       bool is_ubo = (wr->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
                      wr->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC);
       bool is_img = (wr->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
-      if (!is_ssbo && !is_ubo && !is_img)
+      bool is_comb = (wr->descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+      bool is_tex = is_comb || (wr->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
+      bool is_samp = is_comb || (wr->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER);
+      if (!is_ssbo && !is_ubo && !is_img && !is_tex && !is_samp)
          continue;
 
-      uint32_t base_slot = 0;
+      uint32_t base_slot = 0, base_samp_slot = 0;
       bool found = false;
       for (uint32_t b = 0; b < set->layout->binding_count; b++) {
          if (set->layout->bindings[b].binding == wr->dstBinding) {
-            base_slot = is_img ? set->layout->bindings[b].image_offset
-                               : (is_ubo ? set->layout->bindings[b].ubo_offset
-                                         : set->layout->bindings[b].ssbo_offset);
+            base_samp_slot = set->layout->bindings[b].samp_offset;
+            base_slot = is_tex ? set->layout->bindings[b].tex_offset
+                               : (is_img ? set->layout->bindings[b].image_offset
+                                         : (is_ubo ? set->layout->bindings[b].ubo_offset
+                                                   : set->layout->bindings[b].ssbo_offset));
             found = true;
             break;
          }
       }
       if (!found)
          continue;
+
+      if (is_tex || is_samp) {
+         for (uint32_t i = 0; i < wr->descriptorCount; i++) {
+            if (is_tex) {
+               uint32_t slot = base_slot + wr->dstArrayElement + i;
+               if (slot < TU_A5XX_MAX_TEXTURES) {
+                  VK_FROM_HANDLE(tu_a5xx_image_view, iv, wr->pImageInfo[i].imageView);
+                  set->tex_views[slot] = iv;
+               }
+            }
+            if (is_samp) {
+               uint32_t sslot = base_samp_slot + wr->dstArrayElement + i;
+               if (sslot < TU_A5XX_MAX_TEXTURES) {
+                  VK_FROM_HANDLE(tu_a5xx_sampler, sp, wr->pImageInfo[i].sampler);
+                  set->samplers[sslot] = sp;
+               }
+            }
+         }
+         continue;
+      }
 
       if (is_img) {
          for (uint32_t i = 0; i < wr->descriptorCount; i++) {
@@ -926,6 +1057,8 @@ tu_a5xx_lower_vk_resource_index(nir_builder *b, nir_intrinsic_instr *intr,
             if (layout->map[m].set == set &&
                 layout->map[m].binding == binding &&
                 !layout->map[m].is_image &&
+                !layout->map[m].is_tex &&
+                !layout->map[m].is_samp &&
                 layout->map[m].is_ubo == is_ubo) {
                slot = layout->map[m].slot;
                break;
@@ -1030,6 +1163,109 @@ tu_a5xx_lower_image_derefs(nir_builder *b, nir_intrinsic_instr *intr,
    return true;
 }
 
+static bool
+tu_a5xx_lower_tex_derefs_cb(nir_builder *b, nir_instr *instr, void *data)
+{
+   if (instr->type != nir_instr_type_tex)
+      return false;
+   nir_tex_instr *tex = nir_instr_as_tex(instr);
+   const struct tu_a5xx_pipeline_layout *layout =
+      (const struct tu_a5xx_pipeline_layout *)data;
+   bool progress = false;
+
+   for (unsigned i = 0; i < tex->num_srcs; i++) {
+      if (tex->src[i].src_type == nir_tex_src_texture_deref) {
+         nir_deref_instr *deref = nir_src_as_deref(tex->src[i].src);
+         nir_variable *var = deref ? nir_deref_instr_get_variable(deref) : NULL;
+         unsigned slot = var ? var->data.binding : 0;
+         if (var && layout) {
+            for (uint32_t m = 0; m < layout->map_count; m++) {
+               if (layout->map[m].set == var->data.descriptor_set &&
+                   layout->map[m].binding == var->data.binding &&
+                   layout->map[m].is_tex) {
+                  slot = layout->map[m].slot;
+                  break;
+               }
+            }
+         }
+         tex->texture_index = slot;
+         nir_tex_instr_remove_src(tex, i);
+         i--;
+         progress = true;
+      } else if (tex->src[i].src_type == nir_tex_src_sampler_deref) {
+         nir_deref_instr *deref = nir_src_as_deref(tex->src[i].src);
+         nir_variable *var = deref ? nir_deref_instr_get_variable(deref) : NULL;
+         unsigned slot = var ? var->data.binding : 0;
+         if (var && layout) {
+            for (uint32_t m = 0; m < layout->map_count; m++) {
+               if (layout->map[m].set == var->data.descriptor_set &&
+                   layout->map[m].binding == var->data.binding &&
+                   layout->map[m].is_samp) {
+                  slot = layout->map[m].samp_slot;
+                  break;
+               }
+            }
+         }
+         tex->sampler_index = slot;
+         nir_tex_instr_remove_src(tex, i);
+         i--;
+         progress = true;
+      }
+   }
+   return progress;
+}
+
+static bool
+tu_a5xx_lower_tex_derefs(nir_shader *nir,
+                         const struct tu_a5xx_pipeline_layout *layout)
+{
+   return nir_shader_instructions_pass(nir, tu_a5xx_lower_tex_derefs_cb,
+                                       nir_metadata_control_flow,
+                                       (void *)layout);
+}
+
+static void
+tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
+                              struct tu_a5xx_cmd_state *st,
+                              uint32_t stage)
+{
+   if (!st->layout || (st->layout->total_tex == 0 && st->layout->total_samp == 0))
+      return;
+   uint32_t tmp[32];
+   for (uint32_t s = 0; s < st->layout->set_count; s++) {
+      struct tu_a5xx_descriptor_set *ds = st->sets[s];
+      if (!ds)
+         continue;
+      uint32_t tbase = st->layout->set_tex_offset[s];
+      uint32_t sbase = st->layout->set_samp_offset[s];
+      for (uint32_t b = 0; b < ds->tex_count; b++) {
+         struct tu_a5xx_image_view *iv = ds->tex_views[b];
+         if (!iv || !iv->image)
+            continue;
+         struct tu_a5xx_image *img = iv->image;
+         unsigned ndw = tu_a5xx_hw_emit_sampled_image(
+            tmp, stage, tbase + b, (uint32_t)img->format,
+            img->width, img->height, 1, img->pitch, img->size,
+            img->iova, img->is_depth);
+         tu_a5xx_emit_dwords(cs, tmp, ndw);
+      }
+      for (uint32_t b = 0; b < ds->samp_count; b++) {
+         struct tu_a5xx_sampler *sp = ds->samplers[b];
+         if (!sp)
+            continue;
+         unsigned ndw = tu_a5xx_hw_emit_sampler(
+            tmp, stage, sbase + b,
+            sp->mag_filter, sp->min_filter, sp->mipmap_mode,
+            sp->addr_u, sp->addr_v, sp->addr_w,
+            sp->mip_lod_bias, sp->min_lod, sp->max_lod,
+            sp->compare_enable, sp->compare_op, sp->unnorm_coords);
+         tu_a5xx_emit_dwords(cs, tmp, ndw);
+      }
+   }
+   unsigned cndw = tu_a5xx_hw_emit_tex_count(tmp, stage, st->layout->total_tex);
+   tu_a5xx_emit_dwords(cs, tmp, cndw);
+}
+
 static void
 tu_a5xx_emit_storage_images(struct tu_cs *cs,
                             struct tu_a5xx_cmd_state *st,
@@ -1110,6 +1346,7 @@ tu_a5xx_CreateComputePipelines(VkDevice _device,
                tu_a5xx_lower_vk_resource_index, nir_metadata_none, layout);
       NIR_PASS(_, nir, nir_shader_intrinsics_pass,
                tu_a5xx_lower_image_derefs, nir_metadata_none, layout);
+      tu_a5xx_lower_tex_derefs(nir, layout);
 
       nir->info.num_ssbos = layout ? layout->total_ssbos : 0;
       nir->info.num_ubos = layout ? layout->total_ubos : 0;
@@ -1377,6 +1614,7 @@ tu_a5xx_emit_cs_common(struct tu_cmd_buffer *cmd,
    }
 
    tu_a5xx_emit_storage_images(&cmd->cs, st, pipe->cs_variant, false);
+   tu_a5xx_emit_sampled_textures(&cmd->cs, st, 2);
 
    /* Collect and emit CS UBOs */
    {
@@ -1923,6 +2161,7 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
                   tu_a5xx_lower_vk_resource_index, nir_metadata_none, layout);
          NIR_PASS(_, nir, nir_shader_intrinsics_pass,
                   tu_a5xx_lower_image_derefs, nir_metadata_none, layout);
+         tu_a5xx_lower_tex_derefs(nir, layout);
          ir3_nir_lower_io_vars_to_temporaries(nir);
          nir_assign_io_var_locations(nir, nir_var_shader_in);
          nir_assign_io_var_locations(nir, nir_var_shader_out);
@@ -2001,6 +2240,7 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
       gp->zwcoord_regid = (gp->coord_regid == (63u << 2)) ? (63u << 2) : (gp->coord_regid + 2);
       gp->fs_total_in = fs->total_in;
       gp->fragcoord_compmask = fs->fragcoord_compmask;
+      gp->fs_need_pixlod = fs->need_pixlod;
       gp->ij_regid[0] = ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_PERSP_PIXEL);
       gp->ij_regid[1] = ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_LINEAR_PIXEL);
       gp->ij_regid[2] = ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_PERSP_CENTROID);
@@ -2520,6 +2760,8 @@ tu_a5xx_emit_gfx_ubos(struct tu_cs *cs, struct tu_a5xx_cmd_state *st)
                               st->gfx_pipeline->fs_binary_bo.iova, 1,
                               ubo_addrs, ubo_sizes, ubo_count);
       tu_a5xx_emit_storage_images(cs, st, st->gfx_pipeline->fs_variant, true);
+      tu_a5xx_emit_sampled_textures(cs, st, 0);
+      tu_a5xx_emit_sampled_textures(cs, st, 1);
    }
 }
 
@@ -3277,6 +3519,8 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->BindImageMemory2 = tu_a5xx_BindImageMemory2;
    dispatch_table->CreateImageView = tu_a5xx_CreateImageView;
    dispatch_table->DestroyImageView = tu_a5xx_DestroyImageView;
+   dispatch_table->CreateSampler = tu_a5xx_CreateSampler;
+   dispatch_table->DestroySampler = tu_a5xx_DestroySampler;
    dispatch_table->CreateRenderPass = tu_a5xx_CreateRenderPass;
    dispatch_table->DestroyRenderPass = tu_a5xx_DestroyRenderPass;
    dispatch_table->CreateFramebuffer = tu_a5xx_CreateFramebuffer;
