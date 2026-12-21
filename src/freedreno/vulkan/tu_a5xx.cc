@@ -2607,7 +2607,7 @@ tu_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
          if (!cimg) cimg = st->fb->attachments[i]->image;
       }
    }
-   uint32_t tmp[16];
+   uint32_t tmp[32];
    /* Flush any prior color/depth CCU writes before direct linear clear */
    unsigned fndw = tu_a5xx_hw_emit_sysmem_fini(
       tmp, cmd->device->global_bo->iova);
