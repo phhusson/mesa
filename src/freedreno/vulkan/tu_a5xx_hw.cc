@@ -2224,16 +2224,32 @@ tu_a5xx_hw_emit_sampler(uint32_t *out, uint32_t stage, uint32_t slot,
                         uint32_t addr_u, uint32_t addr_v, uint32_t addr_w,
                         float mip_lod_bias, float min_lod, float max_lod,
                         bool compare_enable, uint32_t compare_op,
-                        bool unnorm_coords)
+                        bool unnorm_coords,
+                        bool aniso_enable, float max_aniso)
 {
    uint32_t *p = out;
    enum a4xx_state_block sb = stage_to_tex_sb(stage);
-   enum a5xx_tex_filter mag = mag_filter ? A5XX_TEX_LINEAR : A5XX_TEX_NEAREST;
-   enum a5xx_tex_filter min = min_filter ? A5XX_TEX_LINEAR : A5XX_TEX_NEAREST;
+   unsigned aniso = 0;
+   if (aniso_enable && max_aniso > 1.0f) {
+      unsigned a = (unsigned)max_aniso;
+      if (a > 16u)
+         a = 16u;
+      /* Map [2,4,8,16] -> [1,2,3,4] matching fd5_sampler_state_create. */
+      unsigned v = a >> 1;
+      while (v) {
+         aniso++;
+         v >>= 1;
+      }
+      if (aniso > 4u)
+         aniso = 4u;
+   }
+   enum a5xx_tex_filter mag = mag_filter ? (aniso ? A5XX_TEX_ANISO : A5XX_TEX_LINEAR) : A5XX_TEX_NEAREST;
+   enum a5xx_tex_filter min = min_filter ? (aniso ? A5XX_TEX_ANISO : A5XX_TEX_LINEAR) : A5XX_TEX_NEAREST;
    uint32_t samp0 =
       (mipmap_mode ? A5XX_TEX_SAMP_0_MIPFILTER_LINEAR_NEAR : 0) |
       A5XX_TEX_SAMP_0_XY_MAG(mag) |
       A5XX_TEX_SAMP_0_XY_MIN(min) |
+      A5XX_TEX_SAMP_0_ANISO((enum a5xx_tex_aniso)aniso) |
       A5XX_TEX_SAMP_0_WRAP_S(vk_addr_to_a5xx_clamp(addr_u)) |
       A5XX_TEX_SAMP_0_WRAP_T(vk_addr_to_a5xx_clamp(addr_v)) |
       A5XX_TEX_SAMP_0_WRAP_R(vk_addr_to_a5xx_clamp(addr_w)) |

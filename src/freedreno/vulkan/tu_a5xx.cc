@@ -117,6 +117,8 @@ struct tu_a5xx_sampler {
    bool compare_enable;
    uint32_t compare_op;
    bool unnorm_coords;
+   bool aniso_enable;
+   float max_aniso;
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_sampler, base,
                                VkSampler,
@@ -944,6 +946,8 @@ tu_a5xx_CreateSampler(VkDevice _device,
    s->compare_enable = pCreateInfo->compareEnable;
    s->compare_op = (uint32_t)pCreateInfo->compareOp;
    s->unnorm_coords = pCreateInfo->unnormalizedCoordinates;
+   s->aniso_enable = pCreateInfo->anisotropyEnable;
+   s->max_aniso = pCreateInfo->maxAnisotropy;
    *pSampler = tu_a5xx_sampler_to_handle(s);
    return VK_SUCCESS;
 }
@@ -1319,7 +1323,8 @@ tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
             sp->mag_filter, sp->min_filter, sp->mipmap_mode,
             sp->addr_u, sp->addr_v, sp->addr_w,
             sp->mip_lod_bias, sp->min_lod, sp->max_lod,
-            sp->compare_enable, sp->compare_op, sp->unnorm_coords);
+            sp->compare_enable, sp->compare_op, sp->unnorm_coords,
+            sp->aniso_enable, sp->max_aniso);
          tu_a5xx_emit_dwords(cs, tmp, ndw);
       }
    }
