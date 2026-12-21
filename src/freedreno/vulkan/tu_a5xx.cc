@@ -165,6 +165,7 @@ struct tu_a5xx_image {
    uint64_t iova;
    bool is_bgra;
    bool is_depth;
+   bool depth_linear;
    bool is_snorm;
    bool is_3d;
 };
@@ -1311,7 +1312,7 @@ tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
             cnt, img->pitch_align,
             (uint32_t)iv->components.r, (uint32_t)iv->components.g,
             (uint32_t)iv->components.b, (uint32_t)iv->components.a,
-            iova, img->is_depth);
+            iova, img->is_depth && !img->depth_linear);
          tu_a5xx_emit_dwords(cs, tmp, ndw);
       }
       for (uint32_t b = 0; b < ds->samp_count; b++) {
@@ -3039,6 +3040,8 @@ tu_a5xx_CmdCopyImage(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(tu_a5xx_image, src, srcImage);
    VK_FROM_HANDLE(tu_a5xx_image, dst, dstImage);
    uint32_t tmp[8];
+   if (dst->is_depth)
+      dst->depth_linear = true;
    for (uint32_t r = 0; r < regionCount; r++) {
       const VkImageCopy *rg = &pRegions[r];
       for (uint32_t y = 0; y < rg->extent.height; y++) {
@@ -3064,6 +3067,8 @@ tu_a5xx_CmdCopyImage2(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(tu_a5xx_image, src, pInfo->srcImage);
    VK_FROM_HANDLE(tu_a5xx_image, dst, pInfo->dstImage);
    uint32_t tmp[8];
+   if (dst->is_depth)
+      dst->depth_linear = true;
    for (uint32_t r = 0; r < pInfo->regionCount; r++) {
       const VkImageCopy2 *rg = &pInfo->pRegions[r];
       for (uint32_t y = 0; y < rg->extent.height; y++) {
@@ -3129,6 +3134,8 @@ tu_a5xx_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(tu_buffer, src, srcBuffer);
    VK_FROM_HANDLE(tu_a5xx_image, dst, dstImage);
    uint32_t tmp[8];
+   if (dst->is_depth)
+      dst->depth_linear = true;
 
    for (uint32_t r = 0; r < regionCount; r++) {
       const VkBufferImageCopy *rg = &pRegions[r];
@@ -3327,6 +3334,8 @@ tu_a5xx_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(tu_buffer, src, pInfo->srcBuffer);
    VK_FROM_HANDLE(tu_a5xx_image, dst, pInfo->dstImage);
    uint32_t tmp[8];
+   if (dst->is_depth)
+      dst->depth_linear = true;
    for (uint32_t r = 0; r < pInfo->regionCount; r++) {
       const VkBufferImageCopy2 *rg = &pInfo->pRegions[r];
       uint32_t lvl = rg->imageSubresource.mipLevel;
