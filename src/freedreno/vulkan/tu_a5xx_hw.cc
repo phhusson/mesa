@@ -744,6 +744,20 @@ tu_a5xx_hw_emit_depth_buf(uint32_t *out, uint32_t depth_fmt,
 }
 
 extern "C" unsigned
+tu_a5xx_hw_emit_stencil_buf(uint32_t *out, uint64_t stencil_iova,
+                            uint32_t stencil_pitch, uint32_t stencil_size)
+{
+   uint32_t *p = out;
+   emit_pkt4(&p, REG_A5XX_RB_STENCIL_INFO, 5);
+   *p++ = A5XX_RB_STENCIL_INFO_SEPARATE_STENCIL;
+   *p++ = (uint32_t)(stencil_iova & 0xffffffffu);
+   *p++ = (uint32_t)(stencil_iova >> 32);
+   *p++ = A5XX_RB_STENCIL_PITCH(stencil_pitch);
+   *p++ = A5XX_RB_STENCIL_ARRAY_PITCH(stencil_size);
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
 tu_a5xx_hw_emit_depth_state(uint32_t *out, bool test_enable,
                             bool write_enable, uint32_t compare_op)
 {
@@ -2266,7 +2280,9 @@ tu_a5xx_hw_emit_blit_2d(uint32_t *out,
                         uint32_t w, uint32_t h)
 {
    uint32_t *p = out;
-   enum a5xx_color_fmt fmt = (cpp == 2) ? RB5_R8G8_UNORM : RB5_R8G8B8A8_UNORM;
+   enum a5xx_color_fmt fmt = (cpp == 1) ? RB5_R8_UNORM
+                           : (cpp == 2) ? RB5_R8G8_UNORM
+                                        : RB5_R8G8B8A8_UNORM;
    uint32_t hbb = highest_bank_bit > 13 ? highest_bank_bit - 13 : 0;
    uint32_t blit_cntl = A5XX_RB_2D_BLIT_CNTL_ROP(ROP_COPY) |
                         A5XX_RB_2D_BLIT_CNTL_IFMT(R2D_UNORM8) |
