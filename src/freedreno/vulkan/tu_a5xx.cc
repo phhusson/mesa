@@ -1826,8 +1826,12 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
       gp->zwcoord_regid = (gp->coord_regid == (63u << 2)) ? (63u << 2) : (gp->coord_regid + 2);
       gp->fs_total_in = fs->total_in;
       gp->fragcoord_compmask = fs->fragcoord_compmask;
-      for (unsigned k = 0; k < 6; k++)
-         gp->ij_regid[k] = ir3_find_sysval_regid(fs, (gl_system_value)(SYSTEM_VALUE_BARYCENTRIC_PERSP_PIXEL + k));
+      gp->ij_regid[0] = ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_PERSP_PIXEL);
+      gp->ij_regid[1] = ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_LINEAR_PIXEL);
+      gp->ij_regid[2] = ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_PERSP_CENTROID);
+      gp->ij_regid[3] = ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_LINEAR_CENTROID);
+      gp->ij_regid[4] = ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_PERSP_SAMPLE);
+      gp->ij_regid[5] = ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_LINEAR_SAMPLE);
 
       uint32_t c0 = ir3_find_output_regid(fs, FRAG_RESULT_DATA0);
       if (c0 == (63u << 2))
