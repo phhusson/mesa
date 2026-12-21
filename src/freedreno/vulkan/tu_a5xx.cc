@@ -278,6 +278,7 @@ struct tu_a5xx_cmd_state {
    uint32_t set_dyn_counts[TU_A5XX_MAX_SETS];
    struct tu_a5xx_pipeline_layout *layout;
    struct tu_a5xx_framebuffer *fb;
+   uint32_t mrt_count;
    bool cs_dirty;
    bool gfx_dirty;
    float vp_x, vp_y, vp_w, vp_h, vp_min_z, vp_max_z;
@@ -2418,12 +2419,12 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
       gp->ij_regid[4] = ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_PERSP_SAMPLE);
       gp->ij_regid[5] = ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_LINEAR_SAMPLE);
 
-      uint32_t c0 = ir3_find_output_regid(fs, FRAG_RESULT_DATA0);
-      if (c0 == (63u << 2))
-         c0 = ir3_find_output_regid(fs, FRAG_RESULT_COLOR);
-      gp->color_regid[0] = c0;
-      for (unsigned k = 1; k < 8; k++)
-         gp->color_regid[k] = (63u << 2);
+      for (unsigned k = 0; k < 8; k++) {
+         uint32_t reg = ir3_find_output_regid(fs, FRAG_RESULT_DATA0 + k);
+         if (k == 0 && reg == (63u << 2))
+            reg = ir3_find_output_regid(fs, FRAG_RESULT_COLOR);
+         gp->color_regid[k] = reg;
+      }
 
       struct ir3_shader_linkage l = {};
       ir3_link_shaders(&l, vs, fs, true);
@@ -2587,6 +2588,8 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
       return;
 
    int color_idx = -1, depth_idx = -1;
+   uint32_t color_count = 0;
+   int color_idxs[8];
    for (uint32_t i = 0; i < fb->attachment_count; i++) {
       if (!fb->attachments[i] || !fb->attachments[i]->image)
          continue;
@@ -2594,6 +2597,8 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
          if (depth_idx < 0) depth_idx = (int)i;
       } else {
          if (color_idx < 0) color_idx = (int)i;
+         if (color_count < 8u)
+            color_idxs[color_count++] = (int)i;
       }
    }
 
@@ -2621,6 +2626,19 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
       ndw = tu_a5xx_hw_emit_color_rt0(tmp, 0xff, 0, 0, 0, 0);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    }
+
+   if (color_count > 1u) {
+      for (uint32_t m = 1; m < color_count; m++) {
+         struct tu_a5xx_image *mi = fb->attachments[color_idxs[m]]->image;
+         uint32_t mfmt = 0, mswap = 0;
+         tu_a5xx_hw_vk_to_rb_fmt((uint32_t)mi->format, &mfmt, &mswap);
+         ndw = tu_a5xx_hw_emit_mrt_slot(tmp, m, mfmt, mswap, mi->iova, mi->pitch, mi->size);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      }
+      ndw = tu_a5xx_hw_emit_mrt_count(tmp, color_count);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   }
+   st->mrt_count = color_count;
 
    if (dimg) {
       uint32_t dfmt = tu_a5xx_hw_vk_to_depth_fmt((uint32_t)dimg->format);
@@ -3016,7 +3034,8 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
       ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
-                                       pipe->color_write_mask, pipe->blend_constants);
+                                       pipe->color_write_mask, pipe->blend_constants,
+                                       st->mrt_count);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       tu_a5xx_emit_pipe_vp_sc(&cmd->cs, st, pipe);
       if (pipe->vs_variant)
@@ -3571,7 +3590,8 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
       ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
-                                       pipe->color_write_mask, pipe->blend_constants);
+                                       pipe->color_write_mask, pipe->blend_constants,
+                                       st->mrt_count);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       tu_a5xx_emit_pipe_vp_sc(&cmd->cs, st, pipe);
       if (pipe->vs_variant)
@@ -3635,7 +3655,8 @@ tu_a5xx_CmdDrawIndirect(VkCommandBuffer commandBuffer,
       ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
-                                       pipe->color_write_mask, pipe->blend_constants);
+                                       pipe->color_write_mask, pipe->blend_constants,
+                                       st->mrt_count);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       if (pipe->vs_variant)
          tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->vs_variant, false);
@@ -3714,7 +3735,8 @@ tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
       ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
-                                       pipe->color_write_mask, pipe->blend_constants);
+                                       pipe->color_write_mask, pipe->blend_constants,
+                                       st->mrt_count);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       if (pipe->vs_variant)
          tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->vs_variant, false);

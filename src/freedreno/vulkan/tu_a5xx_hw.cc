@@ -608,6 +608,53 @@ tu_a5xx_hw_emit_color_rt0(uint32_t *out, uint32_t rb_fmt,
 }
 
 extern "C" unsigned
+tu_a5xx_hw_emit_mrt_slot(uint32_t *out, uint32_t idx, uint32_t rb_fmt,
+                         uint32_t swap, uint64_t color_iova,
+                         uint32_t color_pitch, uint32_t color_size)
+{
+   uint32_t *p = out;
+   emit_pkt4(&p, REG_A5XX_RB_MRT_BUF_INFO(idx), 5);
+   *p++ = A5XX_RB_MRT_BUF_INFO_COLOR_FORMAT((enum a5xx_color_fmt)rb_fmt) |
+          A5XX_RB_MRT_BUF_INFO_COLOR_TILE_MODE(TILE5_LINEAR) |
+          A5XX_RB_MRT_BUF_INFO_COLOR_SWAP((enum a3xx_color_swap)swap);
+   *p++ = A5XX_RB_MRT_PITCH(color_pitch);
+   *p++ = A5XX_RB_MRT_ARRAY_PITCH(color_size);
+   *p++ = (uint32_t)(color_iova & 0xffffffffu);
+   *p++ = (uint32_t)(color_iova >> 32);
+
+   emit_pkt4(&p, REG_A5XX_SP_FS_MRT_REG(idx), 1);
+   *p++ = A5XX_SP_FS_MRT_REG_COLOR_FORMAT((enum a5xx_color_fmt)rb_fmt);
+
+   emit_pkt4(&p, REG_A5XX_RB_MRT_FLAG_BUFFER(idx), 4);
+   *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_RB_MRT_CONTROL(idx), 1);
+   *p++ = A5XX_RB_MRT_CONTROL_COMPONENT_ENABLE(0xf) |
+          A5XX_RB_MRT_CONTROL_ROP_CODE(ROP_COPY);
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_mrt_count(uint32_t *out, uint32_t count)
+{
+   uint32_t *p = out;
+   uint32_t rcomp = 0;
+   for (uint32_t i = 0; i < count && i < 8u; i++)
+      rcomp |= (0xfu << (i * 4u));
+   emit_pkt4(&p, REG_A5XX_RB_FS_OUTPUT_CNTL, 1);
+   *p++ = A5XX_RB_FS_OUTPUT_CNTL_MRT(count);
+
+   emit_pkt4(&p, REG_A5XX_RB_RENDER_COMPONENTS, 1);
+   *p++ = rcomp;
+
+   emit_pkt4(&p, REG_A5XX_SP_FS_OUTPUT_CNTL, 1);
+   *p++ = A5XX_SP_FS_OUTPUT_CNTL_MRT(count) |
+          A5XX_SP_FS_OUTPUT_CNTL_DEPTH_REGID((63u << 2)) |
+          A5XX_SP_FS_OUTPUT_CNTL_SAMPLEMASK_REGID((63u << 2));
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
 tu_a5xx_hw_emit_depth_buf(uint32_t *out, uint32_t depth_fmt,
                           uint64_t depth_iova, uint32_t depth_pitch,
                           uint32_t depth_size)
@@ -1021,7 +1068,8 @@ extern "C" unsigned
 tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
                            uint32_t src_c, uint32_t dst_c, uint32_t op_c,
                            uint32_t src_a, uint32_t dst_a, uint32_t op_a,
-                           uint32_t write_mask, const float bc[4])
+                           uint32_t write_mask, const float bc[4],
+                           uint32_t mrt_count)
 {
    uint32_t *p = out;
    emit_pkt4(&p, REG_A5XX_RB_BLEND_CNTL, 1);
@@ -1040,8 +1088,11 @@ tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
    *p++ = A5XX_RB_MRT_CONTROL_COMPONENT_ENABLE(write_mask) |
           (enable ? (A5XX_RB_MRT_CONTROL_BLEND | A5XX_RB_MRT_CONTROL_BLEND2) : 0);
 
+   uint32_t rcomp = A5XX_RB_RENDER_COMPONENTS_RT0(write_mask);
+   for (uint32_t i = 1; i < mrt_count && i < 8u; i++)
+      rcomp |= (0xfu << (i * 4u));
    emit_pkt4(&p, REG_A5XX_RB_RENDER_COMPONENTS, 1);
-   *p++ = A5XX_RB_RENDER_COMPONENTS_RT0(write_mask);
+   *p++ = rcomp;
 
    emit_pkt4(&p, REG_A5XX_RB_BLEND_RED, 4);
    *p++ = f2u(bc[0]);
