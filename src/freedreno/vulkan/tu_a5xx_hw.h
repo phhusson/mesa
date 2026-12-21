@@ -239,6 +239,26 @@ unsigned tu_a5xx_hw_emit_draw_indexed_indirect(uint32_t *out, uint32_t prim_type
                                                bool is_u16,
                                                uint64_t indirect_iova);
 
+/* Map VkFormat to A5XX texture format, swap, srgb, and default swizzle. */
+bool tu_a5xx_hw_vk_to_tex_fmt(uint32_t vk_format, uint32_t *out_fmt,
+                              uint32_t *out_swap, bool *out_srgb,
+                              uint32_t *out_swiz);
+
+/* Emit storage image descriptor (TEX_CONST for loads + SSBO for stores/size).
+ * Returns number of dwords written (at most 32). */
+unsigned tu_a5xx_hw_emit_storage_image(uint32_t *out,
+                                       uint32_t ssbo_slot,
+                                       uint32_t tex_slot,
+                                       bool is_fs,
+                                       uint32_t vk_format,
+                                       uint32_t width,
+                                       uint32_t height,
+                                       uint32_t depth,
+                                       uint32_t pitch,
+                                       uint32_t array_pitch,
+                                       uint32_t cpp,
+                                       uint64_t iova);
+
 #ifdef __cplusplus
 }
 #endif

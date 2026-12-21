@@ -30,6 +30,7 @@
 #define TU_A5XX_MAX_SETS 4
 #define TU_A5XX_MAX_SSBOS 16
 #define TU_A5XX_MAX_UBOS 16
+#define TU_A5XX_MAX_IMAGES 16
 #define TU_A5XX_MAX_VTX_ATTRS 16
 #define TU_A5XX_MAX_VTX_BINDINGS 16
 
@@ -37,6 +38,8 @@
  * Minimal A5XX Vulkan objects (kept self-contained so A6XX+ structs stay
  * untouched).
  * ------------------------------------------------------------------------- */
+
+struct tu_a5xx_image_view;
 
 struct tu_a5xx_descriptor_set_layout {
    struct vk_object_base base;
@@ -47,9 +50,11 @@ struct tu_a5xx_descriptor_set_layout {
       uint32_t count;
       uint32_t ssbo_offset;
       uint32_t ubo_offset;
-   } bindings[TU_A5XX_MAX_SSBOS + TU_A5XX_MAX_UBOS];
+      uint32_t image_offset;
+   } bindings[TU_A5XX_MAX_SSBOS + TU_A5XX_MAX_UBOS + TU_A5XX_MAX_IMAGES];
    uint32_t total_ssbos;
    uint32_t total_ubos;
+   uint32_t total_images;
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_descriptor_set_layout, base,
                                VkDescriptorSetLayout,
@@ -60,15 +65,18 @@ struct tu_a5xx_pipeline_layout {
    uint32_t set_count;
    uint32_t set_ssbo_offset[TU_A5XX_MAX_SETS];
    uint32_t set_ubo_offset[TU_A5XX_MAX_SETS];
+   uint32_t set_image_offset[TU_A5XX_MAX_SETS];
    uint32_t total_ssbos;
    uint32_t total_ubos;
+   uint32_t total_images;
    uint32_t push_const_size;
    struct {
       uint32_t set;
       uint32_t binding;
       bool is_ubo;
+      bool is_image;
       uint32_t slot;
-   } map[TU_A5XX_MAX_SETS * 16];
+   } map[TU_A5XX_MAX_SETS * 24];
    uint32_t map_count;
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_pipeline_layout, base,
@@ -91,6 +99,8 @@ struct tu_a5xx_descriptor_set {
    uint64_t ubo_addrs[TU_A5XX_MAX_UBOS];
    uint32_t ubo_sizes[TU_A5XX_MAX_UBOS];
    uint32_t ubo_count;
+   struct tu_a5xx_image_view *image_views[TU_A5XX_MAX_IMAGES];
+   uint32_t image_count;
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_descriptor_set, base,
                                VkDescriptorSet,
@@ -608,8 +618,8 @@ tu_a5xx_CreateDescriptorSetLayout(VkDevice _device,
    vk_object_base_init(&device->vk, &layout->base,
                        VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT);
 
-   uint32_t ssbo_off = 0, ubo_off = 0;
-   uint32_t max_bindings = TU_A5XX_MAX_SSBOS + TU_A5XX_MAX_UBOS;
+   uint32_t ssbo_off = 0, ubo_off = 0, img_off = 0;
+   uint32_t max_bindings = TU_A5XX_MAX_SSBOS + TU_A5XX_MAX_UBOS + TU_A5XX_MAX_IMAGES;
    for (uint32_t i = 0; i < pCreateInfo->bindingCount && i < max_bindings; i++) {
       const VkDescriptorSetLayoutBinding *b = &pCreateInfo->pBindings[i];
       layout->bindings[i].binding = b->binding;
@@ -617,17 +627,21 @@ tu_a5xx_CreateDescriptorSetLayout(VkDevice _device,
       layout->bindings[i].count = b->descriptorCount;
       layout->bindings[i].ssbo_offset = ssbo_off;
       layout->bindings[i].ubo_offset = ubo_off;
+      layout->bindings[i].image_offset = img_off;
       if (b->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
           b->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
          ssbo_off += b->descriptorCount;
       } else if (b->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
                  b->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) {
          ubo_off += b->descriptorCount;
+      } else if (b->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
+         img_off += b->descriptorCount;
       }
       layout->binding_count++;
    }
    layout->total_ssbos = ssbo_off;
    layout->total_ubos = ubo_off;
+   layout->total_images = img_off;
    *pSetLayout = tu_a5xx_descriptor_set_layout_to_handle(layout);
    return VK_SUCCESS;
 }
@@ -662,32 +676,38 @@ tu_a5xx_CreatePipelineLayout(VkDevice _device,
    vk_object_base_init(&device->vk, &layout->base,
                        VK_OBJECT_TYPE_PIPELINE_LAYOUT);
 
-   uint32_t ssbo_off = 0, ubo_off = 0;
+   uint32_t ssbo_off = 0, ubo_off = 0, img_off = 0;
    layout->set_count = MIN2(pCreateInfo->setLayoutCount, TU_A5XX_MAX_SETS);
    for (uint32_t s = 0; s < layout->set_count; s++) {
       VK_FROM_HANDLE(tu_a5xx_descriptor_set_layout, dsl, pCreateInfo->pSetLayouts[s]);
       layout->set_ssbo_offset[s] = ssbo_off;
       layout->set_ubo_offset[s] = ubo_off;
+      layout->set_image_offset[s] = img_off;
       if (dsl) {
          for (uint32_t b = 0; b < dsl->binding_count; b++) {
             if (layout->map_count >= ARRAY_SIZE(layout->map))
                break;
             bool is_ubo = (dsl->bindings[b].type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
                            dsl->bindings[b].type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC);
+            bool is_image = (dsl->bindings[b].type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
             layout->map[layout->map_count].set = s;
             layout->map[layout->map_count].binding = dsl->bindings[b].binding;
             layout->map[layout->map_count].is_ubo = is_ubo;
-            layout->map[layout->map_count].slot = is_ubo
-               ? ubo_off + dsl->bindings[b].ubo_offset
-               : ssbo_off + dsl->bindings[b].ssbo_offset;
+            layout->map[layout->map_count].is_image = is_image;
+            layout->map[layout->map_count].slot = is_image
+               ? img_off + dsl->bindings[b].image_offset
+               : (is_ubo ? ubo_off + dsl->bindings[b].ubo_offset
+                         : ssbo_off + dsl->bindings[b].ssbo_offset);
             layout->map_count++;
          }
          ssbo_off += dsl->total_ssbos;
          ubo_off += dsl->total_ubos;
+         img_off += dsl->total_images;
       }
    }
    layout->total_ssbos = ssbo_off;
    layout->total_ubos = ubo_off;
+   layout->total_images = img_off;
    for (uint32_t p = 0; p < pCreateInfo->pushConstantRangeCount; p++) {
       uint32_t end = pCreateInfo->pPushConstantRanges[p].offset +
                      pCreateInfo->pPushConstantRanges[p].size;
@@ -771,6 +791,7 @@ tu_a5xx_AllocateDescriptorSets(VkDevice _device,
       set->layout = dsl;
       set->ssbo_count = dsl ? dsl->total_ssbos : 0;
       set->ubo_count = dsl ? dsl->total_ubos : 0;
+      set->image_count = dsl ? dsl->total_images : 0;
       pDescriptorSets[i] = tu_a5xx_descriptor_set_to_handle(set);
    }
    return VK_SUCCESS;
@@ -809,21 +830,34 @@ tu_a5xx_UpdateDescriptorSets(VkDevice _device,
                       wr->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC);
       bool is_ubo = (wr->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
                      wr->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC);
-      if (!is_ssbo && !is_ubo)
+      bool is_img = (wr->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
+      if (!is_ssbo && !is_ubo && !is_img)
          continue;
 
       uint32_t base_slot = 0;
       bool found = false;
       for (uint32_t b = 0; b < set->layout->binding_count; b++) {
          if (set->layout->bindings[b].binding == wr->dstBinding) {
-            base_slot = is_ubo ? set->layout->bindings[b].ubo_offset
-                               : set->layout->bindings[b].ssbo_offset;
+            base_slot = is_img ? set->layout->bindings[b].image_offset
+                               : (is_ubo ? set->layout->bindings[b].ubo_offset
+                                         : set->layout->bindings[b].ssbo_offset);
             found = true;
             break;
          }
       }
       if (!found)
          continue;
+
+      if (is_img) {
+         for (uint32_t i = 0; i < wr->descriptorCount; i++) {
+            uint32_t slot = base_slot + wr->dstArrayElement + i;
+            if (slot >= TU_A5XX_MAX_IMAGES)
+               break;
+            VK_FROM_HANDLE(tu_a5xx_image_view, iv, wr->pImageInfo[i].imageView);
+            set->image_views[slot] = iv;
+         }
+         continue;
+      }
 
       uint32_t max_slots = is_ubo ? TU_A5XX_MAX_UBOS : TU_A5XX_MAX_SSBOS;
       for (uint32_t i = 0; i < wr->descriptorCount; i++) {
@@ -868,6 +902,7 @@ tu_a5xx_lower_vk_resource_index(nir_builder *b, nir_intrinsic_instr *intr,
          for (uint32_t m = 0; m < layout->map_count; m++) {
             if (layout->map[m].set == set &&
                 layout->map[m].binding == binding &&
+                !layout->map[m].is_image &&
                 layout->map[m].is_ubo == is_ubo) {
                slot = layout->map[m].slot;
                break;
@@ -923,6 +958,91 @@ tu_a5xx_shared_type_info(const struct glsl_type *type,
    *align = comp_size * (length == 3 ? 4 : length);
 }
 
+static bool
+tu_a5xx_lower_image_derefs(nir_builder *b, nir_intrinsic_instr *intr,
+                           void *data)
+{
+   const struct tu_a5xx_pipeline_layout *layout =
+      (const struct tu_a5xx_pipeline_layout *)data;
+
+   switch (intr->intrinsic) {
+   case nir_intrinsic_image_deref_load:
+   case nir_intrinsic_image_deref_store:
+   case nir_intrinsic_image_deref_size:
+   case nir_intrinsic_image_deref_samples:
+   case nir_intrinsic_image_deref_atomic:
+   case nir_intrinsic_image_deref_atomic_swap:
+      break;
+   default:
+      return false;
+   }
+
+   nir_deref_instr *deref = nir_src_as_deref(intr->src[0]);
+   if (!deref)
+      return false;
+   nir_variable *var = nir_deref_instr_get_variable(deref);
+   if (!var)
+      return false;
+
+   unsigned set = var->data.descriptor_set;
+   unsigned binding = var->data.binding;
+   unsigned slot = binding;
+   if (layout) {
+      for (uint32_t m = 0; m < layout->map_count; m++) {
+         if (layout->map[m].set == set &&
+             layout->map[m].binding == binding &&
+             layout->map[m].is_image) {
+            slot = layout->map[m].slot;
+            break;
+         }
+      }
+   }
+
+   b->cursor = nir_before_instr(&intr->instr);
+   nir_def *idx = nir_imm_int(b, slot);
+   if (deref->deref_type == nir_deref_type_array) {
+      idx = nir_iadd(b, idx, deref->arr.index.ssa);
+   }
+   nir_rewrite_image_intrinsic(intr, idx, nir_image_intrinsic_type_default);
+   return true;
+}
+
+static void
+tu_a5xx_emit_storage_images(struct tu_cs *cs,
+                            struct tu_a5xx_cmd_state *st,
+                            const struct ir3_shader_variant *v,
+                            bool is_fs)
+{
+   if (!st->layout || !v || st->layout->total_images == 0)
+      return;
+   const struct ir3_ibo_mapping *m = &v->image_mapping;
+   uint32_t tmp[40];
+   for (uint32_t s = 0; s < st->layout->set_count; s++) {
+      struct tu_a5xx_descriptor_set *ds = st->sets[s];
+      if (!ds)
+         continue;
+      uint32_t base = st->layout->set_image_offset[s];
+      for (uint32_t b = 0; b < ds->image_count; b++) {
+         uint32_t idx = base + b;
+         if (idx >= TU_A5XX_MAX_IMAGES)
+            break;
+         struct tu_a5xx_image_view *iv = ds->image_views[b];
+         if (!iv || !iv->image)
+            continue;
+         struct tu_a5xx_image *img = iv->image;
+         uint32_t tex_slot = 0xffu;
+         if (m->image_to_tex[idx] != UAV_INVALID)
+            tex_slot = m->image_to_tex[idx] + m->tex_base;
+         uint32_t ssbo_slot = v->num_ssbos + idx;
+         unsigned ndw = tu_a5xx_hw_emit_storage_image(
+            tmp, ssbo_slot, tex_slot, is_fs, (uint32_t)img->format,
+            img->width, img->height, 1, img->pitch, img->size,
+            img->cpp, img->iova);
+         tu_a5xx_emit_dwords(cs, tmp, ndw);
+      }
+   }
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL
 tu_a5xx_CreateComputePipelines(VkDevice _device,
                                VkPipelineCache pipelineCache,
@@ -963,9 +1083,12 @@ tu_a5xx_CreateComputePipelines(VkDevice _device,
       NIR_PASS(_, nir, nir_lower_compute_system_values, NULL);
       NIR_PASS(_, nir, nir_shader_intrinsics_pass,
                tu_a5xx_lower_vk_resource_index, nir_metadata_none, layout);
+      NIR_PASS(_, nir, nir_shader_intrinsics_pass,
+               tu_a5xx_lower_image_derefs, nir_metadata_none, layout);
 
       nir->info.num_ssbos = layout ? layout->total_ssbos : 0;
       nir->info.num_ubos = layout ? layout->total_ubos : 0;
+      nir->info.num_images = layout ? layout->total_images : 0;
 
       struct ir3_shader_options shader_opts = {};
       if (layout && layout->push_const_size > 0) {
@@ -1227,6 +1350,8 @@ tu_a5xx_emit_cs_common(struct tu_cmd_buffer *cmd,
       unsigned ndw = tu_a5xx_hw_emit_cs_ssbos(tmp, count, addrs, sizes);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    }
+
+   tu_a5xx_emit_storage_images(&cmd->cs, st, pipe->cs_variant, false);
 
    /* Collect and emit CS UBOs */
    {
@@ -1749,6 +1874,8 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
          NIR_PASS(_, nir, nir_lower_system_values);
          NIR_PASS(_, nir, nir_shader_intrinsics_pass,
                   tu_a5xx_lower_vk_resource_index, nir_metadata_none, layout);
+         NIR_PASS(_, nir, nir_shader_intrinsics_pass,
+                  tu_a5xx_lower_image_derefs, nir_metadata_none, layout);
          ir3_nir_lower_io_vars_to_temporaries(nir);
          nir_assign_io_var_locations(nir, nir_var_shader_in);
          nir_assign_io_var_locations(nir, nir_var_shader_out);
@@ -1756,6 +1883,7 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
          nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
          nir->info.num_ssbos = layout ? layout->total_ssbos : 0;
          nir->info.num_ubos = layout ? layout->total_ubos : 0;
+         nir->info.num_images = layout ? layout->total_images : 0;
 
          struct ir3_shader_options shader_opts = {};
          if (layout && layout->push_const_size > 0) {
@@ -2313,6 +2441,7 @@ tu_a5xx_emit_gfx_ubos(struct tu_cs *cs, struct tu_a5xx_cmd_state *st)
       tu_a5xx_emit_ubo_ranges(cs, st->gfx_pipeline->fs_variant,
                               st->gfx_pipeline->fs_binary_bo.iova, 1,
                               ubo_addrs, ubo_sizes, ubo_count);
+      tu_a5xx_emit_storage_images(cs, st, st->gfx_pipeline->fs_variant, true);
    }
 }
 

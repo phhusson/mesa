@@ -1448,6 +1448,238 @@ tu_a5xx_hw_emit_viewport_scissor(uint32_t *out,
 }
 
 extern "C" bool
+tu_a5xx_hw_vk_to_tex_fmt(uint32_t vk_format, uint32_t *out_fmt,
+                         uint32_t *out_swap, bool *out_srgb,
+                         uint32_t *out_swiz)
+{
+   *out_swap = WZYX;
+   *out_srgb = false;
+   *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_X) |
+               A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_Y) |
+               A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_Z) |
+               A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_W);
+   switch (vk_format) {
+   case 9: /* VK_FORMAT_R8_UNORM */
+      *out_fmt = TFMT5_8_UNORM;
+      *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_X) |
+                  A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_ZERO) |
+                  A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_ZERO) |
+                  A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_ONE);
+      return true;
+   case 13: /* VK_FORMAT_R8_UINT */
+      *out_fmt = TFMT5_8_UINT;
+      return true;
+   case 14: /* VK_FORMAT_R8_SINT */
+      *out_fmt = TFMT5_8_SINT;
+      return true;
+   case 16: /* VK_FORMAT_R8G8_UNORM */
+      *out_fmt = TFMT5_8_8_UNORM;
+      return true;
+   case 20: /* VK_FORMAT_R8G8_UINT */
+      *out_fmt = TFMT5_8_8_UINT;
+      return true;
+   case 21: /* VK_FORMAT_R8G8_SINT */
+      *out_fmt = TFMT5_8_8_SINT;
+      return true;
+   case 37: /* VK_FORMAT_R8G8B8A8_UNORM */
+      *out_fmt = TFMT5_8_8_8_8_UNORM;
+      return true;
+   case 38: /* VK_FORMAT_R8G8B8A8_SNORM */
+      *out_fmt = TFMT5_8_8_8_8_SNORM;
+      return true;
+   case 41: /* VK_FORMAT_R8G8B8A8_UINT */
+      *out_fmt = TFMT5_8_8_8_8_UINT;
+      return true;
+   case 42: /* VK_FORMAT_R8G8B8A8_SINT */
+      *out_fmt = TFMT5_8_8_8_8_SINT;
+      return true;
+   case 43: /* VK_FORMAT_R8G8B8A8_SRGB */
+      *out_fmt = TFMT5_8_8_8_8_UNORM;
+      *out_srgb = true;
+      return true;
+   case 44: /* VK_FORMAT_B8G8R8A8_UNORM */
+      *out_fmt = TFMT5_8_8_8_8_UNORM;
+      *out_swap = WXYZ;
+      *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_Z) |
+                  A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_Y) |
+                  A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_X) |
+                  A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_W);
+      return true;
+   case 50: /* VK_FORMAT_B8G8R8A8_SRGB */
+      *out_fmt = TFMT5_8_8_8_8_UNORM;
+      *out_swap = WXYZ;
+      *out_srgb = true;
+      *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_Z) |
+                  A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_Y) |
+                  A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_X) |
+                  A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_W);
+      return true;
+   case 64: /* VK_FORMAT_A2B10G10R10_UNORM_PACK32 */
+      *out_fmt = TFMT5_10_10_10_2_UNORM;
+      return true;
+   case 70: /* VK_FORMAT_R16_UNORM */
+      *out_fmt = TFMT5_16_UNORM;
+      return true;
+   case 74: /* VK_FORMAT_R16_UINT */
+      *out_fmt = TFMT5_16_UINT;
+      return true;
+   case 75: /* VK_FORMAT_R16_SINT */
+      *out_fmt = TFMT5_16_SINT;
+      return true;
+   case 76: /* VK_FORMAT_R16_SFLOAT */
+      *out_fmt = TFMT5_16_FLOAT;
+      return true;
+   case 81: /* VK_FORMAT_R16G16_UINT */
+      *out_fmt = TFMT5_16_16_UINT;
+      return true;
+   case 82: /* VK_FORMAT_R16G16_SINT */
+      *out_fmt = TFMT5_16_16_SINT;
+      return true;
+   case 83: /* VK_FORMAT_R16G16_SFLOAT */
+      *out_fmt = TFMT5_16_16_FLOAT;
+      return true;
+   case 91: /* VK_FORMAT_R16G16B16A16_UNORM */
+      *out_fmt = TFMT5_16_16_16_16_UNORM;
+      return true;
+   case 95: /* VK_FORMAT_R16G16B16A16_UINT */
+      *out_fmt = TFMT5_16_16_16_16_UINT;
+      return true;
+   case 96: /* VK_FORMAT_R16G16B16A16_SINT */
+      *out_fmt = TFMT5_16_16_16_16_SINT;
+      return true;
+   case 97: /* VK_FORMAT_R16G16B16A16_SFLOAT */
+      *out_fmt = TFMT5_16_16_16_16_FLOAT;
+      return true;
+   case 98: /* VK_FORMAT_R32_UINT */
+      *out_fmt = TFMT5_32_UINT;
+      return true;
+   case 99: /* VK_FORMAT_R32_SINT */
+      *out_fmt = TFMT5_32_SINT;
+      return true;
+   case 100: /* VK_FORMAT_R32_SFLOAT */
+      *out_fmt = TFMT5_32_FLOAT;
+      return true;
+   case 101: /* VK_FORMAT_R32G32_UINT */
+      *out_fmt = TFMT5_32_32_UINT;
+      return true;
+   case 102: /* VK_FORMAT_R32G32_SINT */
+      *out_fmt = TFMT5_32_32_SINT;
+      return true;
+   case 103: /* VK_FORMAT_R32G32_SFLOAT */
+      *out_fmt = TFMT5_32_32_FLOAT;
+      return true;
+   case 107: /* VK_FORMAT_R32G32B32A32_UINT */
+      *out_fmt = TFMT5_32_32_32_32_UINT;
+      return true;
+   case 108: /* VK_FORMAT_R32G32B32A32_SINT */
+      *out_fmt = TFMT5_32_32_32_32_SINT;
+      return true;
+   case 109: /* VK_FORMAT_R32G32B32A32_SFLOAT */
+      *out_fmt = TFMT5_32_32_32_32_FLOAT;
+      return true;
+   case 122: /* VK_FORMAT_B10G11R11_UFLOAT_PACK32 */
+      *out_fmt = TFMT5_11_11_10_FLOAT;
+      return true;
+   default:
+      *out_fmt = TFMT5_8_8_8_8_UNORM;
+      return false;
+   }
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_storage_image(uint32_t *out,
+                              uint32_t ssbo_slot,
+                              uint32_t tex_slot,
+                              bool is_fs,
+                              uint32_t vk_format,
+                              uint32_t width,
+                              uint32_t height,
+                              uint32_t depth,
+                              uint32_t pitch,
+                              uint32_t array_pitch,
+                              uint32_t cpp,
+                              uint64_t iova)
+{
+   uint32_t *p = out;
+   uint32_t fmt = 0, swap = WZYX, swiz = 0;
+   bool srgb = false;
+   tu_a5xx_hw_vk_to_tex_fmt(vk_format, &fmt, &swap, &srgb, &swiz);
+
+   enum a4xx_state_block texsb = is_fs ? SB4_FS_TEX : SB4_CS_TEX;
+   enum a4xx_state_block imgsb = is_fs ? SB4_SSBO : SB4_CS_SSBO;
+   uint32_t aligned_array_pitch = (array_pitch + 4095u) & ~4095u;
+
+   /* Texture descriptor for imageLoad() */
+   if (tex_slot != 0xffu) {
+      emit_pkt7(&p, CP_LOAD_STATE4, 3 + 12);
+      *p++ = CP_LOAD_STATE4_0_DST_OFF(tex_slot) |
+             CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
+             CP_LOAD_STATE4_0_STATE_BLOCK(texsb) |
+             CP_LOAD_STATE4_0_NUM_UNIT(1);
+      *p++ = CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS) |
+             CP_LOAD_STATE4_1_EXT_SRC_ADDR(0);
+      *p++ = CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0);
+      *p++ = A5XX_TEX_CONST_0_FMT((enum a5xx_tex_fmt)fmt) | swiz |
+             (srgb ? A5XX_TEX_CONST_0_SRGB : 0);
+      *p++ = A5XX_TEX_CONST_1_WIDTH(width) |
+             A5XX_TEX_CONST_1_HEIGHT(height);
+      *p++ = A5XX_TEX_CONST_2_TYPE(A5XX_TEX_2D) |
+             A5XX_TEX_CONST_2_PITCHALIGN(0) |
+             A5XX_TEX_CONST_2_PITCH(pitch);
+      *p++ = A5XX_TEX_CONST_3_ARRAY_PITCH(aligned_array_pitch);
+      *p++ = (uint32_t)(iova & 0xffffffffu);
+      *p++ = (uint32_t)(iova >> 32) | A5XX_TEX_CONST_5_DEPTH(depth);
+      *p++ = 0;
+      *p++ = 0;
+      *p++ = 0;
+      *p++ = 0;
+      *p++ = 0;
+      *p++ = 0;
+   }
+
+   /* SSBO descriptor for imageStore() / imageSize() */
+   emit_pkt7(&p, CP_LOAD_STATE4, 3 + 4);
+   *p++ = CP_LOAD_STATE4_0_DST_OFF(ssbo_slot) |
+          CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
+          CP_LOAD_STATE4_0_STATE_BLOCK(imgsb) |
+          CP_LOAD_STATE4_0_NUM_UNIT(1);
+   *p++ = CP_LOAD_STATE4_1_STATE_TYPE(ST4_SHADER) |
+          CP_LOAD_STATE4_1_EXT_SRC_ADDR(0);
+   *p++ = CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0);
+   *p++ = A5XX_SSBO_0_0_BASE_LO(0);
+   *p++ = A5XX_SSBO_0_1_PITCH(pitch);
+   *p++ = A5XX_SSBO_0_2_ARRAY_PITCH(aligned_array_pitch);
+   *p++ = A5XX_SSBO_0_3_CPP(cpp);
+
+   emit_pkt7(&p, CP_LOAD_STATE4, 3 + 2);
+   *p++ = CP_LOAD_STATE4_0_DST_OFF(ssbo_slot) |
+          CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
+          CP_LOAD_STATE4_0_STATE_BLOCK(imgsb) |
+          CP_LOAD_STATE4_0_NUM_UNIT(1);
+   *p++ = CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS) |
+          CP_LOAD_STATE4_1_EXT_SRC_ADDR(0);
+   *p++ = CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0);
+   *p++ = A5XX_SSBO_1_0_FMT((enum a5xx_tex_fmt)fmt) |
+          A5XX_SSBO_1_0_SWAP((enum a3xx_color_swap)swap) |
+          A5XX_SSBO_1_0_WIDTH(width);
+   *p++ = A5XX_SSBO_1_1_HEIGHT(height) |
+          A5XX_SSBO_1_1_DEPTH(depth);
+
+   emit_pkt7(&p, CP_LOAD_STATE4, 3 + 2);
+   *p++ = CP_LOAD_STATE4_0_DST_OFF(ssbo_slot) |
+          CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
+          CP_LOAD_STATE4_0_STATE_BLOCK(imgsb) |
+          CP_LOAD_STATE4_0_NUM_UNIT(1);
+   *p++ = CP_LOAD_STATE4_1_STATE_TYPE(ST4_UBO) |
+          CP_LOAD_STATE4_1_EXT_SRC_ADDR(0);
+   *p++ = CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0);
+   *p++ = (uint32_t)(iova & 0xffffffffu);
+   *p++ = (uint32_t)(iova >> 32);
+
+   return (unsigned)(p - out);
+}
+
+extern "C" bool
 tu_a5xx_hw_vk_to_vtx_fmt(uint32_t vk_format, uint32_t *out_fmt,
                          uint32_t *out_swap, bool *out_is_int)
 {
