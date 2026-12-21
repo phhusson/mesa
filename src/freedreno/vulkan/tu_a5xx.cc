@@ -3063,6 +3063,42 @@ tu_a5xx_CmdCopyImage2(VkCommandBuffer commandBuffer,
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
 
+static void
+tu_a5xx_emit_copy_row(struct tu_cmd_buffer *cmd,
+                      struct tu_buffer *src, uint64_t src_off,
+                      uint64_t da, uint32_t row_bytes)
+{
+   uint32_t tmp[8];
+   uint64_t sa = src->vk.device_address + src_off;
+   uint32_t row_dwords = (row_bytes + 3u) / 4u;
+   if ((sa & 3u) == 0 && (da & 3u) == 0) {
+      for (uint32_t x = 0; x < row_dwords; x++) {
+         unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, da + x * 4u, sa + x * 4u);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      }
+      return;
+   }
+   if (src->bo && !src->bo->map)
+      tu_bo_map(cmd->device, src->bo, NULL);
+   if (src->bo && src->bo->map && (da & 3u) == 0) {
+      uint64_t bo_off = src->vk.device_address - src->bo->iova + src_off;
+      const uint8_t *sptr = (const uint8_t *)src->bo->map + bo_off;
+      for (uint32_t x = 0; x < row_dwords; x++) {
+         uint32_t val = 0;
+         uint32_t n = MIN2(4u, row_bytes - x * 4u);
+         memcpy(&val, sptr + x * 4u, n);
+         unsigned ndw = tu_a5xx_hw_emit_mem_write(tmp, da + x * 4u, val, 1);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      }
+      return;
+   }
+   for (uint32_t x = 0; x < row_dwords; x++) {
+      unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, (da & ~3ULL) + x * 4u,
+                                                (sa & ~3ULL) + x * 4u);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   }
+}
+
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
                              VkBuffer srcBuffer,
@@ -3086,7 +3122,6 @@ tu_a5xx_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
       uint32_t src_pitch = row_len * dst->cpp;
       uint32_t src_slice = src_pitch * img_h;
       uint32_t row_bytes = rg->imageExtent.width * dst->cpp;
-      uint32_t row_dwords = (row_bytes + 3u) / 4u;
       uint32_t layers = rg->imageSubresource.layerCount ? rg->imageSubresource.layerCount : 1u;
       uint32_t depths = rg->imageExtent.depth ? rg->imageExtent.depth : 1u;
       for (uint32_t layer = 0; layer < layers; layer++) {
@@ -3094,20 +3129,17 @@ tu_a5xx_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
          if (al >= dst->array_layers)
             continue;
          for (uint32_t z = 0; z < depths; z++) {
-            uint64_t sa_base = src->vk.device_address + rg->bufferOffset +
-                               (uint64_t)(dst->is_3d ? z : layer) * src_slice;
             uint64_t da_base = dst->iova + dst->mip_offset[lvl] +
                                (dst->is_3d ? (uint64_t)(rg->imageOffset.z + z) * dst->mip_slice_size[lvl]
                                            : (uint64_t)al * dst->layer_size);
             for (uint32_t y = 0; y < rg->imageExtent.height; y++) {
-               uint64_t sa = sa_base + (uint64_t)y * src_pitch;
+               uint64_t soff = rg->bufferOffset +
+                               (uint64_t)(dst->is_3d ? z : layer) * src_slice +
+                               (uint64_t)y * src_pitch;
                uint64_t da = da_base +
                              (uint64_t)(rg->imageOffset.y + y) * dst->mip_pitch[lvl] +
                              (uint64_t)rg->imageOffset.x * dst->cpp;
-               for (uint32_t x = 0; x < row_dwords; x++) {
-                  unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, da + x * 4u, sa + x * 4u);
-                  tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-               }
+               tu_a5xx_emit_copy_row(cmd, src, soff, da, row_bytes);
             }
          }
       }
@@ -3282,7 +3314,6 @@ tu_a5xx_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
       uint32_t src_pitch = row_len * dst->cpp;
       uint32_t src_slice = src_pitch * img_h;
       uint32_t row_bytes = rg->imageExtent.width * dst->cpp;
-      uint32_t row_dwords = (row_bytes + 3u) / 4u;
       uint32_t layers = rg->imageSubresource.layerCount ? rg->imageSubresource.layerCount : 1u;
       uint32_t depths = rg->imageExtent.depth ? rg->imageExtent.depth : 1u;
       for (uint32_t layer = 0; layer < layers; layer++) {
@@ -3290,20 +3321,17 @@ tu_a5xx_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
          if (al >= dst->array_layers)
             continue;
          for (uint32_t z = 0; z < depths; z++) {
-            uint64_t sa_base = src->vk.device_address + rg->bufferOffset +
-                               (uint64_t)(dst->is_3d ? z : layer) * src_slice;
             uint64_t da_base = dst->iova + dst->mip_offset[lvl] +
                                (dst->is_3d ? (uint64_t)(rg->imageOffset.z + z) * dst->mip_slice_size[lvl]
                                            : (uint64_t)al * dst->layer_size);
             for (uint32_t y = 0; y < rg->imageExtent.height; y++) {
-               uint64_t sa = sa_base + (uint64_t)y * src_pitch;
+               uint64_t soff = rg->bufferOffset +
+                               (uint64_t)(dst->is_3d ? z : layer) * src_slice +
+                               (uint64_t)y * src_pitch;
                uint64_t da = da_base +
                              (uint64_t)(rg->imageOffset.y + y) * dst->mip_pitch[lvl] +
                              (uint64_t)rg->imageOffset.x * dst->cpp;
-               for (uint32_t x = 0; x < row_dwords; x++) {
-                  unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, da + x * 4u, sa + x * 4u);
-                  tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-               }
+               tu_a5xx_emit_copy_row(cmd, src, soff, da, row_bytes);
             }
          }
       }
