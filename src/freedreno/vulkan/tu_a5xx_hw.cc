@@ -1286,6 +1286,14 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
       ij_cntl |= A5XX_GRAS_CNTL_IJ_PERSP_PIXEL;
    if (prog->ij_regid[1] != (63u << 2))
       ij_cntl |= A5XX_GRAS_CNTL_IJ_LINEAR_PIXEL;
+   if (prog->ij_regid[2] != (63u << 2))
+      ij_cntl |= A5XX_GRAS_CNTL_IJ_PERSP_CENTROID;
+   if (prog->ij_regid[3] != (63u << 2))
+      ij_cntl |= A5XX_GRAS_CNTL_IJ_LINEAR_CENTROID;
+   if (prog->ij_regid[4] != (63u << 2))
+      ij_cntl |= A5XX_GRAS_CNTL_IJ_PERSP_SAMPLE;
+   if (prog->ij_regid[5] != (63u << 2))
+      ij_cntl |= A5XX_GRAS_CNTL_IJ_LINEAR_SAMPLE;
    if (prog->fragcoord_compmask)
       ij_cntl |= A5XX_GRAS_CNTL_COORD_MASK(prog->fragcoord_compmask) |
                  A5XX_GRAS_CNTL_IJ_LINEAR_PIXEL;
