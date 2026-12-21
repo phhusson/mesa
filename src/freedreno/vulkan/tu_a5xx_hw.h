@@ -99,6 +99,11 @@ unsigned tu_a5xx_hw_emit_ccu_invalidate(uint32_t *out);
 unsigned tu_a5xx_hw_emit_cs_program(uint32_t *out,
                                     const struct tu_a5xx_cs_prog *prog);
 
+/* Emit SSBO descriptors (is_compute ? SB4_CS_SSBO : SB4_SSBO). */
+unsigned tu_a5xx_hw_emit_ssbos(uint32_t *out, bool is_compute, unsigned count,
+                               const uint64_t *addrs,
+                               const uint32_t *sizes_bytes);
+
 /* Emit compute SSBO descriptors (lengths + 64-bit base addrs). */
 unsigned tu_a5xx_hw_emit_cs_ssbos(uint32_t *out, unsigned count,
                                   const uint64_t *addrs,

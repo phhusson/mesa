@@ -2959,6 +2959,48 @@ tu_a5xx_emit_vs_driver_params(struct tu_cs *cs,
 }
 
 static void
+tu_a5xx_emit_gfx_ssbos(struct tu_cs *cs, struct tu_a5xx_cmd_state *st)
+{
+   if (!st->layout || st->layout->total_ssbos == 0)
+      return;
+   uint64_t addrs[TU_A5XX_MAX_SSBOS] = {};
+   uint32_t sizes[TU_A5XX_MAX_SSBOS] = {};
+   unsigned count = 0;
+   for (uint32_t s = 0; s < st->layout->set_count; s++) {
+      struct tu_a5xx_descriptor_set *ds = st->sets[s];
+      if (!ds)
+         continue;
+      uint32_t base = st->layout->set_ssbo_offset[s];
+      uint32_t dyn_i = 0;
+      for (uint32_t b = 0; b < ds->ssbo_count; b++) {
+         if (base + b < TU_A5XX_MAX_SSBOS) {
+            uint32_t dyn_off = 0;
+            if (ds->layout) {
+               for (uint32_t bi = 0; bi < ds->layout->binding_count; bi++) {
+                  if (ds->layout->bindings[bi].ssbo_offset <= b &&
+                      b < ds->layout->bindings[bi].ssbo_offset + ds->layout->bindings[bi].count &&
+                      ds->layout->bindings[bi].type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
+                     if (dyn_i < st->set_dyn_counts[s])
+                        dyn_off = st->set_dyn_offsets[s][dyn_i++];
+                     break;
+                  }
+               }
+            }
+            addrs[base + b] = ds->ssbo_addrs[b] + dyn_off;
+            sizes[base + b] = ds->ssbo_sizes[b];
+            if (base + b + 1 > count)
+               count = base + b + 1;
+         }
+      }
+   }
+   if (count > 0) {
+      uint32_t tmp[128];
+      unsigned ndw = tu_a5xx_hw_emit_ssbos(tmp, false, count, addrs, sizes);
+      tu_a5xx_emit_dwords(cs, tmp, ndw);
+   }
+}
+
+static void
 tu_a5xx_emit_gfx_ubos(struct tu_cs *cs, struct tu_a5xx_cmd_state *st)
 {
    uint64_t ubo_addrs[TU_A5XX_MAX_UBOS] = {};
@@ -3081,6 +3123,7 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
       st->vtx_dirty = false;
    }
    tu_a5xx_emit_gfx_ubos(&cmd->cs, st);
+   tu_a5xx_emit_gfx_ssbos(&cmd->cs, st);
    tu_a5xx_emit_vs_driver_params(&cmd->cs, pipe->vs_variant,
                                  firstVertex, firstInstance, false);
 
@@ -3637,6 +3680,7 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
       st->vtx_dirty = false;
    }
    tu_a5xx_emit_gfx_ubos(&cmd->cs, st);
+   tu_a5xx_emit_gfx_ssbos(&cmd->cs, st);
    tu_a5xx_emit_vs_driver_params(&cmd->cs, pipe->vs_variant,
                                  (uint32_t)vertexOffset, firstInstance, true);
 
@@ -3701,6 +3745,7 @@ tu_a5xx_CmdDrawIndirect(VkCommandBuffer commandBuffer,
       st->vtx_dirty = false;
    }
    tu_a5xx_emit_gfx_ubos(&cmd->cs, st);
+   tu_a5xx_emit_gfx_ssbos(&cmd->cs, st);
 
    for (uint32_t i = 0; i < drawCount; i++) {
       uint64_t iova = buf->vk.device_address + offset + (uint64_t)i * stride;
@@ -3781,6 +3826,7 @@ tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
       st->vtx_dirty = false;
    }
    tu_a5xx_emit_gfx_ubos(&cmd->cs, st);
+   tu_a5xx_emit_gfx_ssbos(&cmd->cs, st);
 
    bool is_u16 = (st->idx_type == VK_INDEX_TYPE_UINT16);
    uint32_t elem_sz = is_u16 ? 2u : 4u;

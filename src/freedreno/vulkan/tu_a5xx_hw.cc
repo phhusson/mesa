@@ -284,19 +284,20 @@ tu_a5xx_hw_emit_cs_program(uint32_t *out, const struct tu_a5xx_cs_prog *prog)
 }
 
 extern "C" unsigned
-tu_a5xx_hw_emit_cs_ssbos(uint32_t *out, unsigned count,
-                         const uint64_t *addrs,
-                         const uint32_t *sizes_bytes)
+tu_a5xx_hw_emit_ssbos(uint32_t *out, bool is_compute, unsigned count,
+                      const uint64_t *addrs,
+                      const uint32_t *sizes_bytes)
 {
    if (count == 0)
       return 0;
 
    uint32_t *p = out;
+   enum a4xx_state_block sb = is_compute ? SB4_CS_SSBO : SB4_SSBO;
 
    emit_pkt7(&p, CP_LOAD_STATE4, 3 + 2 * count);
    *p++ = CP_LOAD_STATE4_0_DST_OFF(0) |
           CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
-          CP_LOAD_STATE4_0_STATE_BLOCK(SB4_CS_SSBO) |
+          CP_LOAD_STATE4_0_STATE_BLOCK(sb) |
           CP_LOAD_STATE4_0_NUM_UNIT(count);
    *p++ = CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS) |
           CP_LOAD_STATE4_1_EXT_SRC_ADDR(0);
@@ -310,7 +311,7 @@ tu_a5xx_hw_emit_cs_ssbos(uint32_t *out, unsigned count,
    emit_pkt7(&p, CP_LOAD_STATE4, 3 + 2 * count);
    *p++ = CP_LOAD_STATE4_0_DST_OFF(0) |
           CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
-          CP_LOAD_STATE4_0_STATE_BLOCK(SB4_CS_SSBO) |
+          CP_LOAD_STATE4_0_STATE_BLOCK(sb) |
           CP_LOAD_STATE4_0_NUM_UNIT(count);
    *p++ = CP_LOAD_STATE4_1_STATE_TYPE(ST4_UBO) |
           CP_LOAD_STATE4_1_EXT_SRC_ADDR(0);
@@ -321,6 +322,14 @@ tu_a5xx_hw_emit_cs_ssbos(uint32_t *out, unsigned count,
    }
 
    return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_cs_ssbos(uint32_t *out, unsigned count,
+                         const uint64_t *addrs,
+                         const uint32_t *sizes_bytes)
+{
+   return tu_a5xx_hw_emit_ssbos(out, true, count, addrs, sizes_bytes);
 }
 
 extern "C" unsigned
