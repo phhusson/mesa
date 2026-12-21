@@ -876,13 +876,18 @@ tu_a5xx_hw_emit_sysmem_prep(uint32_t *out, uint32_t num_sp_cores,
 
    /* Single linear R8G8B8A8/B8G8R8A8 UNORM color attachment */
    emit_pkt4(&p, REG_A5XX_RB_MRT_BUF_INFO(0), 5);
-   *p++ = A5XX_RB_MRT_BUF_INFO_COLOR_FORMAT(RB5_R8G8B8A8_UNORM) |
-          A5XX_RB_MRT_BUF_INFO_COLOR_TILE_MODE(TILE5_LINEAR) |
-          A5XX_RB_MRT_BUF_INFO_COLOR_SWAP(swap);
-   *p++ = A5XX_RB_MRT_PITCH(color_pitch);
-   *p++ = A5XX_RB_MRT_ARRAY_PITCH(color_size);
-   *p++ = (uint32_t)(color_iova & 0xffffffffu);
-   *p++ = (uint32_t)(color_iova >> 32);
+   if (color_iova != 0) {
+      *p++ = A5XX_RB_MRT_BUF_INFO_COLOR_FORMAT(RB5_R8G8B8A8_UNORM) |
+             A5XX_RB_MRT_BUF_INFO_COLOR_TILE_MODE(TILE5_LINEAR) |
+             A5XX_RB_MRT_BUF_INFO_COLOR_SWAP(swap);
+      *p++ = A5XX_RB_MRT_PITCH(color_pitch);
+      *p++ = A5XX_RB_MRT_ARRAY_PITCH(color_size);
+      *p++ = (uint32_t)(color_iova & 0xffffffffu);
+      *p++ = (uint32_t)(color_iova >> 32);
+   } else {
+      *p++ = A5XX_RB_MRT_BUF_INFO_COLOR_FORMAT(RB5_NONE);
+      *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0;
+   }
 
    emit_pkt4(&p, REG_A5XX_SP_FS_MRT_REG(0), 1);
    *p++ = A5XX_SP_FS_MRT_REG_COLOR_FORMAT(RB5_R8G8B8A8_UNORM);
@@ -1199,8 +1204,10 @@ tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
           A5XX_RB_MRT_BLEND_CONTROL_ALPHA_DEST_FACTOR(vk_blend_factor(dst_a));
 
    emit_pkt4(&p, REG_A5XX_RB_MRT_CONTROL(0), 1);
-   *p++ = A5XX_RB_MRT_CONTROL_COMPONENT_ENABLE(write_mask) |
-          (enable ? (A5XX_RB_MRT_CONTROL_BLEND | A5XX_RB_MRT_CONTROL_BLEND2) : 0);
+   *p++ = mrt_count > 0
+             ? (A5XX_RB_MRT_CONTROL_COMPONENT_ENABLE(write_mask) |
+                (enable ? (A5XX_RB_MRT_CONTROL_BLEND | A5XX_RB_MRT_CONTROL_BLEND2) : 0))
+             : 0;
 
    uint32_t rcomp = mrt_count > 0 ? A5XX_RB_RENDER_COMPONENTS_RT0(write_mask) : 0;
    for (uint32_t i = 1; i < mrt_count && i < 8u; i++)
@@ -1469,15 +1476,17 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
           A5XX_HLSQ_CONTROL_4_REG_IJ_LINEAR_SAMPLE(prog->ij_regid[5]);
 
    emit_pkt4(&p, REG_A5XX_SP_FS_CTRL_REG0, 1);
-   *p++ = (prog->fs_total_in > 0 ? A5XX_SP_FS_CTRL_REG0_VARYING : 0) |
-          0x40002 |
-          (fs_instrlen != 0 ? A5XX_SP_FS_CTRL_REG0_BUFFER : 0) |
-          A5XX_SP_FS_CTRL_REG0_THREADSIZE(fssz) |
-          A5XX_SP_FS_CTRL_REG0_HALFREGFOOTPRINT(prog->fs.max_half_reg + 1) |
-          A5XX_SP_FS_CTRL_REG0_FULLREGFOOTPRINT(prog->fs.max_reg + 1) |
-          A5XX_SP_FS_CTRL_REG0_BRANCHSTACK(prog->fs.branchstack) |
-          (prog->fs_need_full_quad ? A5XX_SP_FS_CTRL_REG0_LODPIXMASK : 0) |
-          (prog->fs_need_pixlod ? A5XX_SP_FS_CTRL_REG0_PIXLODENABLE : 0);
+   *p++ = prog->fs.shader_iova
+             ? ((prog->fs_total_in > 0 ? A5XX_SP_FS_CTRL_REG0_VARYING : 0) |
+                0x40002 |
+                (fs_instrlen != 0 ? A5XX_SP_FS_CTRL_REG0_BUFFER : 0) |
+                A5XX_SP_FS_CTRL_REG0_THREADSIZE(fssz) |
+                A5XX_SP_FS_CTRL_REG0_HALFREGFOOTPRINT(prog->fs.max_half_reg + 1) |
+                A5XX_SP_FS_CTRL_REG0_FULLREGFOOTPRINT(prog->fs.max_reg + 1) |
+                A5XX_SP_FS_CTRL_REG0_BRANCHSTACK(prog->fs.branchstack) |
+                (prog->fs_need_full_quad ? A5XX_SP_FS_CTRL_REG0_LODPIXMASK : 0) |
+                (prog->fs_need_pixlod ? A5XX_SP_FS_CTRL_REG0_PIXLODENABLE : 0))
+             : 0;
 
    emit_pkt4(&p, REG_A5XX_HLSQ_UPDATE_CNTL, 1);
    *p++ = 0x020fffff;
