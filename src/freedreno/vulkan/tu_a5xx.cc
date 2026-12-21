@@ -2568,6 +2568,32 @@ tu_a5xx_clear_image_rect_cpu_dw(struct tu_cs *cs, struct tu_a5xx_image *img,
                                 int32_t x, int32_t y, int32_t w, int32_t h,
                                 uint32_t dword_val);
 
+static uint32_t
+tu_a5xx_f32_to_uf11(float f)
+{
+   if (f <= 0.0f) return 0u;
+   uint32_t x;
+   memcpy(&x, &f, 4);
+   int32_t exp = (int32_t)((x >> 23) & 0xffu) - 127 + 15;
+   uint32_t mant = x & 0x7fffffu;
+   if (exp <= 0) return 0u;
+   if (exp >= 31) return 0x7ffu;
+   return ((uint32_t)exp << 6) | (mant >> 17);
+}
+
+static uint32_t
+tu_a5xx_f32_to_uf10(float f)
+{
+   if (f <= 0.0f) return 0u;
+   uint32_t x;
+   memcpy(&x, &f, 4);
+   int32_t exp = (int32_t)((x >> 23) & 0xffu) - 127 + 15;
+   uint32_t mant = x & 0x7fffffu;
+   if (exp <= 0) return 0u;
+   if (exp >= 31) return 0x3ffu;
+   return ((uint32_t)exp << 5) | (mant >> 18);
+}
+
 static uint16_t
 tu_a5xx_f32_to_f16(float f)
 {
@@ -2699,6 +2725,49 @@ tu_a5xx_clear_image_fmt(struct tu_cs *cs, struct tu_a5xx_image *img,
               ((uint32_t)(CLAMP(b, 0.f, 1.f) * 1023.f + 0.5f) << 20) |
               ((uint32_t)(CLAMP(a, 0.f, 1.f) * 3.f + 0.5f) << 30);
       break;
+   case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
+      dw[0] = (uint32_t)(CLAMP(b, 0.f, 1.f) * 1023.f + 0.5f) |
+              ((uint32_t)(CLAMP(g, 0.f, 1.f) * 1023.f + 0.5f) << 10) |
+              ((uint32_t)(CLAMP(r, 0.f, 1.f) * 1023.f + 0.5f) << 20) |
+              ((uint32_t)(CLAMP(a, 0.f, 1.f) * 3.f + 0.5f) << 30);
+      break;
+   case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
+      dw[0] = tu_a5xx_f32_to_uf11(r) |
+              (tu_a5xx_f32_to_uf11(g) << 11) |
+              (tu_a5xx_f32_to_uf10(b) << 22);
+      break;
+   case VK_FORMAT_R4G4B4A4_UNORM_PACK16: {
+      uint32_t p = (uint32_t)(CLAMP(a, 0.f, 1.f) * 15.f + 0.5f) |
+                   ((uint32_t)(CLAMP(b, 0.f, 1.f) * 15.f + 0.5f) << 4) |
+                   ((uint32_t)(CLAMP(g, 0.f, 1.f) * 15.f + 0.5f) << 8) |
+                   ((uint32_t)(CLAMP(r, 0.f, 1.f) * 15.f + 0.5f) << 12);
+      dw[0] = p | (p << 16);
+      break;
+   }
+   case VK_FORMAT_B4G4R4A4_UNORM_PACK16: {
+      uint32_t p = (uint32_t)(CLAMP(a, 0.f, 1.f) * 15.f + 0.5f) |
+                   ((uint32_t)(CLAMP(r, 0.f, 1.f) * 15.f + 0.5f) << 4) |
+                   ((uint32_t)(CLAMP(g, 0.f, 1.f) * 15.f + 0.5f) << 8) |
+                   ((uint32_t)(CLAMP(b, 0.f, 1.f) * 15.f + 0.5f) << 12);
+      dw[0] = p | (p << 16);
+      break;
+   }
+   case VK_FORMAT_R5G5B5A1_UNORM_PACK16: {
+      uint32_t p = (uint32_t)(CLAMP(a, 0.f, 1.f) * 1.f + 0.5f) |
+                   ((uint32_t)(CLAMP(b, 0.f, 1.f) * 31.f + 0.5f) << 1) |
+                   ((uint32_t)(CLAMP(g, 0.f, 1.f) * 31.f + 0.5f) << 6) |
+                   ((uint32_t)(CLAMP(r, 0.f, 1.f) * 31.f + 0.5f) << 11);
+      dw[0] = p | (p << 16);
+      break;
+   }
+   case VK_FORMAT_B5G5R5A1_UNORM_PACK16: {
+      uint32_t p = (uint32_t)(CLAMP(a, 0.f, 1.f) * 1.f + 0.5f) |
+                   ((uint32_t)(CLAMP(r, 0.f, 1.f) * 31.f + 0.5f) << 1) |
+                   ((uint32_t)(CLAMP(g, 0.f, 1.f) * 31.f + 0.5f) << 6) |
+                   ((uint32_t)(CLAMP(b, 0.f, 1.f) * 31.f + 0.5f) << 11);
+      dw[0] = p | (p << 16);
+      break;
+   }
    default:
       dw[0] = img->is_snorm ? tu_a5xx_pack_clear_snorm(c) : tu_a5xx_pack_clear_rgba(c);
       break;
@@ -2866,7 +2935,9 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
           cimg->format == VK_FORMAT_R32_SFLOAT ||
           cimg->format == VK_FORMAT_R16G16_SFLOAT ||
           cimg->format == VK_FORMAT_R16G16_UNORM ||
+          cimg->format == VK_FORMAT_R16G16_SNORM ||
           cimg->format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ||
+          cimg->format == VK_FORMAT_A2R10G10B10_UNORM_PACK32 ||
           cimg->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32) {
          tu_a5xx_clear_image_fmt(&cmd->cs, cimg, fb->width, fb->height,
                                  &pRenderPassBegin->pClearValues[color_idx].color);
