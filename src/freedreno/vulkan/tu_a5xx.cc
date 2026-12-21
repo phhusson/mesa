@@ -2587,6 +2587,29 @@ tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
    uint32_t max_indices = (uint32_t)(st->idx_buf_size / elem_sz);
    for (uint32_t i = 0; i < drawCount; i++) {
       uint64_t iova = buf->vk.device_address + offset + (uint64_t)i * stride;
+      if (pipe->vs_variant && ir3_const_state(pipe->vs_variant)->num_driver_params > 0) {
+         const struct ir3_const_state *cs_info = ir3_const_state(pipe->vs_variant);
+         uint32_t dp_off =
+            cs_info->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4 * 4;
+         uint64_t scratch = cmd->device->global_bo->iova + 2048 +
+                            (uint64_t)(st->indirect_seq++ & 15u) * 128u;
+         uint32_t cp_buf[8];
+         unsigned cndw = tu_a5xx_hw_emit_mem_write(cp_buf, scratch + 0, 0, 1);
+         tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
+         cndw = tu_a5xx_hw_emit_mem_to_mem(cp_buf, scratch + 4, iova + 12);
+         tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
+         cndw = tu_a5xx_hw_emit_mem_to_mem(cp_buf, scratch + 8, iova + 16);
+         tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
+         cndw = tu_a5xx_hw_emit_mem_write(cp_buf, scratch + 12, 0, 1);
+         tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
+         cndw = tu_a5xx_hw_emit_cache_flush_ts(
+            cp_buf, cmd->device->global_bo->iova, 0);
+         tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
+         uint32_t dp_buf[8];
+         unsigned dndw = tu_a5xx_hw_emit_const_bo(
+            dp_buf, 0, dp_off / 4, 1, scratch);
+         tu_a5xx_emit_dwords(&cmd->cs, dp_buf, dndw);
+      }
       unsigned ndw = tu_a5xx_hw_emit_draw_indexed_indirect(
          tmp, pipe->topology, st->idx_buf_iova, max_indices, is_u16, iova);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
