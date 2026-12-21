@@ -172,6 +172,7 @@ struct tu_a5xx_image_view {
    struct vk_object_base base;
    struct tu_a5xx_image *image;
    VkImageViewType view_type;
+   VkComponentMapping components;
    uint32_t base_mip_level;
    uint32_t level_count;
    uint32_t base_array_layer;
@@ -1302,6 +1303,8 @@ tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
             tex_type,
             w, h, tex_depth, img->mip_pitch[lvl], arr_pitch, min_layersz,
             cnt, img->pitch_align,
+            (uint32_t)iv->components.r, (uint32_t)iv->components.g,
+            (uint32_t)iv->components.b, (uint32_t)iv->components.a,
             iova, img->is_depth);
          tu_a5xx_emit_dwords(cs, tmp, ndw);
       }
@@ -2057,6 +2060,7 @@ tu_a5xx_CreateImageView(VkDevice _device,
    vk_object_base_init(&device->vk, &view->base, VK_OBJECT_TYPE_IMAGE_VIEW);
    view->image = img;
    view->view_type = pCreateInfo->viewType;
+   view->components = pCreateInfo->components;
    uint32_t base = pCreateInfo->subresourceRange.baseMipLevel;
    if (base >= img->mip_levels)
       base = 0;

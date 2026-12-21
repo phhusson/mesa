@@ -1982,6 +1982,36 @@ tu_a5xx_hw_emit_sampler(uint32_t *out, uint32_t stage, uint32_t slot,
    return (unsigned)(p - out);
 }
 
+static uint32_t
+a5xx_compose_swiz(uint32_t base_swiz,
+                  uint32_t r, uint32_t g, uint32_t b, uint32_t a)
+{
+   uint32_t base[4] = {
+      (base_swiz & A5XX_TEX_CONST_0_SWIZ_X__MASK) >> A5XX_TEX_CONST_0_SWIZ_X__SHIFT,
+      (base_swiz & A5XX_TEX_CONST_0_SWIZ_Y__MASK) >> A5XX_TEX_CONST_0_SWIZ_Y__SHIFT,
+      (base_swiz & A5XX_TEX_CONST_0_SWIZ_Z__MASK) >> A5XX_TEX_CONST_0_SWIZ_Z__SHIFT,
+      (base_swiz & A5XX_TEX_CONST_0_SWIZ_W__MASK) >> A5XX_TEX_CONST_0_SWIZ_W__SHIFT,
+   };
+   uint32_t req[4] = { r, g, b, a };
+   uint32_t out[4];
+   for (int i = 0; i < 4; i++) {
+      switch (req[i]) {
+      case 0: out[i] = base[i]; break;
+      case 1: out[i] = A5XX_TEX_ZERO; break;
+      case 2: out[i] = A5XX_TEX_ONE; break;
+      case 3: out[i] = base[0]; break;
+      case 4: out[i] = base[1]; break;
+      case 5: out[i] = base[2]; break;
+      case 6: out[i] = base[3]; break;
+      default: out[i] = base[i]; break;
+      }
+   }
+   return A5XX_TEX_CONST_0_SWIZ_X((enum a5xx_tex_swiz)out[0]) |
+          A5XX_TEX_CONST_0_SWIZ_Y((enum a5xx_tex_swiz)out[1]) |
+          A5XX_TEX_CONST_0_SWIZ_Z((enum a5xx_tex_swiz)out[2]) |
+          A5XX_TEX_CONST_0_SWIZ_W((enum a5xx_tex_swiz)out[3]);
+}
+
 extern "C" unsigned
 tu_a5xx_hw_emit_sampled_image(uint32_t *out, uint32_t stage, uint32_t slot,
                               uint32_t vk_format,
@@ -1990,6 +2020,8 @@ tu_a5xx_hw_emit_sampled_image(uint32_t *out, uint32_t stage, uint32_t slot,
                               uint32_t pitch, uint32_t array_pitch,
                               uint32_t min_layersz,
                               uint32_t mip_levels, uint32_t pitch_align,
+                              uint32_t comp_r, uint32_t comp_g,
+                              uint32_t comp_b, uint32_t comp_a,
                               uint64_t iova, bool is_depth)
 {
    uint32_t *p = out;
@@ -2011,6 +2043,7 @@ tu_a5xx_hw_emit_sampled_image(uint32_t *out, uint32_t stage, uint32_t slot,
    } else {
       tu_a5xx_hw_vk_to_tex_fmt(vk_format, &fmt, &swap, &srgb, &swiz);
    }
+   swiz = a5xx_compose_swiz(swiz, comp_r, comp_g, comp_b, comp_a);
    uint32_t aligned_array_pitch = (array_pitch + 4095u) & ~4095u;
    enum a5xx_tile_mode tm = is_depth ? TILE5_3 : TILE5_LINEAR;
 

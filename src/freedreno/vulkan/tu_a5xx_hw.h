@@ -302,6 +302,8 @@ unsigned tu_a5xx_hw_emit_sampled_image(uint32_t *out, uint32_t stage, uint32_t s
                                        uint32_t pitch, uint32_t array_pitch,
                                        uint32_t min_layersz,
                                        uint32_t mip_levels, uint32_t pitch_align,
+                                       uint32_t comp_r, uint32_t comp_g,
+                                       uint32_t comp_b, uint32_t comp_a,
                                        uint64_t iova, bool is_depth);
 
 /* Set TPL1_{VS,FS,CS}_TEX_COUNT (stage: 0=VS, 1=FS, 2=CS). */
