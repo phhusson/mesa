@@ -1409,6 +1409,7 @@ tu_a5xx_CreateComputePipelines(VkDevice _device,
                nir_address_format_32bit_offset);
       NIR_PASS(_, nir, nir_lower_global_vars_to_local);
       NIR_PASS(_, nir, nir_lower_vars_to_ssa);
+      NIR_PASS(_, nir, nir_lower_frexp);
       NIR_PASS(_, nir, nir_lower_system_values);
       NIR_PASS(_, nir, nir_lower_compute_system_values, NULL);
       NIR_PASS(_, nir, nir_shader_intrinsics_pass,
@@ -2323,6 +2324,7 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
                   nir_address_format_32bit_offset);
          NIR_PASS(_, nir, nir_lower_global_vars_to_local);
          NIR_PASS(_, nir, nir_lower_vars_to_ssa);
+         NIR_PASS(_, nir, nir_lower_frexp);
          NIR_PASS(_, nir, nir_lower_system_values);
          NIR_PASS(_, nir, nir_shader_intrinsics_pass,
                   tu_a5xx_lower_vk_resource_index, nir_metadata_none, layout);
