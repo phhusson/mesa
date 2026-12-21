@@ -166,6 +166,8 @@ VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_image, base,
 struct tu_a5xx_image_view {
    struct vk_object_base base;
    struct tu_a5xx_image *image;
+   uint32_t base_mip_level;
+   uint32_t level_count;
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_image_view, base,
                                VkImageView,
@@ -1247,11 +1249,19 @@ tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
          if (!iv || !iv->image)
             continue;
          struct tu_a5xx_image *img = iv->image;
+         uint32_t lvl = iv->base_mip_level < img->mip_levels ? iv->base_mip_level : 0;
+         uint32_t w = img->width >> lvl;
+         uint32_t h = img->height >> lvl;
+         if (!w) w = 1;
+         if (!h) h = 1;
+         uint32_t cnt = iv->level_count ? iv->level_count : img->mip_levels;
+         if (lvl + cnt > img->mip_levels)
+            cnt = img->mip_levels - lvl;
          unsigned ndw = tu_a5xx_hw_emit_sampled_image(
             tmp, stage, tbase + b, (uint32_t)img->format,
-            img->width, img->height, 1, img->pitch, img->size,
-            img->mip_levels, img->pitch_align,
-            img->iova, img->is_depth);
+            w, h, 1, img->mip_pitch[lvl], img->size,
+            cnt, img->pitch_align,
+            img->iova + img->mip_offset[lvl], img->is_depth);
          tu_a5xx_emit_dwords(cs, tmp, ndw);
       }
       for (uint32_t b = 0; b < ds->samp_count; b++) {
@@ -1981,6 +1991,14 @@ tu_a5xx_CreateImageView(VkDevice _device,
       return VK_ERROR_OUT_OF_HOST_MEMORY;
    vk_object_base_init(&device->vk, &view->base, VK_OBJECT_TYPE_IMAGE_VIEW);
    view->image = img;
+   uint32_t base = pCreateInfo->subresourceRange.baseMipLevel;
+   if (base >= img->mip_levels)
+      base = 0;
+   uint32_t cnt = pCreateInfo->subresourceRange.levelCount;
+   if (cnt == VK_REMAINING_MIP_LEVELS || base + cnt > img->mip_levels)
+      cnt = img->mip_levels - base;
+   view->base_mip_level = base;
+   view->level_count = cnt ? cnt : 1u;
    *pView = tu_a5xx_image_view_to_handle(view);
    return VK_SUCCESS;
 }
