@@ -265,6 +265,10 @@ struct tu_a5xx_pipeline {
    bool depth_test_enable;
    bool depth_write_enable;
    uint32_t depth_compare_op;
+   /* Stencil state */
+   bool stencil_test_enable;
+   struct tu_a5xx_stencil_op_state stencil_front;
+   struct tu_a5xx_stencil_op_state stencil_back;
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_pipeline, base,
                                VkPipeline,
@@ -2287,6 +2291,23 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
          pipe->depth_test_enable = ci->pDepthStencilState->depthTestEnable;
          pipe->depth_write_enable = ci->pDepthStencilState->depthWriteEnable;
          pipe->depth_compare_op = (uint32_t)ci->pDepthStencilState->depthCompareOp;
+         pipe->stencil_test_enable = ci->pDepthStencilState->stencilTestEnable;
+         const VkStencilOpState *sf = &ci->pDepthStencilState->front;
+         pipe->stencil_front.fail_op = (uint32_t)sf->failOp;
+         pipe->stencil_front.pass_op = (uint32_t)sf->passOp;
+         pipe->stencil_front.depth_fail_op = (uint32_t)sf->depthFailOp;
+         pipe->stencil_front.compare_op = (uint32_t)sf->compareOp;
+         pipe->stencil_front.compare_mask = sf->compareMask;
+         pipe->stencil_front.write_mask = sf->writeMask;
+         pipe->stencil_front.reference = sf->reference;
+         const VkStencilOpState *sb = &ci->pDepthStencilState->back;
+         pipe->stencil_back.fail_op = (uint32_t)sb->failOp;
+         pipe->stencil_back.pass_op = (uint32_t)sb->passOp;
+         pipe->stencil_back.depth_fail_op = (uint32_t)sb->depthFailOp;
+         pipe->stencil_back.compare_op = (uint32_t)sb->compareOp;
+         pipe->stencil_back.compare_mask = sb->compareMask;
+         pipe->stencil_back.write_mask = sb->writeMask;
+         pipe->stencil_back.reference = sb->reference;
       }
       if (ci->pViewportState) {
          bool dyn_vp = false, dyn_sc = false;
@@ -3403,6 +3424,10 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
                                         pipe->depth_write_enable,
                                         pipe->depth_compare_op);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_stencil_state(tmp, pipe->stencil_test_enable,
+                                          &pipe->stencil_front,
+                                          &pipe->stencil_back);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
@@ -3960,6 +3985,10 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
                                         pipe->depth_write_enable,
                                         pipe->depth_compare_op);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_stencil_state(tmp, pipe->stencil_test_enable,
+                                          &pipe->stencil_front,
+                                          &pipe->stencil_back);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
@@ -4025,6 +4054,10 @@ tu_a5xx_CmdDrawIndirect(VkCommandBuffer commandBuffer,
       ndw = tu_a5xx_hw_emit_depth_state(tmp, pipe->depth_test_enable,
                                         pipe->depth_write_enable,
                                         pipe->depth_compare_op);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_stencil_state(tmp, pipe->stencil_test_enable,
+                                          &pipe->stencil_front,
+                                          &pipe->stencil_back);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
@@ -4106,6 +4139,10 @@ tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
       ndw = tu_a5xx_hw_emit_depth_state(tmp, pipe->depth_test_enable,
                                         pipe->depth_write_enable,
                                         pipe->depth_compare_op);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_stencil_state(tmp, pipe->stencil_test_enable,
+                                          &pipe->stencil_front,
+                                          &pipe->stencil_back);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,

@@ -758,6 +758,44 @@ tu_a5xx_hw_emit_depth_state(uint32_t *out, bool test_enable,
    return (unsigned)(p - out);
 }
 
+extern "C" unsigned
+tu_a5xx_hw_emit_stencil_state(uint32_t *out, bool enable,
+                              const struct tu_a5xx_stencil_op_state *front,
+                              const struct tu_a5xx_stencil_op_state *back)
+{
+   uint32_t *p = out;
+   if (!enable) {
+      emit_pkt4(&p, REG_A5XX_RB_STENCIL_CONTROL, 1);
+      *p++ = 0;
+      emit_pkt4(&p, REG_A5XX_RB_STENCILREFMASK, 2);
+      *p++ = 0;
+      *p++ = 0;
+      return (unsigned)(p - out);
+   }
+   uint32_t ctrl =
+      A5XX_RB_STENCIL_CONTROL_STENCIL_ENABLE |
+      A5XX_RB_STENCIL_CONTROL_STENCIL_ENABLE_BF |
+      A5XX_RB_STENCIL_CONTROL_STENCIL_READ |
+      A5XX_RB_STENCIL_CONTROL_FUNC((enum adreno_compare_func)front->compare_op) |
+      A5XX_RB_STENCIL_CONTROL_FAIL((enum adreno_stencil_op)front->fail_op) |
+      A5XX_RB_STENCIL_CONTROL_ZPASS((enum adreno_stencil_op)front->pass_op) |
+      A5XX_RB_STENCIL_CONTROL_ZFAIL((enum adreno_stencil_op)front->depth_fail_op) |
+      A5XX_RB_STENCIL_CONTROL_FUNC_BF((enum adreno_compare_func)back->compare_op) |
+      A5XX_RB_STENCIL_CONTROL_FAIL_BF((enum adreno_stencil_op)back->fail_op) |
+      A5XX_RB_STENCIL_CONTROL_ZPASS_BF((enum adreno_stencil_op)back->pass_op) |
+      A5XX_RB_STENCIL_CONTROL_ZFAIL_BF((enum adreno_stencil_op)back->depth_fail_op);
+   emit_pkt4(&p, REG_A5XX_RB_STENCIL_CONTROL, 1);
+   *p++ = ctrl;
+   emit_pkt4(&p, REG_A5XX_RB_STENCILREFMASK, 2);
+   *p++ = A5XX_RB_STENCILREFMASK_STENCILREF(front->reference & 0xffu) |
+          A5XX_RB_STENCILREFMASK_STENCILMASK(front->compare_mask & 0xffu) |
+          A5XX_RB_STENCILREFMASK_STENCILWRITEMASK(front->write_mask & 0xffu);
+   *p++ = A5XX_RB_STENCILREFMASK_BF_STENCILREF(back->reference & 0xffu) |
+          A5XX_RB_STENCILREFMASK_BF_STENCILMASK(back->compare_mask & 0xffu) |
+          A5XX_RB_STENCILREFMASK_BF_STENCILWRITEMASK(back->write_mask & 0xffu);
+   return (unsigned)(p - out);
+}
+
 /* -------------------------------------------------------------------------
  * Graphics (sysmem / bypass mode, linear RGBA8 / BGRA8 render target)
  * ------------------------------------------------------------------------- */
