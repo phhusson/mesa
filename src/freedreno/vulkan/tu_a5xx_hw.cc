@@ -168,10 +168,17 @@ extern "C" unsigned
 tu_a5xx_hw_emit_ccu_invalidate(uint32_t *out)
 {
    uint32_t *p = out;
+   emit_pkt7(&p, CP_WAIT_FOR_ME, 0);
    emit_pkt7(&p, CP_EVENT_WRITE, 1);
    *p++ = PC_CCU_INVALIDATE_COLOR;
    emit_pkt7(&p, CP_EVENT_WRITE, 1);
    *p++ = PC_CCU_INVALIDATE_DEPTH;
+   emit_pkt4(&p, REG_A5XX_UCHE_CACHE_INVALIDATE_MIN, 5);
+   *p++ = 0x00000000;
+   *p++ = 0x00000000;
+   *p++ = 0x00000000;
+   *p++ = 0x00000000;
+   *p++ = 0x00000012;
    emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
    return (unsigned)(p - out);
 }
@@ -632,8 +639,11 @@ tu_a5xx_hw_emit_depth_state(uint32_t *out, bool test_enable,
 {
    uint32_t *p = out;
    uint32_t val = A5XX_RB_DEPTH_CNTL_ZFUNC((enum adreno_compare_func)compare_op);
-   if (test_enable)
-      val |= A5XX_RB_DEPTH_CNTL_Z_TEST_ENABLE | A5XX_RB_DEPTH_CNTL_Z_READ_ENABLE;
+   if (test_enable) {
+      val |= A5XX_RB_DEPTH_CNTL_Z_TEST_ENABLE;
+      if (compare_op != 0 && compare_op != 7) /* NEVER / ALWAYS */
+         val |= A5XX_RB_DEPTH_CNTL_Z_READ_ENABLE;
+   }
    if (write_enable)
       val |= A5XX_RB_DEPTH_CNTL_Z_WRITE_ENABLE;
    emit_pkt4(&p, REG_A5XX_RB_DEPTH_CNTL, 1);
@@ -1045,6 +1055,8 @@ tu_a5xx_hw_emit_sysmem_fini(uint32_t *out, uint64_t ts_addr)
    *p++ = (uint32_t)(ts_addr & 0xffffffffu);
    *p++ = (uint32_t)(ts_addr >> 32);
    *p++ = 0;
+
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
 
    emit_pkt7(&p, CP_EVENT_WRITE, 4);
    *p++ = CACHE_FLUSH_TS;
