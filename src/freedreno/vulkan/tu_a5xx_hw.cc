@@ -587,6 +587,7 @@ tu_a5xx_hw_vk_to_depth_fmt(uint32_t vk_format)
    case 129: /* VK_FORMAT_D24_UNORM_S8_UINT */
       return DEPTH5_24_8;
    case 126: /* VK_FORMAT_D32_SFLOAT */
+   case 130: /* VK_FORMAT_D32_SFLOAT_S8_UINT */
       return DEPTH5_32;
    default:
       return DEPTH5_NONE;
@@ -1301,10 +1302,10 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
    emit_pkt4(&p, REG_A5XX_SP_VS_CONFIG, 5);
    *p++ = A5XX_SP_VS_CONFIG_CONSTOBJECTOFFSET(0) |
           A5XX_SP_VS_CONFIG_SHADEROBJOFFSET(0) |
-          A5XX_SP_VS_CONFIG_ENABLED;
+          (prog->vs.shader_iova ? A5XX_SP_VS_CONFIG_ENABLED : 0);
    *p++ = A5XX_SP_FS_CONFIG_CONSTOBJECTOFFSET(fs_constoff) |
           A5XX_SP_FS_CONFIG_SHADEROBJOFFSET(fs_instroff) |
-          A5XX_SP_FS_CONFIG_ENABLED;
+          (prog->fs.shader_iova ? A5XX_SP_FS_CONFIG_ENABLED : 0);
    *p++ = 0; /* HS */
    *p++ = 0; /* DS */
    *p++ = 0; /* GS */
