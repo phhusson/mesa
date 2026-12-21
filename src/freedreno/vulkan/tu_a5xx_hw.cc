@@ -2861,7 +2861,7 @@ tu_a5xx_hw_emit_draw_indexed_indirect(uint32_t *out, uint32_t prim_type,
 }
 
 extern "C" unsigned
-tu_a5xx_hw_emit_gmem_init(uint32_t *out, uint32_t num_sp_cores)
+tu_a5xx_hw_emit_gmem_init(uint32_t *out, uint32_t num_sp_cores, bool hw_binning)
 {
    uint32_t *p = out;
    emit_pkt4(&p, REG_A5XX_GRAS_CL_CNTL, 1);
@@ -2887,6 +2887,133 @@ tu_a5xx_hw_emit_gmem_init(uint32_t *out, uint32_t num_sp_cores)
    emit_pkt4(&p, REG_A5XX_VPC_SO_OVERRIDE, 1);
    *p++ = 0;
 
+   if (!hw_binning) {
+      emit_pkt7(&p, CP_SET_RENDER_MODE, 5);
+      *p++ = CP_SET_RENDER_MODE_0_MODE(GMEM);
+      *p++ = 0;
+      *p++ = 0;
+      *p++ = CP_SET_RENDER_MODE_3_GMEM_ENABLE;
+      *p++ = 0;
+   }
+
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_gmem_binning_init(uint32_t *out,
+                                  uint32_t width, uint32_t height,
+                                  uint32_t bin_w, uint32_t bin_h,
+                                  uint64_t vsc_size_iova,
+                                  const struct tu_a5xx_vsc_pipe pipes[16],
+                                  uint64_t vsc_pipe_base_iova,
+                                  uint32_t vsc_pipe_stride)
+{
+   uint32_t *p = out;
+   uint32_t x2 = width - 1u, y2 = height - 1u;
+
+   emit_pkt7(&p, CP_SET_RENDER_MODE, 5);
+   *p++ = CP_SET_RENDER_MODE_0_MODE(BINNING);
+   *p++ = 0;
+   *p++ = 0;
+   *p++ = CP_SET_RENDER_MODE_3_VSC_ENABLE;
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_RB_CNTL, 1);
+   *p++ = A5XX_RB_CNTL_WIDTH(bin_w) | A5XX_RB_CNTL_HEIGHT(bin_h);
+
+   emit_pkt4(&p, REG_A5XX_GRAS_SC_WINDOW_SCISSOR_TL, 2);
+   *p++ = A5XX_GRAS_SC_WINDOW_SCISSOR_TL_X(0) |
+          A5XX_GRAS_SC_WINDOW_SCISSOR_TL_Y(0);
+   *p++ = A5XX_GRAS_SC_WINDOW_SCISSOR_BR_X(x2) |
+          A5XX_GRAS_SC_WINDOW_SCISSOR_BR_Y(y2);
+
+   emit_pkt4(&p, REG_A5XX_RB_RESOLVE_CNTL_1, 2);
+   *p++ = A5XX_RB_RESOLVE_CNTL_1_X(0) | A5XX_RB_RESOLVE_CNTL_1_Y(0);
+   *p++ = A5XX_RB_RESOLVE_CNTL_2_X(x2) | A5XX_RB_RESOLVE_CNTL_2_Y(y2);
+
+   emit_pkt4(&p, REG_A5XX_VSC_BIN_SIZE, 3);
+   *p++ = A5XX_VSC_BIN_SIZE_WIDTH(bin_w) | A5XX_VSC_BIN_SIZE_HEIGHT(bin_h);
+   *p++ = (uint32_t)(vsc_size_iova & 0xffffffffu);
+   *p++ = (uint32_t)(vsc_size_iova >> 32);
+
+   emit_pkt4(&p, REG_A5XX_UNKNOWN_0BC5, 2);
+   *p++ = 0;
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_VSC_PIPE_CONFIG_REG(0), 16);
+   for (unsigned i = 0; i < 16; i++) {
+      *p++ = A5XX_VSC_PIPE_CONFIG_REG_X(pipes[i].x) |
+             A5XX_VSC_PIPE_CONFIG_REG_Y(pipes[i].y) |
+             A5XX_VSC_PIPE_CONFIG_REG_W(pipes[i].w) |
+             A5XX_VSC_PIPE_CONFIG_REG_H(pipes[i].h);
+   }
+
+   emit_pkt4(&p, REG_A5XX_VSC_PIPE_DATA_ADDRESS_LO(0), 32);
+   for (unsigned i = 0; i < 16; i++) {
+      uint64_t addr = vsc_pipe_base_iova + (uint64_t)i * vsc_pipe_stride;
+      *p++ = (uint32_t)(addr & 0xffffffffu);
+      *p++ = (uint32_t)(addr >> 32);
+   }
+
+   emit_pkt4(&p, REG_A5XX_VSC_PIPE_DATA_LENGTH_REG(0), 16);
+   for (unsigned i = 0; i < 16; i++)
+      *p++ = vsc_pipe_stride - 32u;
+
+   emit_pkt4(&p, REG_A5XX_TPL1_TP_RAS_MSAA_CNTL, 2);
+   *p++ = A5XX_TPL1_TP_RAS_MSAA_CNTL_SAMPLES(MSAA_ONE);
+   *p++ = A5XX_TPL1_TP_DEST_MSAA_CNTL_SAMPLES(MSAA_ONE) |
+          A5XX_TPL1_TP_DEST_MSAA_CNTL_MSAA_DISABLE;
+   emit_pkt4(&p, REG_A5XX_RB_RAS_MSAA_CNTL, 2);
+   *p++ = A5XX_RB_RAS_MSAA_CNTL_SAMPLES(MSAA_ONE);
+   *p++ = A5XX_RB_DEST_MSAA_CNTL_SAMPLES(MSAA_ONE) |
+          A5XX_RB_DEST_MSAA_CNTL_MSAA_DISABLE;
+
+   emit_pkt4(&p, REG_A5XX_VPC_MODE_CNTL, 1);
+   *p++ = A5XX_VPC_MODE_CNTL_BINNING_PASS;
+
+   emit_pkt4(&p, REG_A5XX_RB_RENDER_CNTL, 1);
+   *p++ = A5XX_RB_RENDER_CNTL_BINNING_PASS |
+          A5XX_RB_RENDER_CNTL_DISABLE_COLOR_PIPE | 0x8;
+
+   emit_pkt4(&p, REG_A5XX_GRAS_SC_CNTL, 1);
+   *p++ = 0x8 | A5XX_GRAS_SC_CNTL_BINNING_PASS;
+
+   emit_pkt7(&p, CP_EVENT_WRITE, 1);
+   *p++ = VSC_BINNING_START;
+
+   emit_pkt4(&p, REG_A5XX_RB_WINDOW_OFFSET, 1);
+   *p++ = A5XX_RB_WINDOW_OFFSET_X(0) | A5XX_RB_WINDOW_OFFSET_Y(0);
+
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_gmem_binning_fini(uint32_t *out, uint64_t ts_addr)
+{
+   uint32_t *p = out;
+   emit_pkt7(&p, CP_EVENT_WRITE, 1);
+   *p++ = VSC_BINNING_END;
+
+   emit_pkt7(&p, CP_EVENT_WRITE, 4);
+   *p++ = CACHE_FLUSH_TS;
+   *p++ = (uint32_t)(ts_addr & 0xffffffffu);
+   *p++ = (uint32_t)(ts_addr >> 32);
+   *p++ = 0;
+
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+
+   emit_pkt4(&p, REG_A5XX_VPC_MODE_CNTL, 1);
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_RB_RENDER_CNTL, 1);
+   *p++ = 0x8;
+
+   emit_pkt4(&p, REG_A5XX_GRAS_SC_CNTL, 1);
+   *p++ = 0x8;
+
+   emit_pkt4(&p, REG_A5XX_VPC_SO_OVERRIDE, 1);
+   *p++ = A5XX_VPC_SO_OVERRIDE_SO_DISABLE;
+
    emit_pkt7(&p, CP_SET_RENDER_MODE, 5);
    *p++ = CP_SET_RENDER_MODE_0_MODE(GMEM);
    *p++ = 0;
@@ -2895,6 +3022,31 @@ tu_a5xx_hw_emit_gmem_init(uint32_t *out, uint32_t num_sp_cores)
    *p++ = 0;
 
    return (unsigned)(p - out);
+}
+
+extern "C" void
+tu_a5xx_hw_gmem_patch_vis(uint32_t *dw, uint32_t ndw, bool use_vis)
+{
+   uint32_t i = 0;
+   while (i < ndw) {
+      uint32_t hdr = dw[i];
+      uint32_t type = hdr >> 28;
+      if (type == 0x4u) {
+         uint32_t cnt = hdr & 0x7fu;
+         i += 1u + cnt;
+      } else if (type == 0x7u) {
+         uint32_t opc = (hdr >> 16) & 0x7fu;
+         uint32_t cnt = hdr & 0x7fffu;
+         if (opc == CP_DRAW_INDX_OFFSET && cnt >= 1u && i + 1u < ndw) {
+            dw[i + 1u] &= ~CP_DRAW_INDX_OFFSET_0_VIS_CULL__MASK;
+            dw[i + 1u] |= CP_DRAW_INDX_OFFSET_0_VIS_CULL(
+               use_vis ? USE_VISIBILITY : IGNORE_VISIBILITY);
+         }
+         i += 1u + cnt;
+      } else {
+         break;
+      }
+   }
 }
 
 extern "C" unsigned
@@ -2915,6 +3067,46 @@ tu_a5xx_hw_emit_gmem_tile_prep(uint32_t *out,
 
    emit_pkt7(&p, CP_SET_VISIBILITY_OVERRIDE, 1);
    *p++ = 0x1;
+
+   emit_pkt4(&p, REG_A5XX_RB_WINDOW_OFFSET, 1);
+   *p++ = A5XX_RB_WINDOW_OFFSET_X(x1) | A5XX_RB_WINDOW_OFFSET_Y(y1);
+
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_gmem_tile_prep_vsc(uint32_t *out,
+                                   uint32_t x1, uint32_t y1,
+                                   uint32_t x2, uint32_t y2,
+                                   uint32_t pipe_idx, uint32_t pipe_size,
+                                   uint32_t tile_n,
+                                   uint64_t pipe_bo_iova,
+                                   uint64_t vsc_size_iova)
+{
+   uint32_t *p = out;
+   emit_pkt4(&p, REG_A5XX_GRAS_SC_WINDOW_SCISSOR_TL, 2);
+   *p++ = A5XX_GRAS_SC_WINDOW_SCISSOR_TL_X(x1) |
+          A5XX_GRAS_SC_WINDOW_SCISSOR_TL_Y(y1);
+   *p++ = A5XX_GRAS_SC_WINDOW_SCISSOR_BR_X(x2) |
+          A5XX_GRAS_SC_WINDOW_SCISSOR_BR_Y(y2);
+
+   emit_pkt4(&p, REG_A5XX_RB_RESOLVE_CNTL_1, 2);
+   *p++ = A5XX_RB_RESOLVE_CNTL_1_X(x1) | A5XX_RB_RESOLVE_CNTL_1_Y(y1);
+   *p++ = A5XX_RB_RESOLVE_CNTL_2_X(x2) | A5XX_RB_RESOLVE_CNTL_2_Y(y2);
+
+   emit_pkt7(&p, CP_WAIT_FOR_ME, 0);
+
+   emit_pkt7(&p, CP_SET_VISIBILITY_OVERRIDE, 1);
+   *p++ = 0x0;
+
+   uint64_t sz_addr = vsc_size_iova + (uint64_t)pipe_idx * 4u;
+   emit_pkt7(&p, CP_SET_BIN_DATA5, 5);
+   *p++ = CP_SET_BIN_DATA5_0_VSC_SIZE(pipe_size) |
+          CP_SET_BIN_DATA5_0_VSC_N(tile_n);
+   *p++ = (uint32_t)(pipe_bo_iova & 0xffffffffu);
+   *p++ = (uint32_t)(pipe_bo_iova >> 32);
+   *p++ = (uint32_t)(sz_addr & 0xffffffffu);
+   *p++ = (uint32_t)(sz_addr >> 32);
 
    emit_pkt4(&p, REG_A5XX_RB_WINDOW_OFFSET, 1);
    *p++ = A5XX_RB_WINDOW_OFFSET_X(x1) | A5XX_RB_WINDOW_OFFSET_Y(y1);

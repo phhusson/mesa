@@ -3228,6 +3228,38 @@ tu_a5xx_CmdNextSubpass2(VkCommandBuffer commandBuffer,
    tu_a5xx_CmdNextSubpass(commandBuffer, pSubpassBeginInfo ? pSubpassBeginInfo->contents : VK_SUBPASS_CONTENTS_INLINE);
 }
 
+static struct tu_device *tu_a5xx_vsc_dev = NULL;
+static struct tu_bo *tu_a5xx_vsc_size_bo = NULL;
+static struct tu_bo *tu_a5xx_vsc_pipe_bo = NULL;
+#define TU_A5XX_VSC_PIPE_STRIDE 0x10000u /* 64 KB per pipe, 1 MB total */
+
+static bool
+tu_a5xx_ensure_vsc_bos(struct tu_device *device)
+{
+   if (tu_a5xx_vsc_dev == device && tu_a5xx_vsc_size_bo && tu_a5xx_vsc_pipe_bo)
+      return true;
+   if (tu_a5xx_vsc_dev) {
+      if (tu_a5xx_vsc_size_bo) tu_bo_finish(tu_a5xx_vsc_dev, tu_a5xx_vsc_size_bo);
+      if (tu_a5xx_vsc_pipe_bo) tu_bo_finish(tu_a5xx_vsc_dev, tu_a5xx_vsc_pipe_bo);
+   }
+   tu_a5xx_vsc_size_bo = NULL;
+   tu_a5xx_vsc_pipe_bo = NULL;
+   tu_a5xx_vsc_dev = device;
+   if (tu_bo_init_new(device, NULL, &tu_a5xx_vsc_size_bo, 4096u,
+                      (enum tu_bo_alloc_flags)TU_BO_ALLOC_INTERNAL_RESOURCE,
+                      "a5xx_vsc_size") != VK_SUCCESS)
+      return false;
+   if (tu_bo_init_new(device, NULL, &tu_a5xx_vsc_pipe_bo,
+                      16u * TU_A5XX_VSC_PIPE_STRIDE,
+                      (enum tu_bo_alloc_flags)TU_BO_ALLOC_INTERNAL_RESOURCE,
+                      "a5xx_vsc_pipe") != VK_SUCCESS) {
+      tu_bo_finish(device, tu_a5xx_vsc_size_bo);
+      tu_a5xx_vsc_size_bo = NULL;
+      return false;
+   }
+   return true;
+}
+
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdEndRenderPass(VkCommandBuffer commandBuffer)
 {
@@ -3245,16 +3277,90 @@ tu_a5xx_CmdEndRenderPass(VkCommandBuffer commandBuffer)
       uint32_t color_gmem_base = 0;
       uint32_t depth_gmem_base = bw * bh * 4u;
 
+      const char *hwbin_env = getenv("TU_A5XX_HWBIN");
+      bool allow_vsc = (!hwbin_env || hwbin_env[0] != '0');
+      uint32_t nbins_x = DIV_ROUND_UP(w, bw);
+      uint32_t nbins_y = DIV_ROUND_UP(h, bh);
+      uint32_t pipe_w = DIV_ROUND_UP(nbins_x, 4u);
+      uint32_t pipe_h = DIV_ROUND_UP(nbins_y, 4u);
+      struct tu_a5xx_vsc_pipe pipes[16] = {};
+      uint32_t num_pipes = 0;
+      bool use_vsc = allow_vsc &&
+                     pipe_w > 0 && pipe_w <= 15u &&
+                     pipe_h > 0 && pipe_h <= 15u &&
+                     (pipe_w * pipe_h) <= 32u &&
+                     tu_a5xx_ensure_vsc_bos(cmd->device);
+      if (use_vsc) {
+         for (uint32_t py = 0; py < nbins_y; py += pipe_h) {
+            for (uint32_t px = 0; px < nbins_x; px += pipe_w) {
+               if (num_pipes >= 16u) {
+                  use_vsc = false;
+                  break;
+               }
+               pipes[num_pipes].x = px;
+               pipes[num_pipes].y = py;
+               pipes[num_pipes].w = MIN2(pipe_w, nbins_x - px);
+               pipes[num_pipes].h = MIN2(pipe_h, nbins_y - py);
+               num_pipes++;
+            }
+         }
+      }
+
       unsigned ndw = tu_a5xx_hw_emit_gmem_init(
-         tmp, cmd->device->physical_device->info->num_sp_cores);
+         tmp, cmd->device->physical_device->info->num_sp_cores, use_vsc);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+
+      if (use_vsc) {
+         ndw = tu_a5xx_hw_emit_gmem_binning_init(
+            tmp, w, h, bw, bh, tu_a5xx_vsc_size_bo->iova,
+            pipes, tu_a5xx_vsc_pipe_bo->iova, TU_A5XX_VSC_PIPE_STRIDE);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+
+         /* Replay recorded commands with IGNORE_VISIBILITY for binning pass. */
+         for (uint32_t e = 0; e < st->gmem_rp_cs.entry_count; e++) {
+            const struct tu_cs_entry *ent = &st->gmem_rp_cs.entries[e];
+            uint32_t *dw =
+               (uint32_t *)((uint8_t *)ent->bo->map + ent->offset);
+            tu_a5xx_emit_dwords(&cmd->cs, dw, ent->size / 4u);
+         }
+
+         ndw = tu_a5xx_hw_emit_gmem_binning_fini(tmp, ts_addr);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+
+         /* Patch draws to USE_VISIBILITY for per-tile GMEM replay. */
+         for (uint32_t e = 0; e < st->gmem_rp_cs.entry_count; e++) {
+            const struct tu_cs_entry *ent = &st->gmem_rp_cs.entries[e];
+            uint32_t *dw =
+               (uint32_t *)((uint8_t *)ent->bo->map + ent->offset);
+            tu_a5xx_hw_gmem_patch_vis(dw, ent->size / 4u, true);
+         }
+      }
 
       for (uint32_t ty = 0; ty < h; ty += bh) {
          uint32_t y2 = MIN2(ty + bh, h) - 1u;
+         uint32_t by = ty / bh;
          for (uint32_t tx = 0; tx < w; tx += bw) {
             uint32_t x2 = MIN2(tx + bw, w) - 1u;
+            uint32_t bx = tx / bw;
 
-            ndw = tu_a5xx_hw_emit_gmem_tile_prep(tmp, tx, ty, x2, y2);
+            if (use_vsc) {
+               uint32_t pidx = 0, tile_n = 0, psize = 0;
+               for (uint32_t p = 0; p < num_pipes; p++) {
+                  if (bx >= pipes[p].x && bx < pipes[p].x + pipes[p].w &&
+                      by >= pipes[p].y && by < pipes[p].y + pipes[p].h) {
+                     pidx = p;
+                     psize = pipes[p].w * pipes[p].h;
+                     tile_n = (by - pipes[p].y) * pipes[p].w + (bx - pipes[p].x);
+                     break;
+                  }
+               }
+               ndw = tu_a5xx_hw_emit_gmem_tile_prep_vsc(
+                  tmp, tx, ty, x2, y2, pidx, psize, tile_n,
+                  tu_a5xx_vsc_pipe_bo->iova + (uint64_t)pidx * TU_A5XX_VSC_PIPE_STRIDE,
+                  tu_a5xx_vsc_size_bo->iova);
+            } else {
+               ndw = tu_a5xx_hw_emit_gmem_tile_prep(tmp, tx, ty, x2, y2);
+            }
             tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
             ndw = tu_a5xx_hw_emit_gmem_tile_renderprep(
