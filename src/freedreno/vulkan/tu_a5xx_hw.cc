@@ -1772,6 +1772,176 @@ tu_a5xx_hw_vk_to_tex_fmt(uint32_t vk_format, uint32_t *out_fmt,
                   A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_ZERO) |
                   A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_ONE);
       return true;
+   case 131: /* BC1_RGB_UNORM */
+      *out_fmt = TFMT5_DXT1;
+      *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_X) |
+                  A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_Y) |
+                  A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_Z) |
+                  A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_ONE);
+      return true;
+   case 132: /* BC1_RGB_SRGB */
+      *out_fmt = TFMT5_DXT1;
+      *out_srgb = true;
+      *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_X) |
+                  A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_Y) |
+                  A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_Z) |
+                  A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_ONE);
+      return true;
+   case 133: /* BC1_RGBA_UNORM */
+      *out_fmt = TFMT5_DXT1;
+      return true;
+   case 134: /* BC1_RGBA_SRGB */
+      *out_fmt = TFMT5_DXT1;
+      *out_srgb = true;
+      return true;
+   case 135: /* BC2_UNORM */
+      *out_fmt = TFMT5_DXT3;
+      return true;
+   case 136: /* BC2_SRGB */
+      *out_fmt = TFMT5_DXT3;
+      *out_srgb = true;
+      return true;
+   case 137: /* BC3_UNORM */
+      *out_fmt = TFMT5_DXT5;
+      return true;
+   case 138: /* BC3_SRGB */
+      *out_fmt = TFMT5_DXT5;
+      *out_srgb = true;
+      return true;
+   case 139: /* BC4_UNORM */
+      *out_fmt = TFMT5_RGTC1_UNORM;
+      *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_X) |
+                  A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_ZERO) |
+                  A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_ZERO) |
+                  A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_ONE);
+      return true;
+   case 140: /* BC4_SNORM */
+      *out_fmt = TFMT5_RGTC1_SNORM;
+      *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_X) |
+                  A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_ZERO) |
+                  A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_ZERO) |
+                  A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_ONE);
+      return true;
+   case 141: /* BC5_UNORM */
+      *out_fmt = TFMT5_RGTC2_UNORM;
+      *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_X) |
+                  A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_Y) |
+                  A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_ZERO) |
+                  A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_ONE);
+      return true;
+   case 142: /* BC5_SNORM */
+      *out_fmt = TFMT5_RGTC2_SNORM;
+      *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_X) |
+                  A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_Y) |
+                  A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_ZERO) |
+                  A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_ONE);
+      return true;
+   case 143: /* BC6H_UFLOAT */
+      *out_fmt = TFMT5_BPTC_UFLOAT;
+      *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_X) |
+                  A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_Y) |
+                  A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_Z) |
+                  A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_ONE);
+      return true;
+   case 144: /* BC6H_SFLOAT */
+      *out_fmt = TFMT5_BPTC_FLOAT;
+      *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_X) |
+                  A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_Y) |
+                  A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_Z) |
+                  A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_ONE);
+      return true;
+   case 145: /* BC7_UNORM */
+      *out_fmt = TFMT5_BPTC;
+      return true;
+   case 146: /* BC7_SRGB */
+      *out_fmt = TFMT5_BPTC;
+      *out_srgb = true;
+      return true;
+   case 147: /* ETC2_R8G8B8_UNORM */
+      *out_fmt = TFMT5_ETC2_RGB8;
+      *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_X) |
+                  A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_Y) |
+                  A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_Z) |
+                  A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_ONE);
+      return true;
+   case 148: /* ETC2_R8G8B8_SRGB */
+      *out_fmt = TFMT5_ETC2_RGB8;
+      *out_srgb = true;
+      *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_X) |
+                  A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_Y) |
+                  A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_Z) |
+                  A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_ONE);
+      return true;
+   case 149: /* ETC2_R8G8B8A1_UNORM */
+      *out_fmt = TFMT5_ETC2_RGB8A1;
+      return true;
+   case 150: /* ETC2_R8G8B8A1_SRGB */
+      *out_fmt = TFMT5_ETC2_RGB8A1;
+      *out_srgb = true;
+      return true;
+   case 151: /* ETC2_R8G8B8A8_UNORM */
+      *out_fmt = TFMT5_ETC2_RGBA8;
+      return true;
+   case 152: /* ETC2_R8G8B8A8_SRGB */
+      *out_fmt = TFMT5_ETC2_RGBA8;
+      *out_srgb = true;
+      return true;
+   case 153: /* EAC_R11_UNORM */
+      *out_fmt = TFMT5_ETC2_R11_UNORM;
+      *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_X) |
+                  A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_ZERO) |
+                  A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_ZERO) |
+                  A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_ONE);
+      return true;
+   case 154: /* EAC_R11_SNORM */
+      *out_fmt = TFMT5_ETC2_R11_SNORM;
+      *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_X) |
+                  A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_ZERO) |
+                  A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_ZERO) |
+                  A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_ONE);
+      return true;
+   case 155: /* EAC_R11G11_UNORM */
+      *out_fmt = TFMT5_ETC2_RG11_UNORM;
+      *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_X) |
+                  A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_Y) |
+                  A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_ZERO) |
+                  A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_ONE);
+      return true;
+   case 156: /* EAC_R11G11_SNORM */
+      *out_fmt = TFMT5_ETC2_RG11_SNORM;
+      *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_X) |
+                  A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_Y) |
+                  A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_ZERO) |
+                  A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_ONE);
+      return true;
+   case 157: *out_fmt = TFMT5_ASTC_4x4; return true;
+   case 158: *out_fmt = TFMT5_ASTC_4x4; *out_srgb = true; return true;
+   case 159: *out_fmt = TFMT5_ASTC_5x4; return true;
+   case 160: *out_fmt = TFMT5_ASTC_5x4; *out_srgb = true; return true;
+   case 161: *out_fmt = TFMT5_ASTC_5x5; return true;
+   case 162: *out_fmt = TFMT5_ASTC_5x5; *out_srgb = true; return true;
+   case 163: *out_fmt = TFMT5_ASTC_6x5; return true;
+   case 164: *out_fmt = TFMT5_ASTC_6x5; *out_srgb = true; return true;
+   case 165: *out_fmt = TFMT5_ASTC_6x6; return true;
+   case 166: *out_fmt = TFMT5_ASTC_6x6; *out_srgb = true; return true;
+   case 167: *out_fmt = TFMT5_ASTC_8x5; return true;
+   case 168: *out_fmt = TFMT5_ASTC_8x5; *out_srgb = true; return true;
+   case 169: *out_fmt = TFMT5_ASTC_8x6; return true;
+   case 170: *out_fmt = TFMT5_ASTC_8x6; *out_srgb = true; return true;
+   case 171: *out_fmt = TFMT5_ASTC_8x8; return true;
+   case 172: *out_fmt = TFMT5_ASTC_8x8; *out_srgb = true; return true;
+   case 173: *out_fmt = TFMT5_ASTC_10x5; return true;
+   case 174: *out_fmt = TFMT5_ASTC_10x5; *out_srgb = true; return true;
+   case 175: *out_fmt = TFMT5_ASTC_10x6; return true;
+   case 176: *out_fmt = TFMT5_ASTC_10x6; *out_srgb = true; return true;
+   case 177: *out_fmt = TFMT5_ASTC_10x8; return true;
+   case 178: *out_fmt = TFMT5_ASTC_10x8; *out_srgb = true; return true;
+   case 179: *out_fmt = TFMT5_ASTC_10x10; return true;
+   case 180: *out_fmt = TFMT5_ASTC_10x10; *out_srgb = true; return true;
+   case 181: *out_fmt = TFMT5_ASTC_12x10; return true;
+   case 182: *out_fmt = TFMT5_ASTC_12x10; *out_srgb = true; return true;
+   case 183: *out_fmt = TFMT5_ASTC_12x12; return true;
+   case 184: *out_fmt = TFMT5_ASTC_12x12; *out_srgb = true; return true;
    case 1000340000: /* VK_FORMAT_A4R4G4B4_UNORM_PACK16 */
       *out_fmt = TFMT5_4_4_4_4_UNORM;
       *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_Z) |
