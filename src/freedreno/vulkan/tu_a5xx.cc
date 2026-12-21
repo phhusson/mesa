@@ -2476,6 +2476,34 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
 
       /* Link VS -> FS varyings */
       struct tu_a5xx_gfx_prog *gp = &pipe->gfx_hw_prog;
+      if (!pipe->fs_variant) {
+         static struct tu_device *tu_a5xx_dummy_fs_dev = NULL;
+         static struct tu_suballoc_bo tu_a5xx_dummy_fs_bo;
+         static bool tu_a5xx_dummy_fs_ready = false;
+         if (!tu_a5xx_dummy_fs_ready || tu_a5xx_dummy_fs_dev != device) {
+            tu_a5xx_dummy_fs_ready = false;
+            tu_a5xx_dummy_fs_dev = device;
+            if (tu_suballoc_bo_alloc(&tu_a5xx_dummy_fs_bo,
+                                     &device->pipeline_suballoc,
+                                     128, 128) == VK_SUCCESS) {
+               uint32_t *map = (uint32_t *)tu_suballoc_bo_map(&tu_a5xx_dummy_fs_bo);
+               memset(map, 0, 128);
+               map[0] = 0x00000000u;
+               map[1] = 0x03000000u; /* end */
+               tu_a5xx_dummy_fs_ready = true;
+            }
+         }
+         if (tu_a5xx_dummy_fs_ready) {
+            gp->fs.shader_iova = tu_a5xx_dummy_fs_bo.iova;
+            gp->fs.instrlen = 1;
+            gp->fs.constlen = 0;
+            gp->fs.max_reg = 0;
+            gp->fs.max_half_reg = 0;
+            gp->fs.branchstack = 0;
+            gp->fs.double_threadsize = false;
+            gp->fs.has_ssbo = false;
+         }
+      }
       struct ir3_shader_variant *vs = pipe->vs_variant;
       struct ir3_shader_variant *fs = pipe->fs_variant;
       gp->vertex_regid = vs ? ir3_find_sysval_regid(vs, SYSTEM_VALUE_VERTEX_ID_ZERO_BASE) : (63u << 2);
@@ -2923,7 +2951,7 @@ tu_a5xx_vk_fmt_is_srgb(VkFormat fmt)
    }
 }
 
-static uint64_t tu_a5xx_get_staging_iova(struct tu_device *device, size_t size);
+static uint64_t tu_a5xx_get_staging_iova(struct tu_device *device, uint64_t need);
 
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
