@@ -2326,6 +2326,10 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
          NIR_PASS(_, nir, nir_shader_intrinsics_pass,
                   tu_a5xx_lower_image_derefs, nir_metadata_none, layout);
          tu_a5xx_lower_tex_derefs(nir, layout);
+         const nir_lower_tex_options tex_opts = {
+            .lower_txp = ~0u,
+         };
+         NIR_PASS(_, nir, nir_lower_tex, &tex_opts);
          ir3_nir_lower_io_vars_to_temporaries(nir);
          nir_assign_io_var_locations(nir, nir_var_shader_in);
          nir_assign_io_var_locations(nir, nir_var_shader_out);
