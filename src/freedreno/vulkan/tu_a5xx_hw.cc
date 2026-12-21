@@ -986,7 +986,8 @@ vk_blend_op(uint32_t op)
 
 extern "C" unsigned
 tu_a5xx_hw_emit_raster(uint32_t *out, uint32_t cull_mode,
-                       bool front_cw, float line_width)
+                       bool front_cw, float line_width,
+                       bool depth_bias_enable)
 {
    uint32_t *p = out;
    uint32_t val = A5XX_GRAS_SU_CNTL_LINEHALFWIDTH(line_width * 0.5f);
@@ -996,8 +997,22 @@ tu_a5xx_hw_emit_raster(uint32_t *out, uint32_t cull_mode,
       val |= A5XX_GRAS_SU_CNTL_CULL_BACK;
    if (front_cw)
       val |= A5XX_GRAS_SU_CNTL_FRONT_CW;
+   if (depth_bias_enable)
+      val |= A5XX_GRAS_SU_CNTL_POLY_OFFSET;
    emit_pkt4(&p, REG_A5XX_GRAS_SU_CNTL, 1);
    *p++ = val;
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_depth_bias(uint32_t *out, float constant_factor,
+                           float clamp, float slope_factor)
+{
+   uint32_t *p = out;
+   emit_pkt4(&p, REG_A5XX_GRAS_SU_POLY_OFFSET_SCALE, 3);
+   *p++ = A5XX_GRAS_SU_POLY_OFFSET_SCALE(slope_factor);
+   *p++ = A5XX_GRAS_SU_POLY_OFFSET_OFFSET(constant_factor);
+   *p++ = A5XX_GRAS_SU_POLY_OFFSET_OFFSET_CLAMP(clamp);
    return (unsigned)(p - out);
 }
 
