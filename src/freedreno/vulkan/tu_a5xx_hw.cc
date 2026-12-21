@@ -1406,6 +1406,15 @@ tu_a5xx_hw_emit_viewport_scissor(uint32_t *out,
    *p++ = f2u(zoffset);
    *p++ = f2u(zscale);
 
+   float znear = min_z < max_z ? min_z : max_z;
+   float zfar = min_z < max_z ? max_z : min_z;
+   emit_pkt4(&p, REG_A5XX_GRAS_CL_VIEWPORT_ZCLAMP_NEAR_0, 2);
+   *p++ = f2u(znear);
+   *p++ = f2u(zfar);
+   emit_pkt4(&p, REG_A5XX_RB_VIEWPORT_ZCLAMP_NEAR, 2);
+   *p++ = f2u(znear);
+   *p++ = f2u(zfar);
+
    uint32_t tl_x, tl_y, br_x, br_y;
    if (sc_w == 0 || sc_h == 0) {
       tl_x = 1; tl_y = 1; br_x = 0; br_y = 0;
