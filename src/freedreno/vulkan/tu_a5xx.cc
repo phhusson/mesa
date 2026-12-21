@@ -2586,7 +2586,9 @@ tu_a5xx_pack_clear_depth_dword(VkFormat fmt, float depth, uint32_t stencil)
       return bits;
    }
    /* D24_UNORM_S8_UINT / X8_D24_UNORM_PACK32 */
-   uint32_t d24 = (uint32_t)(depth * 16777215.0f + 0.5f) & 0xffffffu;
+   uint32_t d24 = (uint32_t)((double)depth * 16777215.0 + 0.5);
+   if (d24 > 0xffffffu)
+      d24 = 0xffffffu;
    return d24 | ((stencil & 0xffu) << 24);
 }
 
