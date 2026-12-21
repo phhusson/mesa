@@ -1580,11 +1580,13 @@ tu_a5xx_CreateImage(VkDevice _device,
    img->width = pCreateInfo->extent.width;
    img->height = pCreateInfo->extent.height;
    img->cpp = tu_a5xx_vk_format_cpp(img->format);
-   img->pitch = ALIGN_POT(img->width * img->cpp, 64u);
-   img->size = img->pitch * img->height;
+   img->is_depth = (tu_a5xx_hw_vk_to_depth_fmt((uint32_t)img->format) != 0);
+   uint32_t pitch_align = img->is_depth ? 128u : 64u;
+   img->pitch = ALIGN_POT(img->width * img->cpp, pitch_align);
+   uint32_t h_align = img->is_depth ? ALIGN_POT(img->height, 16u) : img->height;
+   img->size = img->pitch * h_align;
    img->is_bgra = (img->format == VK_FORMAT_B8G8R8A8_UNORM ||
                    img->format == VK_FORMAT_B8G8R8A8_SRGB);
-   img->is_depth = (tu_a5xx_hw_vk_to_depth_fmt((uint32_t)img->format) != 0);
    img->is_snorm = (img->format == VK_FORMAT_R8G8B8A8_SNORM);
    *pImage = tu_a5xx_image_to_handle(img);
    return VK_SUCCESS;
@@ -2082,6 +2084,19 @@ tu_a5xx_clear_image_rect_cpu_dw(struct tu_cs *cs, struct tu_a5xx_image *img,
    if (y + h > (int32_t)img->height) h = (int32_t)img->height - y;
    if (w <= 0 || h <= 0)
       return;
+   if (img->is_depth && x == 0 && y == 0 &&
+       w == (int32_t)img->width && h == (int32_t)img->height) {
+      uint32_t dwords = img->size / 4u;
+      uint64_t dst = img->iova;
+      while (dwords > 0) {
+         uint32_t chunk = MIN2(dwords, 64u);
+         unsigned ndw = tu_a5xx_hw_emit_mem_write(tmp, dst, dword_val, chunk);
+         tu_a5xx_emit_dwords(cs, tmp, ndw);
+         dst += (uint64_t)chunk * 4u;
+         dwords -= chunk;
+      }
+      return;
+   }
    for (int32_t row = y; row < y + h; row++) {
       uint32_t byte_off = (uint32_t)x * img->cpp;
       uint32_t byte_len = (uint32_t)w * img->cpp;
@@ -2625,6 +2640,90 @@ tu_a5xx_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
 
+static struct tu_bo *tu_a5xx_staging_bo = NULL;
+static uint64_t tu_a5xx_staging_size = 0;
+static struct tu_device *tu_a5xx_staging_dev = NULL;
+
+static uint64_t
+tu_a5xx_get_staging_iova(struct tu_device *device, uint64_t need)
+{
+   if (tu_a5xx_staging_dev != device) {
+      if (tu_a5xx_staging_bo && tu_a5xx_staging_dev)
+         tu_bo_finish(tu_a5xx_staging_dev, tu_a5xx_staging_bo);
+      tu_a5xx_staging_bo = NULL;
+      tu_a5xx_staging_size = 0;
+      tu_a5xx_staging_dev = device;
+   }
+   if (!tu_a5xx_staging_bo || tu_a5xx_staging_size < need) {
+      if (tu_a5xx_staging_bo)
+         tu_bo_finish(device, tu_a5xx_staging_bo);
+      uint64_t alloc_sz = ALIGN_POT(MAX2(need, 1024u * 1024u), 4096u);
+      VkResult res = tu_bo_init_new(
+         device, NULL, &tu_a5xx_staging_bo, alloc_sz,
+         (enum tu_bo_alloc_flags)(TU_BO_ALLOC_INTERNAL_RESOURCE),
+         "a5xx_depth_staging");
+      if (res != VK_SUCCESS) {
+         tu_a5xx_staging_bo = NULL;
+         tu_a5xx_staging_size = 0;
+         return 0;
+      }
+      tu_a5xx_staging_size = alloc_sz;
+   }
+   return tu_a5xx_staging_bo->iova;
+}
+
+static void
+tu_a5xx_copy_depth_to_buf(struct tu_cmd_buffer *cmd,
+                          const struct tu_a5xx_image *src,
+                          uint64_t dst_base, uint32_t dst_pitch,
+                          int32_t sx, int32_t sy, uint32_t w, uint32_t h)
+{
+   uint32_t btmp[128];
+   if ((dst_pitch & 63u) == 0 && (dst_base & 63u) == 0) {
+      unsigned bndw = tu_a5xx_hw_emit_blit_2d(
+         btmp, cmd->device->physical_device->info->highest_bank_bit,
+         src->cpp, 3u /* TILE5_3 */, 0u /* TILE5_LINEAR */,
+         src->iova, src->pitch, src->size, src->width, src->height,
+         (uint32_t)sx, (uint32_t)sy,
+         dst_base, dst_pitch, dst_pitch * h,
+         0, 0, w, h);
+      tu_a5xx_emit_dwords(&cmd->cs, btmp, bndw);
+      unsigned fndw = tu_a5xx_hw_emit_sysmem_fini(btmp, cmd->device->global_bo->iova);
+      tu_a5xx_emit_dwords(&cmd->cs, btmp, fndw);
+      return;
+   }
+
+   uint32_t st_pitch = ALIGN_POT(w * src->cpp, 64u);
+   uint32_t st_size = st_pitch * h;
+   uint64_t st_iova = tu_a5xx_get_staging_iova(cmd->device, st_size);
+   if (!st_iova)
+      return;
+   unsigned bndw = tu_a5xx_hw_emit_blit_2d(
+      btmp, cmd->device->physical_device->info->highest_bank_bit,
+      src->cpp, 3u /* TILE5_3 */, 0u /* TILE5_LINEAR */,
+      src->iova, src->pitch, src->size, src->width, src->height,
+      (uint32_t)sx, (uint32_t)sy,
+      st_iova, st_pitch, st_size,
+      0, 0, w, h);
+   tu_a5xx_emit_dwords(&cmd->cs, btmp, bndw);
+   unsigned fndw = tu_a5xx_hw_emit_sysmem_fini(btmp, cmd->device->global_bo->iova);
+   tu_a5xx_emit_dwords(&cmd->cs, btmp, fndw);
+
+   uint32_t row_bytes = w * src->cpp;
+   uint32_t row_dwords = (row_bytes + 3u) / 4u;
+   uint32_t tmp[8];
+   for (uint32_t y = 0; y < h; y++) {
+      uint64_t sa = st_iova + (uint64_t)y * st_pitch;
+      uint64_t da = dst_base + (uint64_t)y * dst_pitch;
+      for (uint32_t x = 0; x < row_dwords; x++) {
+         unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, da + x * 4u, sa + x * 4u);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      }
+   }
+   unsigned wndw = tu_a5xx_hw_emit_wfi(tmp);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, wndw);
+}
+
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdCopyImageToBuffer(VkCommandBuffer commandBuffer,
                              VkImage srcImage,
@@ -2642,6 +2741,13 @@ tu_a5xx_CmdCopyImageToBuffer(VkCommandBuffer commandBuffer,
       const VkBufferImageCopy *rg = &pRegions[r];
       uint32_t row_len = rg->bufferRowLength ? rg->bufferRowLength : rg->imageExtent.width;
       uint32_t dst_pitch = row_len * src->cpp;
+      uint64_t dst_base = dst->vk.device_address + rg->bufferOffset;
+      if (src->is_depth && (src->cpp == 2 || src->cpp == 4)) {
+         tu_a5xx_copy_depth_to_buf(cmd, src, dst_base, dst_pitch,
+                                   rg->imageOffset.x, rg->imageOffset.y,
+                                   rg->imageExtent.width, rg->imageExtent.height);
+         continue;
+      }
       uint32_t row_bytes = rg->imageExtent.width * src->cpp;
       uint32_t row_dwords = (row_bytes + 3u) / 4u;
       for (uint32_t y = 0; y < rg->imageExtent.height; y++) {
@@ -2719,6 +2825,13 @@ tu_a5xx_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
       const VkBufferImageCopy2 *rg = &pInfo->pRegions[r];
       uint32_t row_len = rg->bufferRowLength ? rg->bufferRowLength : rg->imageExtent.width;
       uint32_t dst_pitch = row_len * src->cpp;
+      uint64_t dst_base = dst->vk.device_address + rg->bufferOffset;
+      if (src->is_depth && (src->cpp == 2 || src->cpp == 4)) {
+         tu_a5xx_copy_depth_to_buf(cmd, src, dst_base, dst_pitch,
+                                   rg->imageOffset.x, rg->imageOffset.y,
+                                   rg->imageExtent.width, rg->imageExtent.height);
+         continue;
+      }
       uint32_t row_bytes = rg->imageExtent.width * src->cpp;
       uint32_t row_dwords = (row_bytes + 3u) / 4u;
       for (uint32_t y = 0; y < rg->imageExtent.height; y++) {
@@ -3126,5 +3239,10 @@ tu_a5xx_device_init(struct tu_device *device)
 void
 tu_a5xx_device_finish(struct tu_device *device)
 {
-   (void)device;
+   if (tu_a5xx_staging_dev == device && tu_a5xx_staging_bo) {
+      tu_bo_finish(device, tu_a5xx_staging_bo);
+      tu_a5xx_staging_bo = NULL;
+      tu_a5xx_staging_size = 0;
+      tu_a5xx_staging_dev = NULL;
+   }
 }
