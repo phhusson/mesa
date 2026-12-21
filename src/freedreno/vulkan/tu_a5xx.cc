@@ -182,6 +182,11 @@ struct tu_a5xx_pipeline {
    uint32_t blend_src_a, blend_dst_a, blend_op_a;
    uint32_t color_write_mask;
    float blend_constants[4];
+   /* Static viewport / scissor */
+   bool has_static_vp;
+   VkViewport static_vp;
+   bool has_static_sc;
+   VkRect2D static_sc;
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_pipeline, base,
                                VkPipeline,
@@ -1625,6 +1630,27 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
             pipe->color_write_mask = (uint32_t)att->colorWriteMask;
          }
       }
+      if (ci->pViewportState) {
+         bool dyn_vp = false, dyn_sc = false;
+         if (ci->pDynamicState) {
+            for (uint32_t d = 0; d < ci->pDynamicState->dynamicStateCount; d++) {
+               if (ci->pDynamicState->pDynamicStates[d] == VK_DYNAMIC_STATE_VIEWPORT)
+                  dyn_vp = true;
+               if (ci->pDynamicState->pDynamicStates[d] == VK_DYNAMIC_STATE_SCISSOR)
+                  dyn_sc = true;
+            }
+         }
+         if (!dyn_vp && ci->pViewportState->viewportCount > 0 &&
+             ci->pViewportState->pViewports) {
+            pipe->has_static_vp = true;
+            pipe->static_vp = ci->pViewportState->pViewports[0];
+         }
+         if (!dyn_sc && ci->pViewportState->scissorCount > 0 &&
+             ci->pViewportState->pScissors) {
+            pipe->has_static_sc = true;
+            pipe->static_sc = ci->pViewportState->pScissors[0];
+         }
+      }
       if (ci->pVertexInputState) {
          pipe->vtx_binding_count =
             MIN2(ci->pVertexInputState->vertexBindingDescriptionCount,
@@ -2114,6 +2140,38 @@ tu_a5xx_emit_gfx_ubos(struct tu_cs *cs, struct tu_a5xx_cmd_state *st)
    }
 }
 
+static void
+tu_a5xx_emit_pipe_vp_sc(struct tu_cs *cs,
+                        struct tu_a5xx_cmd_state *st,
+                        const struct tu_a5xx_pipeline *pipe)
+{
+   bool changed = false;
+   if (pipe->has_static_vp) {
+      st->vp_x = pipe->static_vp.x;
+      st->vp_y = pipe->static_vp.y;
+      st->vp_w = pipe->static_vp.width;
+      st->vp_h = pipe->static_vp.height;
+      st->vp_min_z = pipe->static_vp.minDepth;
+      st->vp_max_z = pipe->static_vp.maxDepth;
+      st->has_vp = true;
+      changed = true;
+   }
+   if (pipe->has_static_sc) {
+      st->sc_x = pipe->static_sc.offset.x;
+      st->sc_y = pipe->static_sc.offset.y;
+      st->sc_w = pipe->static_sc.extent.width;
+      st->sc_h = pipe->static_sc.extent.height;
+      changed = true;
+   }
+   if (changed) {
+      uint32_t tmp[32];
+      unsigned ndw = tu_a5xx_hw_emit_viewport_scissor(
+         tmp, st->vp_x, st->vp_y, st->vp_w, st->vp_h,
+         st->vp_min_z, st->vp_max_z, st->sc_x, st->sc_y, st->sc_w, st->sc_h);
+      tu_a5xx_emit_dwords(cs, tmp, ndw);
+   }
+}
+
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
                 uint32_t vertexCount, uint32_t instanceCount,
@@ -2136,6 +2194,7 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
                                        pipe->color_write_mask, pipe->blend_constants);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      tu_a5xx_emit_pipe_vp_sc(&cmd->cs, st, pipe);
       if (pipe->vs_variant)
          tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->vs_variant, false);
       if (pipe->fs_variant)
@@ -2389,6 +2448,7 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
                                        pipe->color_write_mask, pipe->blend_constants);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      tu_a5xx_emit_pipe_vp_sc(&cmd->cs, st, pipe);
       if (pipe->vs_variant)
          tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->vs_variant, false);
       if (pipe->fs_variant)
