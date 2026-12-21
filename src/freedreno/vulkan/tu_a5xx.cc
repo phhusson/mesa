@@ -2431,49 +2431,51 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
       struct tu_a5xx_gfx_prog *gp = &pipe->gfx_hw_prog;
       struct ir3_shader_variant *vs = pipe->vs_variant;
       struct ir3_shader_variant *fs = pipe->fs_variant;
-      gp->vertex_regid = ir3_find_sysval_regid(vs, SYSTEM_VALUE_VERTEX_ID_ZERO_BASE);
-      gp->instance_regid = ir3_find_sysval_regid(vs, SYSTEM_VALUE_INSTANCE_ID);
-      gp->pos_regid = ir3_find_output_regid(vs, VARYING_SLOT_POS);
-      gp->face_regid = ir3_find_sysval_regid(fs, SYSTEM_VALUE_FRONT_FACE);
-      gp->samp_id_regid = ir3_find_sysval_regid(fs, SYSTEM_VALUE_SAMPLE_ID);
-      gp->samp_mask_regid = ir3_find_sysval_regid(fs, SYSTEM_VALUE_SAMPLE_MASK_IN);
-      gp->coord_regid = ir3_find_sysval_regid(fs, SYSTEM_VALUE_FRAG_COORD);
+      gp->vertex_regid = vs ? ir3_find_sysval_regid(vs, SYSTEM_VALUE_VERTEX_ID_ZERO_BASE) : (63u << 2);
+      gp->instance_regid = vs ? ir3_find_sysval_regid(vs, SYSTEM_VALUE_INSTANCE_ID) : (63u << 2);
+      gp->pos_regid = vs ? ir3_find_output_regid(vs, VARYING_SLOT_POS) : (63u << 2);
+      gp->face_regid = fs ? ir3_find_sysval_regid(fs, SYSTEM_VALUE_FRONT_FACE) : (63u << 2);
+      gp->samp_id_regid = fs ? ir3_find_sysval_regid(fs, SYSTEM_VALUE_SAMPLE_ID) : (63u << 2);
+      gp->samp_mask_regid = fs ? ir3_find_sysval_regid(fs, SYSTEM_VALUE_SAMPLE_MASK_IN) : (63u << 2);
+      gp->coord_regid = fs ? ir3_find_sysval_regid(fs, SYSTEM_VALUE_FRAG_COORD) : (63u << 2);
       gp->zwcoord_regid = (gp->coord_regid == (63u << 2)) ? (63u << 2) : (gp->coord_regid + 2);
-      gp->fs_total_in = fs->total_in;
-      gp->fragcoord_compmask = fs->fragcoord_compmask;
-      gp->fs_need_pixlod = fs->need_pixlod;
-      gp->fs_need_full_quad = fs->need_full_quad;
-      gp->ij_regid[0] = ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_PERSP_PIXEL);
-      gp->ij_regid[1] = ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_LINEAR_PIXEL);
-      gp->ij_regid[2] = ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_PERSP_CENTROID);
-      gp->ij_regid[3] = ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_LINEAR_CENTROID);
-      gp->ij_regid[4] = ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_PERSP_SAMPLE);
-      gp->ij_regid[5] = ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_LINEAR_SAMPLE);
+      gp->fs_total_in = fs ? fs->total_in : 0;
+      gp->fragcoord_compmask = fs ? fs->fragcoord_compmask : 0;
+      gp->fs_need_pixlod = fs ? fs->need_pixlod : false;
+      gp->fs_need_full_quad = fs ? fs->need_full_quad : false;
+      gp->ij_regid[0] = fs ? ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_PERSP_PIXEL) : (63u << 2);
+      gp->ij_regid[1] = fs ? ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_LINEAR_PIXEL) : (63u << 2);
+      gp->ij_regid[2] = fs ? ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_PERSP_CENTROID) : (63u << 2);
+      gp->ij_regid[3] = fs ? ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_LINEAR_CENTROID) : (63u << 2);
+      gp->ij_regid[4] = fs ? ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_PERSP_SAMPLE) : (63u << 2);
+      gp->ij_regid[5] = fs ? ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_LINEAR_SAMPLE) : (63u << 2);
 
       for (unsigned k = 0; k < 8; k++) {
-         uint32_t reg = ir3_find_output_regid(fs, FRAG_RESULT_DATA0 + k);
-         if (k == 0 && reg == (63u << 2))
+         uint32_t reg = fs ? ir3_find_output_regid(fs, FRAG_RESULT_DATA0 + k) : (63u << 2);
+         if (fs && k == 0 && reg == (63u << 2))
             reg = ir3_find_output_regid(fs, FRAG_RESULT_COLOR);
          gp->color_regid[k] = reg;
       }
 
       struct ir3_shader_linkage l = {};
-      ir3_link_shaders(&l, vs, fs, true);
-      memcpy(gp->varmask, l.varmask, sizeof(gp->varmask));
-      memset(gp->vinterp, 0, sizeof(gp->vinterp));
-      for (int j = -1; (j = ir3_next_varying(fs, j)) < (int)fs->inputs_count;) {
-         if (fs->inputs[j].flat) {
-            uint32_t loc = fs->inputs[j].inloc;
-            unsigned compmask = fs->inputs[j].compmask;
-            for (unsigned c = 0; c < 4; c++) {
-               if (compmask & (1u << c)) {
-                  unsigned word = loc / 16u;
-                  unsigned shift = (loc % 16u) * 2u;
-                  if (word < 8u) {
-                     gp->vinterp[word] &= ~(0x3u << shift);
-                     gp->vinterp[word] |= (1u /* INTERP_FLAT */ << shift);
+      if (vs && fs) {
+         ir3_link_shaders(&l, vs, fs, true);
+         memcpy(gp->varmask, l.varmask, sizeof(gp->varmask));
+         memset(gp->vinterp, 0, sizeof(gp->vinterp));
+         for (int j = -1; (j = ir3_next_varying(fs, j)) < (int)fs->inputs_count;) {
+            if (fs->inputs[j].flat) {
+               uint32_t loc = fs->inputs[j].inloc;
+               unsigned compmask = fs->inputs[j].compmask;
+               for (unsigned c = 0; c < 4; c++) {
+                  if (compmask & (1u << c)) {
+                     unsigned word = loc / 16u;
+                     unsigned shift = (loc % 16u) * 2u;
+                     if (word < 8u) {
+                        gp->vinterp[word] &= ~(0x3u << shift);
+                        gp->vinterp[word] |= (1u /* INTERP_FLAT */ << shift);
+                     }
+                     loc++;
                   }
-                  loc++;
                }
             }
          }
@@ -2718,6 +2720,24 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
       tmp, st->vp_x, st->vp_y, st->vp_w, st->vp_h,
       st->vp_min_z, st->vp_max_z, st->sc_x, st->sc_y, st->sc_w, st->sc_h);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdNextSubpass(VkCommandBuffer commandBuffer,
+                       VkSubpassContents contents)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   uint32_t tmp[16];
+   unsigned ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdNextSubpass2(VkCommandBuffer commandBuffer,
+                        const VkSubpassBeginInfo *pSubpassBeginInfo,
+                        const VkSubpassEndInfo *pSubpassEndInfo)
+{
+   tu_a5xx_CmdNextSubpass(commandBuffer, pSubpassBeginInfo ? pSubpassBeginInfo->contents : VK_SUBPASS_CONTENTS_INLINE);
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -3921,6 +3941,8 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->CmdDispatchBase = tu_a5xx_CmdDispatchBase;
    dispatch_table->CmdDispatchIndirect = tu_a5xx_CmdDispatchIndirect;
    dispatch_table->CmdBeginRenderPass = tu_a5xx_CmdBeginRenderPass;
+   dispatch_table->CmdNextSubpass = tu_a5xx_CmdNextSubpass;
+   dispatch_table->CmdNextSubpass2 = tu_a5xx_CmdNextSubpass2;
    dispatch_table->CmdEndRenderPass = tu_a5xx_CmdEndRenderPass;
    dispatch_table->CmdSetViewport = tu_a5xx_CmdSetViewport;
    dispatch_table->CmdSetScissor = tu_a5xx_CmdSetScissor;
