@@ -2859,3 +2859,241 @@ tu_a5xx_hw_emit_draw_indexed_indirect(uint32_t *out, uint32_t prim_type,
    *p++ = (uint32_t)(indirect_iova >> 32);
    return (unsigned)(p - out);
 }
+
+extern "C" unsigned
+tu_a5xx_hw_emit_gmem_init(uint32_t *out, uint32_t num_sp_cores)
+{
+   uint32_t *p = out;
+   emit_pkt4(&p, REG_A5XX_GRAS_CL_CNTL, 1);
+   *p++ = 0x00000080;
+
+   emit_pkt7(&p, CP_SKIP_IB2_ENABLE_GLOBAL, 1);
+   *p++ = 0x0;
+
+   emit_pkt4(&p, REG_A5XX_PC_POWER_CNTL, 1);
+   *p++ = num_sp_cores - 1;
+   emit_pkt4(&p, REG_A5XX_VFD_POWER_CNTL, 1);
+   *p++ = num_sp_cores - 1;
+
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+
+   /* Adreno 505 uses CCU_CACHE_SIZE_FULL (from fd5_ccu_cntl_gmem). */
+   emit_pkt4(&p, REG_A5XX_RB_CCU_CNTL, 1);
+   *p++ = A5XX_RB_CCU_CNTL_DEPTH_CACHE_SIZE(CCU_CACHE_SIZE_FULL) |
+          A5XX_RB_CCU_CNTL_DEPTH_OFFSET(1024 - 16 * num_sp_cores) |
+          A5XX_RB_CCU_CNTL_COLOR_CACHE_SIZE(CCU_CACHE_SIZE_FULL) |
+          A5XX_RB_CCU_CNTL_COLOR_OFFSET(1024 - 8 * num_sp_cores);
+
+   emit_pkt4(&p, REG_A5XX_VPC_SO_OVERRIDE, 1);
+   *p++ = 0;
+
+   emit_pkt7(&p, CP_SET_RENDER_MODE, 5);
+   *p++ = CP_SET_RENDER_MODE_0_MODE(GMEM);
+   *p++ = 0;
+   *p++ = 0;
+   *p++ = CP_SET_RENDER_MODE_3_GMEM_ENABLE;
+   *p++ = 0;
+
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_gmem_tile_prep(uint32_t *out,
+                               uint32_t x1, uint32_t y1,
+                               uint32_t x2, uint32_t y2)
+{
+   uint32_t *p = out;
+   emit_pkt4(&p, REG_A5XX_GRAS_SC_WINDOW_SCISSOR_TL, 2);
+   *p++ = A5XX_GRAS_SC_WINDOW_SCISSOR_TL_X(x1) |
+          A5XX_GRAS_SC_WINDOW_SCISSOR_TL_Y(y1);
+   *p++ = A5XX_GRAS_SC_WINDOW_SCISSOR_BR_X(x2) |
+          A5XX_GRAS_SC_WINDOW_SCISSOR_BR_Y(y2);
+
+   emit_pkt4(&p, REG_A5XX_RB_RESOLVE_CNTL_1, 2);
+   *p++ = A5XX_RB_RESOLVE_CNTL_1_X(x1) | A5XX_RB_RESOLVE_CNTL_1_Y(y1);
+   *p++ = A5XX_RB_RESOLVE_CNTL_2_X(x2) | A5XX_RB_RESOLVE_CNTL_2_Y(y2);
+
+   emit_pkt7(&p, CP_SET_VISIBILITY_OVERRIDE, 1);
+   *p++ = 0x1;
+
+   emit_pkt4(&p, REG_A5XX_RB_WINDOW_OFFSET, 1);
+   *p++ = A5XX_RB_WINDOW_OFFSET_X(x1) | A5XX_RB_WINDOW_OFFSET_Y(y1);
+
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_gmem_tile_renderprep(uint32_t *out,
+                                     uint32_t bin_w, uint32_t bin_h,
+                                     uint32_t rb_fmt, uint32_t swap,
+                                     bool srgb,
+                                     uint32_t depth_fmt, uint32_t depth_cpp,
+                                     uint32_t color_gmem_base,
+                                     uint32_t depth_gmem_base)
+{
+   uint32_t *p = out;
+   emit_pkt4(&p, REG_A5XX_RB_CNTL, 1);
+   *p++ = A5XX_RB_CNTL_WIDTH(bin_w) | A5XX_RB_CNTL_HEIGHT(bin_h);
+
+   if (depth_fmt != DEPTH5_NONE) {
+      uint32_t dstride = depth_cpp * bin_w;
+      uint32_t dsize = dstride * bin_h;
+      emit_pkt4(&p, REG_A5XX_RB_DEPTH_BUFFER_INFO, 5);
+      *p++ = A5XX_RB_DEPTH_BUFFER_INFO_DEPTH_FORMAT((enum a5xx_depth_format)depth_fmt);
+      *p++ = depth_gmem_base;
+      *p++ = 0;
+      *p++ = A5XX_RB_DEPTH_BUFFER_PITCH(dstride);
+      *p++ = A5XX_RB_DEPTH_BUFFER_ARRAY_PITCH(dsize);
+   } else {
+      emit_pkt4(&p, REG_A5XX_RB_DEPTH_BUFFER_INFO, 5);
+      *p++ = A5XX_RB_DEPTH_BUFFER_INFO_DEPTH_FORMAT(DEPTH5_NONE);
+      *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0;
+   }
+   emit_pkt4(&p, REG_A5XX_GRAS_SU_DEPTH_BUFFER_INFO, 1);
+   *p++ = A5XX_GRAS_SU_DEPTH_BUFFER_INFO_DEPTH_FORMAT((enum a5xx_depth_format)depth_fmt);
+   emit_pkt4(&p, REG_A5XX_RB_DEPTH_FLAG_BUFFER_BASE, 3);
+   *p++ = 0; *p++ = 0; *p++ = 0;
+   emit_pkt4(&p, REG_A5XX_GRAS_LRZ_BUFFER_BASE, 3);
+   *p++ = 0; *p++ = 0; *p++ = 0;
+   emit_pkt4(&p, REG_A5XX_GRAS_LRZ_FAST_CLEAR_BUFFER_BASE, 2);
+   *p++ = 0; *p++ = 0;
+   emit_pkt4(&p, REG_A5XX_RB_STENCIL_INFO, 1);
+   *p++ = 0;
+
+   uint32_t cstride = bin_w * 4u;
+   uint32_t csize = cstride * bin_h;
+   emit_pkt4(&p, REG_A5XX_RB_MRT_BUF_INFO(0), 5);
+   *p++ = A5XX_RB_MRT_BUF_INFO_COLOR_FORMAT((enum a5xx_color_fmt)rb_fmt) |
+          A5XX_RB_MRT_BUF_INFO_COLOR_TILE_MODE(TILE5_3) |
+          A5XX_RB_MRT_BUF_INFO_COLOR_SWAP((enum a3xx_color_swap)swap) |
+          0x800 |
+          (srgb ? A5XX_RB_MRT_BUF_INFO_COLOR_SRGB : 0);
+   *p++ = A5XX_RB_MRT_PITCH(cstride);
+   *p++ = A5XX_RB_MRT_ARRAY_PITCH(csize);
+   *p++ = color_gmem_base;
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_SP_FS_MRT_REG(0), 1);
+   *p++ = A5XX_SP_FS_MRT_REG_COLOR_FORMAT((enum a5xx_color_fmt)rb_fmt) |
+          (srgb ? A5XX_SP_FS_MRT_REG_COLOR_SRGB : 0);
+
+   emit_pkt4(&p, REG_A5XX_RB_MRT_FLAG_BUFFER(0), 4);
+   *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_RB_FS_OUTPUT_CNTL, 1);
+   *p++ = A5XX_RB_FS_OUTPUT_CNTL_MRT(1);
+   emit_pkt4(&p, REG_A5XX_RB_RENDER_COMPONENTS, 1);
+   *p++ = 0xf;
+   emit_pkt4(&p, REG_A5XX_SP_FS_OUTPUT_CNTL, 1);
+   *p++ = A5XX_SP_FS_OUTPUT_CNTL_MRT(1) |
+          A5XX_SP_FS_OUTPUT_CNTL_DEPTH_REGID((63u << 2)) |
+          A5XX_SP_FS_OUTPUT_CNTL_SAMPLEMASK_REGID((63u << 2));
+
+   emit_pkt4(&p, REG_A5XX_TPL1_TP_RAS_MSAA_CNTL, 2);
+   *p++ = A5XX_TPL1_TP_RAS_MSAA_CNTL_SAMPLES(MSAA_ONE);
+   *p++ = A5XX_TPL1_TP_DEST_MSAA_CNTL_SAMPLES(MSAA_ONE) |
+          A5XX_TPL1_TP_DEST_MSAA_CNTL_MSAA_DISABLE;
+   emit_pkt4(&p, REG_A5XX_RB_RAS_MSAA_CNTL, 2);
+   *p++ = A5XX_RB_RAS_MSAA_CNTL_SAMPLES(MSAA_ONE);
+   *p++ = A5XX_RB_DEST_MSAA_CNTL_SAMPLES(MSAA_ONE) |
+          A5XX_RB_DEST_MSAA_CNTL_MSAA_DISABLE;
+
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_gmem_tile_clear(uint32_t *out,
+                                bool clear_color, uint32_t rgba_packed,
+                                bool clear_depth, uint32_t zs_packed,
+                                uint32_t zs_mask,
+                                uint64_t ts_addr)
+{
+   uint32_t *p = out;
+   if (clear_color) {
+      emit_pkt4(&p, REG_A5XX_RB_BLIT_CNTL, 1);
+      *p++ = A5XX_RB_BLIT_CNTL_BUF(BLIT_MRT0);
+      emit_pkt4(&p, REG_A5XX_RB_CLEAR_CNTL, 1);
+      *p++ = A5XX_RB_CLEAR_CNTL_FAST_CLEAR | A5XX_RB_CLEAR_CNTL_MASK(0xf);
+      emit_pkt4(&p, REG_A5XX_RB_CLEAR_COLOR_DW0, 4);
+      *p++ = rgba_packed;
+      *p++ = 0;
+      *p++ = 0;
+      *p++ = 0;
+      emit_pkt7(&p, CP_EVENT_WRITE, 4);
+      *p++ = CCU_RESOLVE;
+      *p++ = (uint32_t)(ts_addr & 0xffffffffu);
+      *p++ = (uint32_t)(ts_addr >> 32);
+      *p++ = 0;
+   }
+   if (clear_depth && zs_mask) {
+      emit_pkt4(&p, REG_A5XX_RB_BLIT_CNTL, 1);
+      *p++ = A5XX_RB_BLIT_CNTL_BUF(BLIT_ZS);
+      emit_pkt4(&p, REG_A5XX_RB_CLEAR_CNTL, 1);
+      *p++ = A5XX_RB_CLEAR_CNTL_FAST_CLEAR | A5XX_RB_CLEAR_CNTL_MASK(zs_mask);
+      emit_pkt4(&p, REG_A5XX_RB_CLEAR_COLOR_DW0, 1);
+      *p++ = zs_packed;
+      emit_pkt7(&p, CP_EVENT_WRITE, 4);
+      *p++ = CCU_RESOLVE;
+      *p++ = (uint32_t)(ts_addr & 0xffffffffu);
+      *p++ = (uint32_t)(ts_addr >> 32);
+      *p++ = 0;
+   }
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_gmem_tile_resolve(uint32_t *out,
+                                  uint64_t color_iova,
+                                  uint32_t color_pitch,
+                                  uint32_t color_size,
+                                  uint64_t ts_addr)
+{
+   uint32_t *p = out;
+   emit_pkt4(&p, REG_A5XX_RB_BLIT_FLAG_DST, 4);
+   *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_RB_RESOLVE_CNTL_3, 5);
+   *p++ = 0x00000004; /* linear */
+   *p++ = (uint32_t)(color_iova & 0xffffffffu);
+   *p++ = (uint32_t)(color_iova >> 32);
+   *p++ = A5XX_RB_BLIT_DST_PITCH(color_pitch);
+   *p++ = A5XX_RB_BLIT_DST_ARRAY_PITCH(color_size);
+
+   emit_pkt4(&p, REG_A5XX_RB_BLIT_CNTL, 1);
+   *p++ = A5XX_RB_BLIT_CNTL_BUF(BLIT_MRT0);
+
+   emit_pkt4(&p, REG_A5XX_RB_CLEAR_CNTL, 1);
+   *p++ = 0;
+
+   emit_pkt7(&p, CP_EVENT_WRITE, 4);
+   *p++ = CCU_RESOLVE;
+   *p++ = (uint32_t)(ts_addr & 0xffffffffu);
+   *p++ = (uint32_t)(ts_addr >> 32);
+   *p++ = 0;
+
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_gmem_fini(uint32_t *out, uint64_t ts_addr)
+{
+   uint32_t *p = out;
+   emit_pkt7(&p, CP_SKIP_IB2_ENABLE_GLOBAL, 1);
+   *p++ = 0x0;
+
+   emit_pkt7(&p, CP_EVENT_WRITE, 4);
+   *p++ = CACHE_FLUSH_TS;
+   *p++ = (uint32_t)(ts_addr & 0xffffffffu);
+   *p++ = (uint32_t)(ts_addr >> 32);
+   *p++ = 0;
+
+   emit_pkt7(&p, CP_SET_RENDER_MODE, 5);
+   *p++ = CP_SET_RENDER_MODE_0_MODE(BYPASS);
+   *p++ = 0;
+   *p++ = 0;
+   *p++ = 0;
+   *p++ = 0;
+
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+   return (unsigned)(p - out);
+}
