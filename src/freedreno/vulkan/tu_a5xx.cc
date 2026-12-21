@@ -590,6 +590,25 @@ tu_a5xx_clear_cmd_state(VkCommandBuffer commandBuffer)
    simple_mtx_unlock(&tu_a5xx_state_mtx);
 }
 
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdExecuteCommands(VkCommandBuffer commandBuffer,
+                           uint32_t commandBufferCount,
+                           const VkCommandBuffer *pCommandBuffers)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   for (uint32_t i = 0; i < commandBufferCount; i++) {
+      VK_FROM_HANDLE(tu_cmd_buffer, sec, pCommandBuffers[i]);
+      if (!sec)
+         continue;
+      for (uint32_t e = 0; e < sec->cs.entry_count; e++) {
+         const struct tu_cs_entry *ent = &sec->cs.entries[e];
+         const uint32_t *dw =
+            (const uint32_t *)((const uint8_t *)ent->bo->map + ent->offset);
+         tu_a5xx_emit_dwords(&cmd->cs, dw, ent->size / 4u);
+      }
+   }
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL
 tu_a5xx_EndCommandBuffer(VkCommandBuffer commandBuffer)
 {
@@ -3264,6 +3283,48 @@ tu_a5xx_ensure_vsc_bos(struct tu_device *device)
    return true;
 }
 
+static VKAPI_ATTR VkResult VKAPI_CALL
+tu_a5xx_CreateRenderPass2(VkDevice _device,
+                          const VkRenderPassCreateInfo2 *pCreateInfo,
+                          const VkAllocationCallbacks *pAllocator,
+                          VkRenderPass *pRenderPass)
+{
+   VK_FROM_HANDLE(tu_device, device, _device);
+   struct tu_a5xx_render_pass *rp =
+      (struct tu_a5xx_render_pass *)vk_zalloc2(
+         &device->vk.alloc, pAllocator, sizeof(*rp), 8,
+         VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+   if (!rp)
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+   vk_object_base_init(&device->vk, &rp->base, VK_OBJECT_TYPE_RENDER_PASS);
+   rp->attachment_count = MIN2(pCreateInfo->attachmentCount, 8u);
+   for (uint32_t i = 0; i < rp->attachment_count; i++) {
+      rp->formats[i] = pCreateInfo->pAttachments[i].format;
+      rp->load_ops[i] = pCreateInfo->pAttachments[i].loadOp;
+   }
+   *pRenderPass = tu_a5xx_render_pass_to_handle(rp);
+   return VK_SUCCESS;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
+                            const VkRenderPassBeginInfo *pRenderPassBegin,
+                            const VkSubpassBeginInfo *pSubpassBeginInfo)
+{
+   tu_a5xx_CmdBeginRenderPass(commandBuffer, pRenderPassBegin,
+                              pSubpassBeginInfo ? pSubpassBeginInfo->contents : VK_SUBPASS_CONTENTS_INLINE);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdEndRenderPass(VkCommandBuffer commandBuffer);
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdEndRenderPass2(VkCommandBuffer commandBuffer,
+                          const VkSubpassEndInfo *pSubpassEndInfo)
+{
+   tu_a5xx_CmdEndRenderPass(commandBuffer);
+}
+
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdEndRenderPass(VkCommandBuffer commandBuffer)
 {
@@ -4838,6 +4899,7 @@ void
 tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
 {
    dispatch_table->EndCommandBuffer = tu_a5xx_EndCommandBuffer;
+   dispatch_table->CmdExecuteCommands = tu_a5xx_CmdExecuteCommands;
    dispatch_table->CmdPipelineBarrier = tu_a5xx_CmdPipelineBarrier;
    dispatch_table->CmdFillBuffer = tu_a5xx_CmdFillBuffer;
    dispatch_table->CmdUpdateBuffer = tu_a5xx_CmdUpdateBuffer;
@@ -4877,6 +4939,7 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->CreateSampler = tu_a5xx_CreateSampler;
    dispatch_table->DestroySampler = tu_a5xx_DestroySampler;
    dispatch_table->CreateRenderPass = tu_a5xx_CreateRenderPass;
+   dispatch_table->CreateRenderPass2 = tu_a5xx_CreateRenderPass2;
    dispatch_table->DestroyRenderPass = tu_a5xx_DestroyRenderPass;
    dispatch_table->CreateFramebuffer = tu_a5xx_CreateFramebuffer;
    dispatch_table->DestroyFramebuffer = tu_a5xx_DestroyFramebuffer;
@@ -4887,9 +4950,11 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->CmdDispatchBase = tu_a5xx_CmdDispatchBase;
    dispatch_table->CmdDispatchIndirect = tu_a5xx_CmdDispatchIndirect;
    dispatch_table->CmdBeginRenderPass = tu_a5xx_CmdBeginRenderPass;
+   dispatch_table->CmdBeginRenderPass2 = tu_a5xx_CmdBeginRenderPass2;
    dispatch_table->CmdNextSubpass = tu_a5xx_CmdNextSubpass;
    dispatch_table->CmdNextSubpass2 = tu_a5xx_CmdNextSubpass2;
    dispatch_table->CmdEndRenderPass = tu_a5xx_CmdEndRenderPass;
+   dispatch_table->CmdEndRenderPass2 = tu_a5xx_CmdEndRenderPass2;
    dispatch_table->CmdSetViewport = tu_a5xx_CmdSetViewport;
    dispatch_table->CmdSetScissor = tu_a5xx_CmdSetScissor;
    dispatch_table->CmdSetDepthBias = tu_a5xx_CmdSetDepthBias;
