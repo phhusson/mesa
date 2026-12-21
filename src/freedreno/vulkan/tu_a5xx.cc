@@ -3336,6 +3336,17 @@ tu_a5xx_CmdEndRenderPass(VkCommandBuffer commandBuffer)
          }
       }
 
+      /* Hoist invariant GMEM render target and resolve destination state out of tile loop. */
+      ndw = tu_a5xx_hw_emit_gmem_tile_renderprep(
+         tmp, bw, bh, st->gmem_rb_fmt, st->gmem_swap, st->gmem_srgb,
+         st->gmem_depth_fmt, st->gmem_depth_cpp,
+         color_gmem_base, depth_gmem_base);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+
+      ndw = tu_a5xx_hw_emit_gmem_resolve_dst(
+         tmp, st->gmem_cimg->iova, st->gmem_cimg->pitch, st->gmem_cimg->size);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+
       for (uint32_t ty = 0; ty < h; ty += bh) {
          uint32_t y2 = MIN2(ty + bh, h) - 1u;
          uint32_t by = ty / bh;
@@ -3363,12 +3374,6 @@ tu_a5xx_CmdEndRenderPass(VkCommandBuffer commandBuffer)
             }
             tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
-            ndw = tu_a5xx_hw_emit_gmem_tile_renderprep(
-               tmp, bw, bh, st->gmem_rb_fmt, st->gmem_swap, st->gmem_srgb,
-               st->gmem_depth_fmt, st->gmem_depth_cpp,
-               color_gmem_base, depth_gmem_base);
-            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-
             if (st->gmem_clear_color || st->gmem_clear_depth) {
                ndw = tu_a5xx_hw_emit_gmem_tile_clear(
                   tmp, st->gmem_clear_color, st->gmem_clear_rgba,
@@ -3384,9 +3389,7 @@ tu_a5xx_CmdEndRenderPass(VkCommandBuffer commandBuffer)
                tu_a5xx_emit_dwords(&cmd->cs, dw, ent->size / 4u);
             }
 
-            ndw = tu_a5xx_hw_emit_gmem_tile_resolve(
-               tmp, st->gmem_cimg->iova, st->gmem_cimg->pitch,
-               st->gmem_cimg->size, ts_addr);
+            ndw = tu_a5xx_hw_emit_gmem_tile_resolve(tmp, ts_addr);
             tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
          }
       }
