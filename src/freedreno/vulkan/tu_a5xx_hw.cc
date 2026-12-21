@@ -3234,11 +3234,10 @@ tu_a5xx_hw_emit_gmem_tile_clear(uint32_t *out,
 }
 
 extern "C" unsigned
-tu_a5xx_hw_emit_gmem_tile_resolve(uint32_t *out,
-                                  uint64_t color_iova,
-                                  uint32_t color_pitch,
-                                  uint32_t color_size,
-                                  uint64_t ts_addr)
+tu_a5xx_hw_emit_gmem_resolve_dst(uint32_t *out,
+                                 uint64_t color_iova,
+                                 uint32_t color_pitch,
+                                 uint32_t color_size)
 {
    uint32_t *p = out;
    emit_pkt4(&p, REG_A5XX_RB_BLIT_FLAG_DST, 4);
@@ -3251,6 +3250,13 @@ tu_a5xx_hw_emit_gmem_tile_resolve(uint32_t *out,
    *p++ = A5XX_RB_BLIT_DST_PITCH(color_pitch);
    *p++ = A5XX_RB_BLIT_DST_ARRAY_PITCH(color_size);
 
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_gmem_tile_resolve(uint32_t *out, uint64_t ts_addr)
+{
+   uint32_t *p = out;
    emit_pkt4(&p, REG_A5XX_RB_BLIT_CNTL, 1);
    *p++ = A5XX_RB_BLIT_CNTL_BUF(BLIT_MRT0);
 
