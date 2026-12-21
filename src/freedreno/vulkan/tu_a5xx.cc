@@ -3145,7 +3145,8 @@ tu_a5xx_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
       uint32_t lvl = rg->imageSubresource.mipLevel;
       if (lvl >= dst->mip_levels)
          continue;
-      if (dst->format == VK_FORMAT_D32_SFLOAT_S8_UINT &&
+      if ((dst->format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+           dst->format == VK_FORMAT_D24_UNORM_S8_UINT) &&
           rg->imageSubresource.aspectMask == VK_IMAGE_ASPECT_STENCIL_BIT)
          continue;
       uint32_t row_len = rg->bufferRowLength ? rg->bufferRowLength : rg->imageExtent.width;
@@ -3347,7 +3348,8 @@ tu_a5xx_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
       uint32_t lvl = rg->imageSubresource.mipLevel;
       if (lvl >= dst->mip_levels)
          continue;
-      if (dst->format == VK_FORMAT_D32_SFLOAT_S8_UINT &&
+      if ((dst->format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+           dst->format == VK_FORMAT_D24_UNORM_S8_UINT) &&
           rg->imageSubresource.aspectMask == VK_IMAGE_ASPECT_STENCIL_BIT)
          continue;
       uint32_t row_len = rg->bufferRowLength ? rg->bufferRowLength : rg->imageExtent.width;
