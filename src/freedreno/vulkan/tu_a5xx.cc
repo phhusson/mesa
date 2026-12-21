@@ -155,6 +155,7 @@ struct tu_a5xx_image {
    uint32_t pitch;
    uint32_t size;
    uint32_t cpp;
+   uint32_t samples;
    uint32_t block_w;
    uint32_t block_h;
    uint32_t mip_levels;
@@ -1309,7 +1310,7 @@ tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
             tmp, stage, tbase + b, (uint32_t)img->format,
             tex_type,
             w, h, tex_depth, img->mip_pitch[lvl], arr_pitch, min_layersz,
-            cnt, img->pitch_align,
+            cnt, img->pitch_align, img->samples,
             (uint32_t)iv->components.r, (uint32_t)iv->components.g,
             (uint32_t)iv->components.b, (uint32_t)iv->components.a,
             iova, img->is_depth && !img->depth_linear);
@@ -1920,6 +1921,7 @@ tu_a5xx_CreateImage(VkDevice _device,
    img->height = pCreateInfo->extent.height;
    img->depth = pCreateInfo->extent.depth ? pCreateInfo->extent.depth : 1u;
    img->array_layers = pCreateInfo->arrayLayers ? pCreateInfo->arrayLayers : 1u;
+   img->samples = pCreateInfo->samples ? (uint32_t)pCreateInfo->samples : 1u;
    img->is_3d = (pCreateInfo->imageType == VK_IMAGE_TYPE_3D);
    enum pipe_format pf = vk_format_to_pipe_format(img->format);
    if (pf != PIPE_FORMAT_NONE) {

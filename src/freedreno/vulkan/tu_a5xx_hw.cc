@@ -2314,6 +2314,7 @@ tu_a5xx_hw_emit_sampled_image(uint32_t *out, uint32_t stage, uint32_t slot,
                               uint32_t pitch, uint32_t array_pitch,
                               uint32_t min_layersz,
                               uint32_t mip_levels, uint32_t pitch_align,
+                              uint32_t samples,
                               uint32_t comp_r, uint32_t comp_g,
                               uint32_t comp_b, uint32_t comp_a,
                               uint64_t iova, bool is_depth)
@@ -2357,7 +2358,12 @@ tu_a5xx_hw_emit_sampled_image(uint32_t *out, uint32_t stage, uint32_t slot,
    *p++ = CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS) |
           CP_LOAD_STATE4_1_EXT_SRC_ADDR(0);
    *p++ = CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0);
+   enum a3xx_msaa_samples msaa = MSAA_ONE;
+   if (samples >= 8) msaa = MSAA_EIGHT;
+   else if (samples >= 4) msaa = MSAA_FOUR;
+   else if (samples >= 2) msaa = MSAA_TWO;
    *p++ = A5XX_TEX_CONST_0_FMT((enum a5xx_tex_fmt)fmt) | swiz |
+          A5XX_TEX_CONST_0_SAMPLES(msaa) |
           A5XX_TEX_CONST_0_MIPLVLS(mip_levels > 0 ? mip_levels - 1 : 0) |
           A5XX_TEX_CONST_0_TILE_MODE(tm) |
           (srgb ? A5XX_TEX_CONST_0_SRGB : 0);
