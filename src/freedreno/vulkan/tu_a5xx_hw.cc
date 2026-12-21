@@ -1679,6 +1679,128 @@ tu_a5xx_hw_emit_storage_image(uint32_t *out,
    return (unsigned)(p - out);
 }
 
+extern "C" unsigned
+tu_a5xx_hw_emit_blit_2d(uint32_t *out,
+                        uint32_t highest_bank_bit,
+                        uint32_t cpp,
+                        uint32_t src_tile,
+                        uint32_t dst_tile,
+                        uint64_t src_iova,
+                        uint32_t src_pitch,
+                        uint32_t src_size,
+                        uint32_t src_w,
+                        uint32_t src_h,
+                        uint32_t sx, uint32_t sy,
+                        uint64_t dst_iova,
+                        uint32_t dst_pitch,
+                        uint32_t dst_size,
+                        uint32_t dx, uint32_t dy,
+                        uint32_t w, uint32_t h)
+{
+   uint32_t *p = out;
+   enum a5xx_color_fmt fmt = (cpp == 2) ? RB5_R8G8_UNORM : RB5_R8G8B8A8_UNORM;
+   uint32_t hbb = highest_bank_bit > 13 ? highest_bank_bit - 13 : 0;
+   uint32_t blit_cntl = A5XX_RB_2D_BLIT_CNTL_ROP(ROP_COPY) |
+                        A5XX_RB_2D_BLIT_CNTL_IFMT(R2D_UNORM8) |
+                        A5XX_RB_2D_BLIT_CNTL_UNK31;
+
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+
+   emit_pkt4(&p, REG_A5XX_RB_RENDER_CNTL, 1);
+   *p++ = 0x00000008;
+   emit_pkt4(&p, REG_A5XX_RB_2D_BLIT_CNTL, 1);
+   *p++ = blit_cntl;
+   emit_pkt4(&p, REG_A5XX_GRAS_2D_BLIT_CNTL, 1);
+   *p++ = blit_cntl;
+   emit_pkt4(&p, REG_A5XX_UNKNOWN_2184, 1);
+   *p++ = 0x00000009;
+   emit_pkt4(&p, REG_A5XX_RB_CNTL, 1);
+   *p++ = A5XX_RB_CNTL_BYPASS;
+   emit_pkt4(&p, REG_A5XX_RB_MODE_CNTL, 1);
+   *p++ = A5XX_RB_MODE_CNTL_HIGHESTBANKBIT(hbb);
+   emit_pkt4(&p, REG_A5XX_SP_MODE_CNTL, 1);
+   *p++ = A5XX_SP_MODE_CNTL_CONSTANT_DEMOTION_ENABLE | 0x8;
+   emit_pkt4(&p, REG_A5XX_TPL1_MODE_CNTL, 1);
+   *p++ = 0x00000244 | A5XX_TPL1_MODE_CNTL_HIGHESTBANKBIT(hbb);
+   emit_pkt4(&p, REG_A5XX_HLSQ_MODE_CNTL, 1);
+   *p++ = 0x00000002;
+   emit_pkt4(&p, REG_A5XX_GRAS_CL_CNTL, 1);
+   *p++ = 0x00000181;
+
+   emit_pkt7(&p, CP_SET_RENDER_MODE, 1);
+   *p++ = CP_SET_RENDER_MODE_0_MODE(BLIT2D);
+
+   emit_pkt4(&p, REG_A5XX_RB_2D_SRC_INFO, 9);
+   *p++ = A5XX_RB_2D_SRC_INFO_COLOR_FORMAT(fmt) |
+          A5XX_RB_2D_SRC_INFO_TILE_MODE((enum a5xx_tile_mode)src_tile) |
+          A5XX_RB_2D_SRC_INFO_COLOR_SWAP(WZYX);
+   *p++ = (uint32_t)(src_iova & 0xffffffffu);
+   *p++ = (uint32_t)(src_iova >> 32);
+   *p++ = A5XX_RB_2D_SRC_SIZE_PITCH(src_pitch) |
+          A5XX_RB_2D_SRC_SIZE_ARRAY_PITCH(src_size);
+   *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_GRAS_2D_SRC_INFO, 1);
+   *p++ = A5XX_GRAS_2D_SRC_INFO_COLOR_FORMAT(fmt) |
+          A5XX_GRAS_2D_SRC_INFO_TILE_MODE((enum a5xx_tile_mode)src_tile) |
+          A5XX_GRAS_2D_SRC_INFO_COLOR_SWAP(WZYX);
+
+   emit_pkt4(&p, REG_A5XX_RB_2D_DST_INFO, 9);
+   *p++ = A5XX_RB_2D_DST_INFO_COLOR_FORMAT(fmt) |
+          A5XX_RB_2D_DST_INFO_TILE_MODE((enum a5xx_tile_mode)dst_tile) |
+          A5XX_RB_2D_DST_INFO_COLOR_SWAP(WZYX);
+   *p++ = (uint32_t)(dst_iova & 0xffffffffu);
+   *p++ = (uint32_t)(dst_iova >> 32);
+   *p++ = A5XX_RB_2D_DST_SIZE_PITCH(dst_pitch) |
+          A5XX_RB_2D_DST_SIZE_ARRAY_PITCH(dst_size);
+   *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_GRAS_2D_DST_INFO, 1);
+   *p++ = A5XX_GRAS_2D_DST_INFO_COLOR_FORMAT(fmt) |
+          A5XX_GRAS_2D_DST_INFO_TILE_MODE((enum a5xx_tile_mode)dst_tile) |
+          A5XX_GRAS_2D_DST_INFO_COLOR_SWAP(WZYX);
+
+   emit_pkt4(&p, REG_A5XX_TPL1_A2D_SRC_TEXTURE_INFO, 5);
+   *p++ = A5XX_TPL1_A2D_SRC_TEXTURE_INFO_COLOR_FORMAT(fmt) |
+          A5XX_TPL1_A2D_SRC_TEXTURE_INFO_TILE_MODE((enum a5xx_tile_mode)src_tile) |
+          A5XX_TPL1_A2D_SRC_TEXTURE_INFO_COLOR_SWAP(WZYX);
+   *p++ = A5XX_TPL1_A2D_SRC_TEXTURE_SIZE_WIDTH(src_w) |
+          A5XX_TPL1_A2D_SRC_TEXTURE_SIZE_HEIGHT(src_h);
+   *p++ = (uint32_t)(src_iova & 0xffffffffu);
+   *p++ = (uint32_t)(src_iova >> 32);
+   *p++ = A5XX_TPL1_A2D_SRC_TEXTURE_PITCH_PITCH(src_pitch);
+
+   emit_pkt4(&p, REG_A5XX_SP_A2D_OUTPUT_INFO, 1);
+   *p++ = A5XX_SP_A2D_OUTPUT_INFO_IFMT_TYPE(OUTPUT_IFMT_2D_FLOAT) |
+          A5XX_SP_A2D_OUTPUT_INFO_COLOR_FORMAT(fmt);
+
+   emit_pkt7(&p, CP_BLIT, 5);
+   *p++ = CP_BLIT_0_OP(BLIT_OP_SCALE);
+   *p++ = CP_BLIT_1_SRC_X1(sx) | CP_BLIT_1_SRC_Y1(sy);
+   *p++ = CP_BLIT_2_SRC_X2(sx + w - 1) | CP_BLIT_2_SRC_Y2(sy + h - 1);
+   *p++ = CP_BLIT_3_DST_X1(dx) | CP_BLIT_3_DST_Y1(dy);
+   *p++ = CP_BLIT_4_DST_X2(dx + w - 1) | CP_BLIT_4_DST_Y2(dy + h - 1);
+
+   emit_pkt7(&p, CP_SET_RENDER_MODE, 1);
+   *p++ = CP_SET_RENDER_MODE_0_MODE(END2D);
+
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+
+   /* Restore preamble mode registers */
+   emit_pkt4(&p, REG_A5XX_RB_MODE_CNTL, 1);
+   *p++ = 0x00000040 | A5XX_RB_MODE_CNTL_HIGHESTBANKBIT(hbb);
+   emit_pkt4(&p, REG_A5XX_SP_MODE_CNTL, 1);
+   *p++ = A5XX_SP_MODE_CNTL_SSBO_CONSTS_ENABLE |
+          A5XX_SP_MODE_CNTL_CONSTANT_DEMOTION_ENABLE | 0x8;
+   emit_pkt4(&p, REG_A5XX_TPL1_MODE_CNTL, 1);
+   *p++ = 0x00000444 | A5XX_TPL1_MODE_CNTL_HIGHESTBANKBIT(hbb);
+   emit_pkt4(&p, REG_A5XX_HLSQ_MODE_CNTL, 1);
+   *p++ = A5XX_HLSQ_MODE_CNTL_SSBO_CONSTS_ENABLE;
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+
+   return (unsigned)(p - out);
+}
+
 extern "C" bool
 tu_a5xx_hw_vk_to_vtx_fmt(uint32_t vk_format, uint32_t *out_fmt,
                          uint32_t *out_swap, bool *out_is_int)
