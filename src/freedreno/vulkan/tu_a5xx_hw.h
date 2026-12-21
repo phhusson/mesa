@@ -61,6 +61,7 @@ struct tu_a5xx_gfx_prog {
    uint32_t samp_mask_regid;
    uint32_t fs_total_in;
    uint32_t fragcoord_compmask;
+   bool fs_need_pixlod;
    uint32_t vs_out_cnt;
    uint32_t vs_out_regid[8];
    uint32_t vs_out_compmask[8];
@@ -283,6 +284,25 @@ unsigned tu_a5xx_hw_emit_blit_2d(uint32_t *out,
                                 uint32_t dst_size,
                                 uint32_t dx, uint32_t dy,
                                 uint32_t w, uint32_t h);
+
+/* Emit a sampler state descriptor (stage: 0=VS, 1=FS, 2=CS). */
+unsigned tu_a5xx_hw_emit_sampler(uint32_t *out, uint32_t stage, uint32_t slot,
+                                 uint32_t mag_filter, uint32_t min_filter,
+                                 uint32_t mipmap_mode,
+                                 uint32_t addr_u, uint32_t addr_v, uint32_t addr_w,
+                                 float mip_lod_bias, float min_lod, float max_lod,
+                                 bool compare_enable, uint32_t compare_op,
+                                 bool unnorm_coords);
+
+/* Emit a sampled texture descriptor (stage: 0=VS, 1=FS, 2=CS). */
+unsigned tu_a5xx_hw_emit_sampled_image(uint32_t *out, uint32_t stage, uint32_t slot,
+                                       uint32_t vk_format,
+                                       uint32_t width, uint32_t height, uint32_t depth,
+                                       uint32_t pitch, uint32_t array_pitch,
+                                       uint64_t iova, bool is_depth);
+
+/* Set TPL1_{VS,FS,CS}_TEX_COUNT (stage: 0=VS, 1=FS, 2=CS). */
+unsigned tu_a5xx_hw_emit_tex_count(uint32_t *out, uint32_t stage, uint32_t count);
 
 #ifdef __cplusplus
 }
