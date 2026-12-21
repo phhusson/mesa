@@ -2403,6 +2403,63 @@ tu_a5xx_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
 }
 
 static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
+                            uint32_t attachmentCount,
+                            const VkClearAttachment *pAttachments,
+                            uint32_t rectCount,
+                            const VkClearRect *pRects)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
+   if (!st || !st->fb || st->fb->attachment_count == 0 ||
+       !st->fb->attachments[0] || !st->fb->attachments[0]->image)
+      return;
+   struct tu_a5xx_image *img = st->fb->attachments[0]->image;
+   uint32_t tmp[2 + 65];
+   /* Flush any prior draws before direct linear clear */
+   unsigned fndw = tu_a5xx_hw_emit_cache_flush_ts(
+      tmp, cmd->device->global_bo->iova, 0);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, fndw);
+   for (uint32_t a = 0; a < attachmentCount; a++) {
+      if (!(pAttachments[a].aspectMask & VK_IMAGE_ASPECT_COLOR_BIT))
+         continue;
+      if (pAttachments[a].colorAttachment != 0)
+         continue;
+      uint32_t rgba = tu_a5xx_pack_clear_rgba(&pAttachments[a].clearValue.color);
+      if (img->is_bgra) {
+         uint32_t r = rgba & 0xffu;
+         uint32_t b = (rgba >> 16) & 0xffu;
+         rgba = (rgba & 0xff00ff00u) | b | (r << 16);
+      }
+      for (uint32_t r = 0; r < rectCount; r++) {
+         int32_t x = pRects[r].rect.offset.x;
+         int32_t y = pRects[r].rect.offset.y;
+         int32_t w = (int32_t)pRects[r].rect.extent.width;
+         int32_t h = (int32_t)pRects[r].rect.extent.height;
+         if (x < 0) { w += x; x = 0; }
+         if (y < 0) { h += y; y = 0; }
+         if (x + w > (int32_t)st->fb->width) w = (int32_t)st->fb->width - x;
+         if (y + h > (int32_t)st->fb->height) h = (int32_t)st->fb->height - y;
+         if (w <= 0 || h <= 0)
+            continue;
+         for (int32_t row = y; row < y + h; row++) {
+            uint64_t dst = img->iova + (uint64_t)row * img->pitch + (uint64_t)x * 4u;
+            uint32_t rem = (uint32_t)w;
+            while (rem > 0) {
+               uint32_t chunk = MIN2(rem, 64u);
+               unsigned ndw = tu_a5xx_hw_emit_mem_write(tmp, dst, rgba, chunk);
+               tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+               dst += (uint64_t)chunk * 4u;
+               rem -= chunk;
+            }
+         }
+      }
+   }
+   unsigned wndw = tu_a5xx_hw_emit_wfi(tmp);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, wndw);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdClearColorImage(VkCommandBuffer commandBuffer,
                            VkImage image,
                            VkImageLayout imageLayout,
@@ -2636,6 +2693,7 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->CmdCopyImageToBuffer = tu_a5xx_CmdCopyImageToBuffer;
    dispatch_table->CmdCopyImageToBuffer2 = tu_a5xx_CmdCopyImageToBuffer2;
    dispatch_table->CmdClearColorImage = tu_a5xx_CmdClearColorImage;
+   dispatch_table->CmdClearAttachments = tu_a5xx_CmdClearAttachments;
    dispatch_table->CreateDescriptorSetLayout = tu_a5xx_CreateDescriptorSetLayout;
    dispatch_table->DestroyDescriptorSetLayout = tu_a5xx_DestroyDescriptorSetLayout;
    dispatch_table->CreatePipelineLayout = tu_a5xx_CreatePipelineLayout;
