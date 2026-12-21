@@ -189,6 +189,10 @@ struct tu_a5xx_pipeline {
    uint32_t cull_mode;
    bool front_cw;
    float line_width;
+   bool depth_bias_enable;
+   float depth_bias_constant;
+   float depth_bias_clamp;
+   float depth_bias_slope;
    /* Blend MRT0 */
    bool blend_enable;
    uint32_t blend_src_c, blend_dst_c, blend_op_c;
@@ -222,6 +226,10 @@ struct tu_a5xx_cmd_state {
    float vp_x, vp_y, vp_w, vp_h, vp_min_z, vp_max_z;
    uint32_t sc_x, sc_y, sc_w, sc_h;
    bool has_vp;
+   bool has_dyn_depth_bias;
+   float depth_bias_constant;
+   float depth_bias_clamp;
+   float depth_bias_slope;
    uint64_t vtx_buf_iova[TU_A5XX_MAX_VTX_BINDINGS];
    uint64_t vtx_buf_size[TU_A5XX_MAX_VTX_BINDINGS];
    bool vtx_dirty;
@@ -1802,6 +1810,12 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
          ? (ci->pRasterizationState->frontFace == VK_FRONT_FACE_CLOCKWISE) : false;
       pipe->line_width = ci->pRasterizationState
          ? ci->pRasterizationState->lineWidth : 1.0f;
+      if (ci->pRasterizationState) {
+         pipe->depth_bias_enable = ci->pRasterizationState->depthBiasEnable;
+         pipe->depth_bias_constant = ci->pRasterizationState->depthBiasConstantFactor;
+         pipe->depth_bias_clamp = ci->pRasterizationState->depthBiasClamp;
+         pipe->depth_bias_slope = ci->pRasterizationState->depthBiasSlopeFactor;
+      }
       pipe->color_write_mask = 0xf;
       if (ci->pColorBlendState) {
          memcpy(pipe->blend_constants, ci->pColorBlendState->blendConstants,
@@ -2222,6 +2236,24 @@ tu_a5xx_CmdEndRenderPass(VkCommandBuffer commandBuffer)
 }
 
 static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetDepthBias(VkCommandBuffer commandBuffer,
+                        float depthBiasConstantFactor,
+                        float depthBiasClamp,
+                        float depthBiasSlopeFactor)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   st->has_dyn_depth_bias = true;
+   st->depth_bias_constant = depthBiasConstantFactor;
+   st->depth_bias_clamp = depthBiasClamp;
+   st->depth_bias_slope = depthBiasSlopeFactor;
+   uint32_t tmp[8];
+   unsigned ndw = tu_a5xx_hw_emit_depth_bias(
+      tmp, depthBiasConstantFactor, depthBiasClamp, depthBiasSlopeFactor);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdSetViewport(VkCommandBuffer commandBuffer,
                        uint32_t firstViewport, uint32_t viewportCount,
                        const VkViewport *pViewports)
@@ -2523,7 +2555,14 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
    if (st->gfx_dirty) {
       unsigned ndw = tu_a5xx_hw_emit_gfx_program(tmp, &pipe->gfx_hw_prog);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_raster(tmp, pipe->cull_mode, pipe->front_cw, pipe->line_width);
+      ndw = tu_a5xx_hw_emit_raster(tmp, pipe->cull_mode, pipe->front_cw,
+                                   pipe->line_width, pipe->depth_bias_enable);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_depth_bias(
+         tmp,
+         st->has_dyn_depth_bias ? st->depth_bias_constant : pipe->depth_bias_constant,
+         st->has_dyn_depth_bias ? st->depth_bias_clamp : pipe->depth_bias_clamp,
+         st->has_dyn_depth_bias ? st->depth_bias_slope : pipe->depth_bias_slope);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_depth_state(tmp, pipe->depth_test_enable,
                                         pipe->depth_write_enable,
@@ -2971,7 +3010,14 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
    if (st->gfx_dirty) {
       unsigned ndw = tu_a5xx_hw_emit_gfx_program(tmp, &pipe->gfx_hw_prog);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_raster(tmp, pipe->cull_mode, pipe->front_cw, pipe->line_width);
+      ndw = tu_a5xx_hw_emit_raster(tmp, pipe->cull_mode, pipe->front_cw,
+                                   pipe->line_width, pipe->depth_bias_enable);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_depth_bias(
+         tmp,
+         st->has_dyn_depth_bias ? st->depth_bias_constant : pipe->depth_bias_constant,
+         st->has_dyn_depth_bias ? st->depth_bias_clamp : pipe->depth_bias_clamp,
+         st->has_dyn_depth_bias ? st->depth_bias_slope : pipe->depth_bias_slope);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_depth_state(tmp, pipe->depth_test_enable,
                                         pipe->depth_write_enable,
@@ -3028,7 +3074,14 @@ tu_a5xx_CmdDrawIndirect(VkCommandBuffer commandBuffer,
    if (st->gfx_dirty) {
       unsigned ndw = tu_a5xx_hw_emit_gfx_program(tmp, &pipe->gfx_hw_prog);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_raster(tmp, pipe->cull_mode, pipe->front_cw, pipe->line_width);
+      ndw = tu_a5xx_hw_emit_raster(tmp, pipe->cull_mode, pipe->front_cw,
+                                   pipe->line_width, pipe->depth_bias_enable);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_depth_bias(
+         tmp,
+         st->has_dyn_depth_bias ? st->depth_bias_constant : pipe->depth_bias_constant,
+         st->has_dyn_depth_bias ? st->depth_bias_clamp : pipe->depth_bias_clamp,
+         st->has_dyn_depth_bias ? st->depth_bias_slope : pipe->depth_bias_slope);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_depth_state(tmp, pipe->depth_test_enable,
                                         pipe->depth_write_enable,
@@ -3100,7 +3153,14 @@ tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
    if (st->gfx_dirty) {
       unsigned ndw = tu_a5xx_hw_emit_gfx_program(tmp, &pipe->gfx_hw_prog);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_raster(tmp, pipe->cull_mode, pipe->front_cw, pipe->line_width);
+      ndw = tu_a5xx_hw_emit_raster(tmp, pipe->cull_mode, pipe->front_cw,
+                                   pipe->line_width, pipe->depth_bias_enable);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_depth_bias(
+         tmp,
+         st->has_dyn_depth_bias ? st->depth_bias_constant : pipe->depth_bias_constant,
+         st->has_dyn_depth_bias ? st->depth_bias_clamp : pipe->depth_bias_clamp,
+         st->has_dyn_depth_bias ? st->depth_bias_slope : pipe->depth_bias_slope);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_depth_state(tmp, pipe->depth_test_enable,
                                         pipe->depth_write_enable,
@@ -3216,6 +3276,7 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->CmdEndRenderPass = tu_a5xx_CmdEndRenderPass;
    dispatch_table->CmdSetViewport = tu_a5xx_CmdSetViewport;
    dispatch_table->CmdSetScissor = tu_a5xx_CmdSetScissor;
+   dispatch_table->CmdSetDepthBias = tu_a5xx_CmdSetDepthBias;
    dispatch_table->CmdBindVertexBuffers = tu_a5xx_CmdBindVertexBuffers;
    dispatch_table->CmdBindIndexBuffer = tu_a5xx_CmdBindIndexBuffer;
    dispatch_table->CmdDraw = tu_a5xx_CmdDraw;
