@@ -1064,13 +1064,22 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
    if (prog->fragcoord_compmask)
       ij_cntl |= A5XX_GRAS_CNTL_COORD_MASK(prog->fragcoord_compmask) |
                  A5XX_GRAS_CNTL_IJ_LINEAR_PIXEL;
+   uint32_t rc1 = 0;
+   if (prog->samp_mask_regid != (63u << 2))
+      rc1 |= A5XX_RB_RENDER_CONTROL1_SAMPLEMASK;
+   if (prog->face_regid != (63u << 2)) {
+      ij_cntl |= A5XX_GRAS_CNTL_IJ_LINEAR_PIXEL;
+      rc1 |= A5XX_RB_RENDER_CONTROL1_FACENESS;
+   }
+   if (prog->samp_id_regid != (63u << 2))
+      rc1 |= A5XX_RB_RENDER_CONTROL1_SAMPLEID;
 
    emit_pkt4(&p, REG_A5XX_GRAS_CNTL, 1);
    *p++ = ij_cntl;
 
    emit_pkt4(&p, REG_A5XX_RB_RENDER_CONTROL0, 2);
    *p++ = ij_cntl;
-   *p++ = 0;
+   *p++ = rc1;
 
    emit_pkt4(&p, REG_A5XX_SP_FS_OUTPUT_REG(0), 8);
    for (unsigned i = 0; i < 8; i++) {
