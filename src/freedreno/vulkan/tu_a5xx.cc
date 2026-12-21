@@ -910,7 +910,7 @@ tu_a5xx_lower_vk_resource_index(nir_builder *b, nir_intrinsic_instr *intr,
          }
       }
       b->cursor = nir_before_instr(&intr->instr);
-      nir_def *idx = nir_imm_int(b, slot);
+      nir_def *idx = nir_iadd_imm(b, intr->src[0].ssa, slot);
       nir_def_rewrite_uses(&intr->def, idx);
       nir_instr_remove(&intr->instr);
       return true;
