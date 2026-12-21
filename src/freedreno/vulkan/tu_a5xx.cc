@@ -1482,6 +1482,18 @@ tu_a5xx_CmdDispatch(VkCommandBuffer commandBuffer,
 }
 
 static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdDispatchBase(VkCommandBuffer commandBuffer,
+                        uint32_t baseGroupX,
+                        uint32_t baseGroupY,
+                        uint32_t baseGroupZ,
+                        uint32_t groupCountX,
+                        uint32_t groupCountY,
+                        uint32_t groupCountZ)
+{
+   tu_a5xx_CmdDispatch(commandBuffer, groupCountX, groupCountY, groupCountZ);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdDispatchIndirect(VkCommandBuffer commandBuffer,
                             VkBuffer buffer,
                             VkDeviceSize offset)
@@ -3081,6 +3093,7 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->CmdBindDescriptorSets = tu_a5xx_CmdBindDescriptorSets;
    dispatch_table->CmdPushConstants = tu_a5xx_CmdPushConstants;
    dispatch_table->CmdDispatch = tu_a5xx_CmdDispatch;
+   dispatch_table->CmdDispatchBase = tu_a5xx_CmdDispatchBase;
    dispatch_table->CmdDispatchIndirect = tu_a5xx_CmdDispatchIndirect;
    dispatch_table->CmdBeginRenderPass = tu_a5xx_CmdBeginRenderPass;
    dispatch_table->CmdEndRenderPass = tu_a5xx_CmdEndRenderPass;
