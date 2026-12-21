@@ -292,6 +292,12 @@ struct tu_a5xx_cmd_state {
    float depth_bias_constant;
    float depth_bias_clamp;
    float depth_bias_slope;
+   bool has_dyn_stencil_cmask[2];
+   uint32_t stencil_cmask[2];
+   bool has_dyn_stencil_wmask[2];
+   uint32_t stencil_wmask[2];
+   bool has_dyn_stencil_ref[2];
+   uint32_t stencil_ref[2];
    uint64_t vtx_buf_iova[TU_A5XX_MAX_VTX_BINDINGS];
    uint64_t vtx_buf_size[TU_A5XX_MAX_VTX_BINDINGS];
    bool vtx_dirty;
@@ -3047,6 +3053,76 @@ tu_a5xx_CmdEndRenderPass(VkCommandBuffer commandBuffer)
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
 
+static void
+tu_a5xx_emit_pipe_stencil(struct tu_cs *cs,
+                          struct tu_a5xx_cmd_state *st,
+                          const struct tu_a5xx_pipeline *pipe)
+{
+   struct tu_a5xx_stencil_op_state sf = pipe->stencil_front;
+   struct tu_a5xx_stencil_op_state sb = pipe->stencil_back;
+   if (st->has_dyn_stencil_cmask[0]) sf.compare_mask = st->stencil_cmask[0];
+   if (st->has_dyn_stencil_cmask[1]) sb.compare_mask = st->stencil_cmask[1];
+   if (st->has_dyn_stencil_wmask[0]) sf.write_mask = st->stencil_wmask[0];
+   if (st->has_dyn_stencil_wmask[1]) sb.write_mask = st->stencil_wmask[1];
+   if (st->has_dyn_stencil_ref[0])   sf.reference = st->stencil_ref[0];
+   if (st->has_dyn_stencil_ref[1])   sb.reference = st->stencil_ref[1];
+   uint32_t tmp[16];
+   unsigned ndw = tu_a5xx_hw_emit_stencil_state(
+      tmp, pipe->stencil_test_enable, &sf, &sb);
+   tu_a5xx_emit_dwords(cs, tmp, ndw);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetStencilCompareMask(VkCommandBuffer commandBuffer,
+                                 VkStencilFaceFlags faceMask,
+                                 uint32_t compareMask)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   if (faceMask & VK_STENCIL_FACE_FRONT_BIT) {
+      st->has_dyn_stencil_cmask[0] = true;
+      st->stencil_cmask[0] = compareMask;
+   }
+   if (faceMask & VK_STENCIL_FACE_BACK_BIT) {
+      st->has_dyn_stencil_cmask[1] = true;
+      st->stencil_cmask[1] = compareMask;
+   }
+   st->gfx_dirty = true;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetStencilWriteMask(VkCommandBuffer commandBuffer,
+                               VkStencilFaceFlags faceMask,
+                               uint32_t writeMask)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   if (faceMask & VK_STENCIL_FACE_FRONT_BIT) {
+      st->has_dyn_stencil_wmask[0] = true;
+      st->stencil_wmask[0] = writeMask;
+   }
+   if (faceMask & VK_STENCIL_FACE_BACK_BIT) {
+      st->has_dyn_stencil_wmask[1] = true;
+      st->stencil_wmask[1] = writeMask;
+   }
+   st->gfx_dirty = true;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetStencilReference(VkCommandBuffer commandBuffer,
+                               VkStencilFaceFlags faceMask,
+                               uint32_t reference)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   if (faceMask & VK_STENCIL_FACE_FRONT_BIT) {
+      st->has_dyn_stencil_ref[0] = true;
+      st->stencil_ref[0] = reference;
+   }
+   if (faceMask & VK_STENCIL_FACE_BACK_BIT) {
+      st->has_dyn_stencil_ref[1] = true;
+      st->stencil_ref[1] = reference;
+   }
+   st->gfx_dirty = true;
+}
+
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdSetDepthBias(VkCommandBuffer commandBuffer,
                         float depthBiasConstantFactor,
@@ -3424,10 +3500,7 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
                                         pipe->depth_write_enable,
                                         pipe->depth_compare_op);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_stencil_state(tmp, pipe->stencil_test_enable,
-                                          &pipe->stencil_front,
-                                          &pipe->stencil_back);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      tu_a5xx_emit_pipe_stencil(&cmd->cs, st, pipe);
       ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
@@ -3985,10 +4058,7 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
                                         pipe->depth_write_enable,
                                         pipe->depth_compare_op);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_stencil_state(tmp, pipe->stencil_test_enable,
-                                          &pipe->stencil_front,
-                                          &pipe->stencil_back);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      tu_a5xx_emit_pipe_stencil(&cmd->cs, st, pipe);
       ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
@@ -4055,10 +4125,7 @@ tu_a5xx_CmdDrawIndirect(VkCommandBuffer commandBuffer,
                                         pipe->depth_write_enable,
                                         pipe->depth_compare_op);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_stencil_state(tmp, pipe->stencil_test_enable,
-                                          &pipe->stencil_front,
-                                          &pipe->stencil_back);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      tu_a5xx_emit_pipe_stencil(&cmd->cs, st, pipe);
       ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
@@ -4140,10 +4207,7 @@ tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
                                         pipe->depth_write_enable,
                                         pipe->depth_compare_op);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_stencil_state(tmp, pipe->stencil_test_enable,
-                                          &pipe->stencil_front,
-                                          &pipe->stencil_back);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      tu_a5xx_emit_pipe_stencil(&cmd->cs, st, pipe);
       ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
@@ -4261,6 +4325,9 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->CmdSetViewport = tu_a5xx_CmdSetViewport;
    dispatch_table->CmdSetScissor = tu_a5xx_CmdSetScissor;
    dispatch_table->CmdSetDepthBias = tu_a5xx_CmdSetDepthBias;
+   dispatch_table->CmdSetStencilCompareMask = tu_a5xx_CmdSetStencilCompareMask;
+   dispatch_table->CmdSetStencilWriteMask = tu_a5xx_CmdSetStencilWriteMask;
+   dispatch_table->CmdSetStencilReference = tu_a5xx_CmdSetStencilReference;
    dispatch_table->CmdBindVertexBuffers = tu_a5xx_CmdBindVertexBuffers;
    dispatch_table->CmdBindIndexBuffer = tu_a5xx_CmdBindIndexBuffer;
    dispatch_table->CmdDraw = tu_a5xx_CmdDraw;
