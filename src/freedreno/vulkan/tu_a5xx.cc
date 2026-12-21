@@ -483,6 +483,20 @@ tu_a5xx_emit_preamble(struct tu_device *device, struct tu_cs *cs)
    tu_a5xx_emit_dwords(cs, tmp, ndw);
 }
 
+static void
+tu_a5xx_clear_cmd_state(VkCommandBuffer commandBuffer)
+{
+   simple_mtx_lock(&tu_a5xx_state_mtx);
+   if (tu_a5xx_cmd_states) {
+      struct hash_entry *e = _mesa_hash_table_search(tu_a5xx_cmd_states, commandBuffer);
+      if (e) {
+         free(e->data);
+         _mesa_hash_table_remove(tu_a5xx_cmd_states, e);
+      }
+   }
+   simple_mtx_unlock(&tu_a5xx_state_mtx);
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL
 tu_a5xx_EndCommandBuffer(VkCommandBuffer commandBuffer)
 {
@@ -494,6 +508,7 @@ tu_a5xx_EndCommandBuffer(VkCommandBuffer commandBuffer)
    tu_cs_end(&cmd->cs);
    tu_cs_end(&cmd->draw_cs);
    tu_cs_end(&cmd->draw_epilogue_cs);
+   tu_a5xx_clear_cmd_state(commandBuffer);
    return vk_command_buffer_end(&cmd->vk);
 }
 
