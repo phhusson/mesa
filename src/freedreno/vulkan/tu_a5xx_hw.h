@@ -163,6 +163,21 @@ unsigned tu_a5xx_hw_emit_depth_buf(uint32_t *out, uint32_t depth_fmt,
 unsigned tu_a5xx_hw_emit_depth_state(uint32_t *out, bool test_enable,
                                      bool write_enable, uint32_t compare_op);
 
+struct tu_a5xx_stencil_op_state {
+   uint32_t fail_op;
+   uint32_t pass_op;
+   uint32_t depth_fail_op;
+   uint32_t compare_op;
+   uint32_t compare_mask;
+   uint32_t write_mask;
+   uint32_t reference;
+};
+
+/* Emit RB_STENCIL_CONTROL, RB_STENCILREFMASK, RB_STENCILREFMASK_BF. */
+unsigned tu_a5xx_hw_emit_stencil_state(uint32_t *out, bool enable,
+                                       const struct tu_a5xx_stencil_op_state *front,
+                                       const struct tu_a5xx_stencil_op_state *back);
+
 /* Emit sysmem (bypass) renderpass begin state for a single linear RGBA8 RT. */
 unsigned tu_a5xx_hw_emit_sysmem_prep(uint32_t *out, uint32_t num_sp_cores,
                                      uint32_t width, uint32_t height,
