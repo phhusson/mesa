@@ -1851,6 +1851,7 @@ tu_a5xx_vk_format_cpp(VkFormat fmt)
    case VK_FORMAT_R8_SNORM:
    case VK_FORMAT_R8_UINT:
    case VK_FORMAT_R8_SINT:
+   case VK_FORMAT_R8_SRGB:
    case VK_FORMAT_S8_UINT:
       return 1;
    case VK_FORMAT_R4G4B4A4_UNORM_PACK16:
@@ -1866,6 +1867,7 @@ tu_a5xx_vk_format_cpp(VkFormat fmt)
    case VK_FORMAT_R8G8_SNORM:
    case VK_FORMAT_R8G8_UINT:
    case VK_FORMAT_R8G8_SINT:
+   case VK_FORMAT_R8G8_SRGB:
    case VK_FORMAT_R16_UNORM:
    case VK_FORMAT_R16_SNORM:
    case VK_FORMAT_R16_UINT:
