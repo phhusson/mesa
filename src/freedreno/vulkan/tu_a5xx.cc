@@ -2681,8 +2681,10 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
        rp->load_ops[color_idx] == VK_ATTACHMENT_LOAD_OP_CLEAR &&
        (uint32_t)color_idx < pRenderPassBegin->clearValueCount &&
        pRenderPassBegin->pClearValues) {
-      if (cimg->is_snorm) {
-         uint32_t val = tu_a5xx_pack_clear_snorm(&pRenderPassBegin->pClearValues[color_idx].color);
+      if (cimg->is_snorm || cimg->cpp != 4u) {
+         uint32_t val = cimg->is_snorm
+            ? tu_a5xx_pack_clear_snorm(&pRenderPassBegin->pClearValues[color_idx].color)
+            : tu_a5xx_pack_clear_rgba(&pRenderPassBegin->pClearValues[color_idx].color);
          tu_a5xx_clear_image_rect_cpu_dw(&cmd->cs, cimg, 0, 0, fb->width, fb->height, val);
          ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
