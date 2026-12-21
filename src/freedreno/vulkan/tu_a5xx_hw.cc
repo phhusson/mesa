@@ -165,6 +165,18 @@ tu_a5xx_hw_emit_wfi(uint32_t *out)
 }
 
 extern "C" unsigned
+tu_a5xx_hw_emit_ccu_invalidate(uint32_t *out)
+{
+   uint32_t *p = out;
+   emit_pkt7(&p, CP_EVENT_WRITE, 1);
+   *p++ = PC_CCU_INVALIDATE_COLOR;
+   emit_pkt7(&p, CP_EVENT_WRITE, 1);
+   *p++ = PC_CCU_INVALIDATE_DEPTH;
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
 tu_a5xx_hw_emit_cache_flush_ts(uint32_t *out, uint64_t ts_addr,
                                uint32_t ts_val)
 {
@@ -476,6 +488,156 @@ tu_a5xx_hw_emit_cs_dispatch_indirect(uint32_t *out,
 
    emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
 
+   return (unsigned)(p - out);
+}
+
+extern "C" bool
+tu_a5xx_hw_vk_to_rb_fmt(uint32_t vk_format, uint32_t *out_fmt,
+                        uint32_t *out_swap)
+{
+   *out_swap = WZYX;
+   switch (vk_format) {
+   case 9:   *out_fmt = RB5_R8_UNORM; return true;
+   case 10:  *out_fmt = RB5_R8_SNORM; return true;
+   case 13:  *out_fmt = RB5_R8_UINT; return true;
+   case 14:  *out_fmt = RB5_R8_SINT; return true;
+   case 4:   *out_fmt = RB5_R5G6B5_UNORM; return true;
+   case 16:  *out_fmt = RB5_R8G8_UNORM; return true;
+   case 17:  *out_fmt = RB5_R8G8_SNORM; return true;
+   case 20:  *out_fmt = RB5_R8G8_UINT; return true;
+   case 21:  *out_fmt = RB5_R8G8_SINT; return true;
+   case 37:  /* R8G8B8A8_UNORM */
+   case 43:  /* R8G8B8A8_SRGB */
+      *out_fmt = RB5_R8G8B8A8_UNORM; return true;
+   case 38:  *out_fmt = RB5_R8G8B8A8_SNORM; return true;
+   case 41:  *out_fmt = RB5_R8G8B8A8_UINT; return true;
+   case 42:  *out_fmt = RB5_R8G8B8A8_SINT; return true;
+   case 44:  /* B8G8R8A8_UNORM */
+   case 50:  /* B8G8R8A8_SRGB */
+      *out_fmt = RB5_R8G8B8A8_UNORM; *out_swap = WXYZ; return true;
+   case 64:  *out_fmt = RB5_R10G10B10A2_UNORM; return true;
+   case 68:  *out_fmt = RB5_R10G10B10A2_UINT; return true;
+   case 70:  *out_fmt = RB5_R16_UNORM; return true;
+   case 71:  *out_fmt = RB5_R16_SNORM; return true;
+   case 74:  *out_fmt = RB5_R16_UINT; return true;
+   case 75:  *out_fmt = RB5_R16_SINT; return true;
+   case 76:  *out_fmt = RB5_R16_FLOAT; return true;
+   case 77:  *out_fmt = RB5_R16G16_UNORM; return true;
+   case 78:  *out_fmt = RB5_R16G16_SNORM; return true;
+   case 81:  *out_fmt = RB5_R16G16_UINT; return true;
+   case 82:  *out_fmt = RB5_R16G16_SINT; return true;
+   case 83:  *out_fmt = RB5_R16G16_FLOAT; return true;
+   case 91:  *out_fmt = RB5_R16G16B16A16_UNORM; return true;
+   case 92:  *out_fmt = RB5_R16G16B16A16_SNORM; return true;
+   case 95:  *out_fmt = RB5_R16G16B16A16_UINT; return true;
+   case 96:  *out_fmt = RB5_R16G16B16A16_SINT; return true;
+   case 97:  *out_fmt = RB5_R16G16B16A16_FLOAT; return true;
+   case 98:  *out_fmt = RB5_R32_UINT; return true;
+   case 99:  *out_fmt = RB5_R32_SINT; return true;
+   case 100: *out_fmt = RB5_R32_FLOAT; return true;
+   case 101: *out_fmt = RB5_R32G32_UINT; return true;
+   case 102: *out_fmt = RB5_R32G32_SINT; return true;
+   case 103: *out_fmt = RB5_R32G32_FLOAT; return true;
+   case 107: *out_fmt = RB5_R32G32B32A32_UINT; return true;
+   case 108: *out_fmt = RB5_R32G32B32A32_SINT; return true;
+   case 109: *out_fmt = RB5_R32G32B32A32_FLOAT; return true;
+   case 122: *out_fmt = RB5_R11G11B10_FLOAT; return true;
+   default:
+      *out_fmt = RB5_R8G8B8A8_UNORM;
+      return false;
+   }
+}
+
+extern "C" uint32_t
+tu_a5xx_hw_vk_to_depth_fmt(uint32_t vk_format)
+{
+   switch (vk_format) {
+   case 124: /* VK_FORMAT_D16_UNORM */
+      return DEPTH5_16;
+   case 125: /* VK_FORMAT_X8_D24_UNORM_PACK32 */
+   case 129: /* VK_FORMAT_D24_UNORM_S8_UINT */
+      return DEPTH5_24_8;
+   case 126: /* VK_FORMAT_D32_SFLOAT */
+      return DEPTH5_32;
+   default:
+      return DEPTH5_NONE;
+   }
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_color_rt0(uint32_t *out, uint32_t rb_fmt,
+                          uint32_t swap, uint64_t color_iova,
+                          uint32_t color_pitch, uint32_t color_size)
+{
+   uint32_t *p = out;
+   if (rb_fmt == RB5_NONE) {
+      emit_pkt4(&p, REG_A5XX_RB_MRT_BUF_INFO(0), 5);
+      *p++ = A5XX_RB_MRT_BUF_INFO_COLOR_FORMAT(RB5_NONE);
+      *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0;
+      emit_pkt4(&p, REG_A5XX_SP_FS_MRT_REG(0), 1);
+      *p++ = A5XX_SP_FS_MRT_REG_COLOR_FORMAT(RB5_NONE);
+      emit_pkt4(&p, REG_A5XX_RB_FS_OUTPUT_CNTL, 1);
+      *p++ = A5XX_RB_FS_OUTPUT_CNTL_MRT(0);
+      emit_pkt4(&p, REG_A5XX_RB_RENDER_COMPONENTS, 1);
+      *p++ = 0;
+      emit_pkt4(&p, REG_A5XX_SP_FS_OUTPUT_CNTL, 1);
+      *p++ = A5XX_SP_FS_OUTPUT_CNTL_MRT(0) |
+             A5XX_SP_FS_OUTPUT_CNTL_DEPTH_REGID((63u << 2)) |
+             A5XX_SP_FS_OUTPUT_CNTL_SAMPLEMASK_REGID((63u << 2));
+   } else {
+      emit_pkt4(&p, REG_A5XX_RB_MRT_BUF_INFO(0), 5);
+      *p++ = A5XX_RB_MRT_BUF_INFO_COLOR_FORMAT((enum a5xx_color_fmt)rb_fmt) |
+             A5XX_RB_MRT_BUF_INFO_COLOR_TILE_MODE(TILE5_LINEAR) |
+             A5XX_RB_MRT_BUF_INFO_COLOR_SWAP((enum a3xx_color_swap)swap);
+      *p++ = A5XX_RB_MRT_PITCH(color_pitch);
+      *p++ = A5XX_RB_MRT_ARRAY_PITCH(color_size);
+      *p++ = (uint32_t)(color_iova & 0xffffffffu);
+      *p++ = (uint32_t)(color_iova >> 32);
+      emit_pkt4(&p, REG_A5XX_SP_FS_MRT_REG(0), 1);
+      *p++ = A5XX_SP_FS_MRT_REG_COLOR_FORMAT((enum a5xx_color_fmt)rb_fmt);
+   }
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_depth_buf(uint32_t *out, uint32_t depth_fmt,
+                          uint64_t depth_iova, uint32_t depth_pitch,
+                          uint32_t depth_size)
+{
+   uint32_t *p = out;
+   emit_pkt4(&p, REG_A5XX_RB_DEPTH_BUFFER_INFO, 5);
+   *p++ = A5XX_RB_DEPTH_BUFFER_INFO_DEPTH_FORMAT((enum a5xx_depth_format)depth_fmt);
+   if (depth_fmt == DEPTH5_NONE) {
+      *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0;
+   } else {
+      *p++ = (uint32_t)(depth_iova & 0xffffffffu);
+      *p++ = (uint32_t)(depth_iova >> 32);
+      *p++ = A5XX_RB_DEPTH_BUFFER_PITCH(depth_pitch);
+      *p++ = A5XX_RB_DEPTH_BUFFER_ARRAY_PITCH(depth_size);
+   }
+   emit_pkt4(&p, REG_A5XX_GRAS_SU_DEPTH_BUFFER_INFO, 1);
+   *p++ = A5XX_GRAS_SU_DEPTH_BUFFER_INFO_DEPTH_FORMAT((enum a5xx_depth_format)depth_fmt);
+   emit_pkt4(&p, REG_A5XX_RB_DEPTH_FLAG_BUFFER_BASE, 3);
+   *p++ = 0; *p++ = 0; *p++ = 0;
+   emit_pkt4(&p, REG_A5XX_GRAS_LRZ_BUFFER_BASE, 3);
+   *p++ = 0; *p++ = 0; *p++ = 0;
+   emit_pkt4(&p, REG_A5XX_GRAS_LRZ_FAST_CLEAR_BUFFER_BASE, 2);
+   *p++ = 0; *p++ = 0;
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_depth_state(uint32_t *out, bool test_enable,
+                            bool write_enable, uint32_t compare_op)
+{
+   uint32_t *p = out;
+   uint32_t val = A5XX_RB_DEPTH_CNTL_ZFUNC((enum adreno_compare_func)compare_op);
+   if (test_enable)
+      val |= A5XX_RB_DEPTH_CNTL_Z_TEST_ENABLE | A5XX_RB_DEPTH_CNTL_Z_READ_ENABLE;
+   if (write_enable)
+      val |= A5XX_RB_DEPTH_CNTL_Z_WRITE_ENABLE;
+   emit_pkt4(&p, REG_A5XX_RB_DEPTH_CNTL, 1);
+   *p++ = val;
    return (unsigned)(p - out);
 }
 

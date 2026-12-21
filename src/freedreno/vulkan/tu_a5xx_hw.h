@@ -90,6 +90,9 @@ unsigned tu_a5xx_hw_emit_wfi(uint32_t *out);
 unsigned tu_a5xx_hw_emit_cache_flush_ts(uint32_t *out, uint64_t ts_addr,
                                         uint32_t ts_val);
 
+/* Invalidate CCU color & depth caches (after CP_MEM_WRITE clears). */
+unsigned tu_a5xx_hw_emit_ccu_invalidate(uint32_t *out);
+
 /* Emit compute shader program state. Max 64 dwords. */
 unsigned tu_a5xx_hw_emit_cs_program(uint32_t *out,
                                     const struct tu_a5xx_cs_prog *prog);
@@ -123,6 +126,27 @@ unsigned tu_a5xx_hw_emit_cs_dispatch(uint32_t *out,
 unsigned tu_a5xx_hw_emit_cs_dispatch_indirect(uint32_t *out,
                                               const uint32_t local_size[3],
                                               uint64_t indirect_iova);
+
+/* Map VkFormat to (a5xx_color_fmt, swap). Returns false if unsupported. */
+bool tu_a5xx_hw_vk_to_rb_fmt(uint32_t vk_format, uint32_t *out_fmt,
+                             uint32_t *out_swap);
+
+/* Map VkFormat to a5xx_depth_format (0 = DEPTH5_NONE). */
+uint32_t tu_a5xx_hw_vk_to_depth_fmt(uint32_t vk_format);
+
+/* Emit color MRT0 buffer info (rb_fmt == 0xff disables MRT0). */
+unsigned tu_a5xx_hw_emit_color_rt0(uint32_t *out, uint32_t rb_fmt,
+                                   uint32_t swap, uint64_t color_iova,
+                                   uint32_t color_pitch, uint32_t color_size);
+
+/* Emit depth buffer info (depth_fmt == 0 disables depth). */
+unsigned tu_a5xx_hw_emit_depth_buf(uint32_t *out, uint32_t depth_fmt,
+                                   uint64_t depth_iova, uint32_t depth_pitch,
+                                   uint32_t depth_size);
+
+/* Emit RB_DEPTH_CNTL from VkPipelineDepthStencilStateCreateInfo. */
+unsigned tu_a5xx_hw_emit_depth_state(uint32_t *out, bool test_enable,
+                                     bool write_enable, uint32_t compare_op);
 
 /* Emit sysmem (bypass) renderpass begin state for a single linear RGBA8 RT. */
 unsigned tu_a5xx_hw_emit_sysmem_prep(uint32_t *out, uint32_t num_sp_cores,
