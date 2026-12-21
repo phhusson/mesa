@@ -3783,6 +3783,8 @@ tu_a5xx_CmdCopyImageToBuffer(VkCommandBuffer commandBuffer,
       if (rg->imageSubresource.mipLevel != 0 ||
           rg->imageSubresource.baseArrayLayer != 0)
          continue;
+      if (src->is_depth && rg->imageSubresource.aspectMask == VK_IMAGE_ASPECT_STENCIL_BIT)
+         continue;
       uint32_t row_len = rg->bufferRowLength ? rg->bufferRowLength : rg->imageExtent.width;
       uint32_t dst_pitch = row_len * src->cpp;
       uint64_t dst_base = dst->vk.device_address + rg->bufferOffset;

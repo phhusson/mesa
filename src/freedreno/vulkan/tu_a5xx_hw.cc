@@ -733,6 +733,8 @@ tu_a5xx_hw_emit_depth_buf(uint32_t *out, uint32_t depth_fmt,
    *p++ = A5XX_GRAS_SU_DEPTH_BUFFER_INFO_DEPTH_FORMAT((enum a5xx_depth_format)depth_fmt);
    emit_pkt4(&p, REG_A5XX_RB_DEPTH_FLAG_BUFFER_BASE, 3);
    *p++ = 0; *p++ = 0; *p++ = 0;
+   emit_pkt4(&p, REG_A5XX_RB_STENCIL_INFO, 1);
+   *p++ = 0;
    emit_pkt4(&p, REG_A5XX_GRAS_LRZ_BUFFER_BASE, 3);
    *p++ = 0; *p++ = 0; *p++ = 0;
    emit_pkt4(&p, REG_A5XX_GRAS_LRZ_FAST_CLEAR_BUFFER_BASE, 2);
