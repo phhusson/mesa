@@ -2320,6 +2320,24 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
       struct ir3_shader_linkage l = {};
       ir3_link_shaders(&l, vs, fs, true);
       memcpy(gp->varmask, l.varmask, sizeof(gp->varmask));
+      memset(gp->vinterp, 0, sizeof(gp->vinterp));
+      for (int j = -1; (j = ir3_next_varying(fs, j)) < (int)fs->inputs_count;) {
+         if (fs->inputs[j].flat) {
+            uint32_t loc = fs->inputs[j].inloc;
+            unsigned compmask = fs->inputs[j].compmask;
+            for (unsigned c = 0; c < 4; c++) {
+               if (compmask & (1u << c)) {
+                  unsigned word = loc / 16u;
+                  unsigned shift = (loc % 16u) * 2u;
+                  if (word < 8u) {
+                     gp->vinterp[word] &= ~(0x3u << shift);
+                     gp->vinterp[word] |= (1u /* INTERP_FLAT */ << shift);
+                  }
+                  loc++;
+               }
+            }
+         }
+      }
       gp->pos_loc = l.max_loc;
       ir3_link_add(&l, VARYING_SLOT_POS, gp->pos_regid, 0xf, l.max_loc);
       gp->vs_out_cnt = MIN2(l.cnt, 8u);
