@@ -1934,6 +1934,8 @@ tu_a5xx_CreateImage(VkDevice _device,
    if (!img->block_w) img->block_w = 1u;
    if (!img->block_h) img->block_h = 1u;
    if (!img->cpp) img->cpp = tu_a5xx_vk_format_cpp(img->format);
+   if (img->format == VK_FORMAT_D32_SFLOAT_S8_UINT)
+      img->cpp = 4u;
    bool is_compressed = (img->block_w > 1u || img->block_h > 1u);
    img->is_depth = (tu_a5xx_hw_vk_to_depth_fmt((uint32_t)img->format) != 0);
    img->mip_levels = pCreateInfo->mipLevels ? pCreateInfo->mipLevels : 1u;
@@ -3142,6 +3144,9 @@ tu_a5xx_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
       uint32_t lvl = rg->imageSubresource.mipLevel;
       if (lvl >= dst->mip_levels)
          continue;
+      if (dst->format == VK_FORMAT_D32_SFLOAT_S8_UINT &&
+          rg->imageSubresource.aspectMask == VK_IMAGE_ASPECT_STENCIL_BIT)
+         continue;
       uint32_t row_len = rg->bufferRowLength ? rg->bufferRowLength : rg->imageExtent.width;
       uint32_t img_h = rg->bufferImageHeight ? rg->bufferImageHeight : rg->imageExtent.height;
       uint32_t row_len_blks = DIV_ROUND_UP(row_len, dst->block_w);
@@ -3340,6 +3345,9 @@ tu_a5xx_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
       const VkBufferImageCopy2 *rg = &pInfo->pRegions[r];
       uint32_t lvl = rg->imageSubresource.mipLevel;
       if (lvl >= dst->mip_levels)
+         continue;
+      if (dst->format == VK_FORMAT_D32_SFLOAT_S8_UINT &&
+          rg->imageSubresource.aspectMask == VK_IMAGE_ASPECT_STENCIL_BIT)
          continue;
       uint32_t row_len = rg->bufferRowLength ? rg->bufferRowLength : rg->imageExtent.width;
       uint32_t img_h = rg->bufferImageHeight ? rg->bufferImageHeight : rg->imageExtent.height;
