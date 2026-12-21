@@ -347,10 +347,31 @@ unsigned tu_a5xx_hw_emit_sampled_image(uint32_t *out, uint32_t stage, uint32_t s
 unsigned tu_a5xx_hw_emit_tex_count(uint32_t *out, uint32_t stage, uint32_t count);
 
 /* GMEM (tile-based rendering) helpers for single-color + optional depth. */
-unsigned tu_a5xx_hw_emit_gmem_init(uint32_t *out, uint32_t num_sp_cores);
+struct tu_a5xx_vsc_pipe {
+   uint32_t x, y, w, h;
+};
+
+unsigned tu_a5xx_hw_emit_gmem_init(uint32_t *out, uint32_t num_sp_cores,
+                                   bool hw_binning);
+unsigned tu_a5xx_hw_emit_gmem_binning_init(uint32_t *out,
+                                           uint32_t width, uint32_t height,
+                                           uint32_t bin_w, uint32_t bin_h,
+                                           uint64_t vsc_size_iova,
+                                           const struct tu_a5xx_vsc_pipe pipes[16],
+                                           uint64_t vsc_pipe_base_iova,
+                                           uint32_t vsc_pipe_stride);
+unsigned tu_a5xx_hw_emit_gmem_binning_fini(uint32_t *out, uint64_t ts_addr);
+void tu_a5xx_hw_gmem_patch_vis(uint32_t *dw, uint32_t ndw, bool use_vis);
 unsigned tu_a5xx_hw_emit_gmem_tile_prep(uint32_t *out,
                                         uint32_t x1, uint32_t y1,
                                         uint32_t x2, uint32_t y2);
+unsigned tu_a5xx_hw_emit_gmem_tile_prep_vsc(uint32_t *out,
+                                            uint32_t x1, uint32_t y1,
+                                            uint32_t x2, uint32_t y2,
+                                            uint32_t pipe_idx, uint32_t pipe_size,
+                                            uint32_t tile_n,
+                                            uint64_t pipe_bo_iova,
+                                            uint64_t vsc_size_iova);
 unsigned tu_a5xx_hw_emit_gmem_tile_renderprep(uint32_t *out,
                                               uint32_t bin_w, uint32_t bin_h,
                                               uint32_t rb_fmt, uint32_t swap,
