@@ -1475,6 +1475,34 @@ tu_a5xx_hw_vk_to_tex_fmt(uint32_t vk_format, uint32_t *out_fmt,
                A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_Z) |
                A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_W);
    switch (vk_format) {
+   case 2: /* VK_FORMAT_R4G4B4A4_UNORM_PACK16 */
+      *out_fmt = TFMT5_4_4_4_4_UNORM;
+      *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_W) |
+                  A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_Z) |
+                  A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_Y) |
+                  A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_X);
+      return true;
+   case 4: /* VK_FORMAT_R5G6B5_UNORM_PACK16 */
+      *out_fmt = TFMT5_5_6_5_UNORM;
+      *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_Z) |
+                  A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_Y) |
+                  A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_X) |
+                  A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_ONE);
+      return true;
+   case 6: /* VK_FORMAT_R5G5B5A1_UNORM_PACK16 */
+      *out_fmt = TFMT5_1_5_5_5_UNORM;
+      *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_Z) |
+                  A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_Y) |
+                  A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_X) |
+                  A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_W);
+      return true;
+   case 8: /* VK_FORMAT_A1R5G5B5_UNORM_PACK16 */
+      *out_fmt = TFMT5_5_5_5_1_UNORM;
+      *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_Z) |
+                  A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_Y) |
+                  A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_X) |
+                  A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_W);
+      return true;
    case 9: /* VK_FORMAT_R8_UNORM */
       *out_fmt = TFMT5_8_UNORM;
       *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_X) |
@@ -1490,6 +1518,9 @@ tu_a5xx_hw_vk_to_tex_fmt(uint32_t vk_format, uint32_t *out_fmt,
       return true;
    case 16: /* VK_FORMAT_R8G8_UNORM */
       *out_fmt = TFMT5_8_8_UNORM;
+      return true;
+   case 17: /* VK_FORMAT_R8G8_SNORM */
+      *out_fmt = TFMT5_8_8_SNORM;
       return true;
    case 20: /* VK_FORMAT_R8G8_UINT */
       *out_fmt = TFMT5_8_8_UINT;
@@ -1533,8 +1564,14 @@ tu_a5xx_hw_vk_to_tex_fmt(uint32_t vk_format, uint32_t *out_fmt,
    case 64: /* VK_FORMAT_A2B10G10R10_UNORM_PACK32 */
       *out_fmt = TFMT5_10_10_10_2_UNORM;
       return true;
+   case 68: /* VK_FORMAT_A2B10G10R10_UINT_PACK32 */
+      *out_fmt = TFMT5_10_10_10_2_UINT;
+      return true;
    case 70: /* VK_FORMAT_R16_UNORM */
       *out_fmt = TFMT5_16_UNORM;
+      return true;
+   case 71: /* VK_FORMAT_R16_SNORM */
+      *out_fmt = TFMT5_16_SNORM;
       return true;
    case 74: /* VK_FORMAT_R16_UINT */
       *out_fmt = TFMT5_16_UINT;
@@ -1544,6 +1581,12 @@ tu_a5xx_hw_vk_to_tex_fmt(uint32_t vk_format, uint32_t *out_fmt,
       return true;
    case 76: /* VK_FORMAT_R16_SFLOAT */
       *out_fmt = TFMT5_16_FLOAT;
+      return true;
+   case 77: /* VK_FORMAT_R16G16_UNORM */
+      *out_fmt = TFMT5_16_16_UNORM;
+      return true;
+   case 78: /* VK_FORMAT_R16G16_SNORM */
+      *out_fmt = TFMT5_16_16_SNORM;
       return true;
    case 81: /* VK_FORMAT_R16G16_UINT */
       *out_fmt = TFMT5_16_16_UINT;
@@ -1556,6 +1599,9 @@ tu_a5xx_hw_vk_to_tex_fmt(uint32_t vk_format, uint32_t *out_fmt,
       return true;
    case 91: /* VK_FORMAT_R16G16B16A16_UNORM */
       *out_fmt = TFMT5_16_16_16_16_UNORM;
+      return true;
+   case 92: /* VK_FORMAT_R16G16B16A16_SNORM */
+      *out_fmt = TFMT5_16_16_16_16_SNORM;
       return true;
    case 95: /* VK_FORMAT_R16G16B16A16_UINT */
       *out_fmt = TFMT5_16_16_16_16_UINT;
@@ -1595,6 +1641,30 @@ tu_a5xx_hw_vk_to_tex_fmt(uint32_t vk_format, uint32_t *out_fmt,
       return true;
    case 122: /* VK_FORMAT_B10G11R11_UFLOAT_PACK32 */
       *out_fmt = TFMT5_11_11_10_FLOAT;
+      return true;
+   case 123: /* VK_FORMAT_E5B9G9R9_UFLOAT_PACK32 */
+      *out_fmt = TFMT5_9_9_9_E5_FLOAT;
+      *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_X) |
+                  A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_Y) |
+                  A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_Z) |
+                  A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_ONE);
+      return true;
+   case 127: /* VK_FORMAT_S8_UINT */
+      *out_fmt = TFMT5_8_UINT;
+      *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_X) |
+                  A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_ZERO) |
+                  A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_ZERO) |
+                  A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_ONE);
+      return true;
+   case 1000340000: /* VK_FORMAT_A4R4G4B4_UNORM_PACK16 */
+      *out_fmt = TFMT5_4_4_4_4_UNORM;
+      *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_Z) |
+                  A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_Y) |
+                  A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_X) |
+                  A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_W);
+      return true;
+   case 1000340001: /* VK_FORMAT_A4B4G4R4_UNORM_PACK16 */
+      *out_fmt = TFMT5_4_4_4_4_UNORM;
       return true;
    default:
       *out_fmt = TFMT5_8_8_8_8_UNORM;
