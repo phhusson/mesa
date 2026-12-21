@@ -289,6 +289,7 @@ struct tu_a5xx_cmd_state {
    struct tu_a5xx_pipeline_layout *layout;
    struct tu_a5xx_framebuffer *fb;
    uint32_t mrt_count;
+   bool has_stencil;
    bool cs_dirty;
    bool gfx_dirty;
    float vp_x, vp_y, vp_w, vp_h, vp_min_z, vp_max_z;
@@ -3122,6 +3123,9 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    }
    st->mrt_count = color_count;
+   st->has_stencil = dimg && (dimg->format == VK_FORMAT_D24_UNORM_S8_UINT ||
+                              dimg->format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+                              dimg->format == VK_FORMAT_S8_UINT);
 
    if (dimg) {
       uint32_t dfmt = tu_a5xx_hw_vk_to_depth_fmt((uint32_t)dimg->format);
@@ -3420,7 +3424,7 @@ tu_a5xx_emit_pipe_stencil(struct tu_cs *cs,
    if (st->has_dyn_stencil_ref[1])   sb.reference = st->stencil_ref[1];
    uint32_t tmp[16];
    unsigned ndw = tu_a5xx_hw_emit_stencil_state(
-      tmp, pipe->stencil_test_enable, &sf, &sb);
+      tmp, pipe->stencil_test_enable && st->has_stencil, &sf, &sb);
    tu_a5xx_emit_dwords(cs, tmp, ndw);
 }
 
