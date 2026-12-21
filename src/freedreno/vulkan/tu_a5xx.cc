@@ -2333,6 +2333,100 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
 
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdDrawIndirect(VkCommandBuffer commandBuffer,
+                        VkBuffer buffer,
+                        VkDeviceSize offset,
+                        uint32_t drawCount,
+                        uint32_t stride)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_buffer, buf, buffer);
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
+   if (!st || !st->gfx_pipeline || !buf || drawCount == 0)
+      return;
+   struct tu_a5xx_pipeline *pipe = st->gfx_pipeline;
+   uint32_t tmp[256];
+
+   if (st->gfx_dirty) {
+      unsigned ndw = tu_a5xx_hw_emit_gfx_program(tmp, &pipe->gfx_hw_prog);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_raster(tmp, pipe->cull_mode, pipe->front_cw, pipe->line_width);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable,
+                                       pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
+                                       pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
+                                       pipe->color_write_mask, pipe->blend_constants);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      if (pipe->vs_variant)
+         tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->vs_variant, false);
+      if (pipe->fs_variant)
+         tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->fs_variant, true);
+      st->gfx_dirty = false;
+      st->vtx_dirty = true;
+   }
+   if (st->vtx_dirty) {
+      tu_a5xx_emit_vfd_if_needed(&cmd->cs, st, pipe);
+      st->vtx_dirty = false;
+   }
+   tu_a5xx_emit_gfx_ubos(&cmd->cs, st);
+
+   for (uint32_t i = 0; i < drawCount; i++) {
+      uint64_t iova = buf->vk.device_address + offset + (uint64_t)i * stride;
+      unsigned ndw = tu_a5xx_hw_emit_draw_indirect(tmp, pipe->topology, iova);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   }
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
+                               VkBuffer buffer,
+                               VkDeviceSize offset,
+                               uint32_t drawCount,
+                               uint32_t stride)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_buffer, buf, buffer);
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
+   if (!st || !st->gfx_pipeline || !buf || drawCount == 0)
+      return;
+   struct tu_a5xx_pipeline *pipe = st->gfx_pipeline;
+   uint32_t tmp[256];
+
+   if (st->gfx_dirty) {
+      unsigned ndw = tu_a5xx_hw_emit_gfx_program(tmp, &pipe->gfx_hw_prog);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_raster(tmp, pipe->cull_mode, pipe->front_cw, pipe->line_width);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable,
+                                       pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
+                                       pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
+                                       pipe->color_write_mask, pipe->blend_constants);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      if (pipe->vs_variant)
+         tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->vs_variant, false);
+      if (pipe->fs_variant)
+         tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->fs_variant, true);
+      st->gfx_dirty = false;
+      st->vtx_dirty = true;
+   }
+   if (st->vtx_dirty) {
+      tu_a5xx_emit_vfd_if_needed(&cmd->cs, st, pipe);
+      st->vtx_dirty = false;
+   }
+   tu_a5xx_emit_gfx_ubos(&cmd->cs, st);
+
+   bool is_u16 = (st->idx_type == VK_INDEX_TYPE_UINT16);
+   uint32_t elem_sz = is_u16 ? 2u : 4u;
+   uint32_t max_indices = (uint32_t)(st->idx_buf_size / elem_sz);
+   for (uint32_t i = 0; i < drawCount; i++) {
+      uint64_t iova = buf->vk.device_address + offset + (uint64_t)i * stride;
+      unsigned ndw = tu_a5xx_hw_emit_draw_indexed_indirect(
+         tmp, pipe->topology, st->idx_buf_iova, max_indices, is_u16, iova);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   }
+}
+
 /* -------------------------------------------------------------------------
  * Dispatch & device lifecycle
  * ------------------------------------------------------------------------- */
@@ -2391,6 +2485,8 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->CmdBindIndexBuffer = tu_a5xx_CmdBindIndexBuffer;
    dispatch_table->CmdDraw = tu_a5xx_CmdDraw;
    dispatch_table->CmdDrawIndexed = tu_a5xx_CmdDrawIndexed;
+   dispatch_table->CmdDrawIndirect = tu_a5xx_CmdDrawIndirect;
+   dispatch_table->CmdDrawIndexedIndirect = tu_a5xx_CmdDrawIndexedIndirect;
 }
 
 VkResult
