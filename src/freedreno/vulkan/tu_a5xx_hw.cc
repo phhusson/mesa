@@ -1510,6 +1510,13 @@ tu_a5xx_hw_vk_to_tex_fmt(uint32_t vk_format, uint32_t *out_fmt,
                   A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_ZERO) |
                   A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_ONE);
       return true;
+   case 10: /* VK_FORMAT_R8_SNORM */
+      *out_fmt = TFMT5_8_SNORM;
+      *out_swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_X) |
+                  A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_ZERO) |
+                  A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_ZERO) |
+                  A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_ONE);
+      return true;
    case 13: /* VK_FORMAT_R8_UINT */
       *out_fmt = TFMT5_8_UINT;
       return true;
