@@ -2768,6 +2768,30 @@ tu_a5xx_clear_image_fmt(struct tu_cs *cs, struct tu_a5xx_image *img,
       dw[0] = p | (p << 16);
       break;
    }
+   case VK_FORMAT_A1R5G5B5_UNORM_PACK16: {
+      uint32_t p = (uint32_t)(CLAMP(b, 0.f, 1.f) * 31.f + 0.5f) |
+                   ((uint32_t)(CLAMP(g, 0.f, 1.f) * 31.f + 0.5f) << 5) |
+                   ((uint32_t)(CLAMP(r, 0.f, 1.f) * 31.f + 0.5f) << 10) |
+                   ((uint32_t)(CLAMP(a, 0.f, 1.f) * 1.f + 0.5f) << 15);
+      dw[0] = p | (p << 16);
+      break;
+   }
+   case VK_FORMAT_A4R4G4B4_UNORM_PACK16: {
+      uint32_t p = (uint32_t)(CLAMP(b, 0.f, 1.f) * 15.f + 0.5f) |
+                   ((uint32_t)(CLAMP(g, 0.f, 1.f) * 15.f + 0.5f) << 4) |
+                   ((uint32_t)(CLAMP(r, 0.f, 1.f) * 15.f + 0.5f) << 8) |
+                   ((uint32_t)(CLAMP(a, 0.f, 1.f) * 15.f + 0.5f) << 12);
+      dw[0] = p | (p << 16);
+      break;
+   }
+   case VK_FORMAT_A4B4G4R4_UNORM_PACK16: {
+      uint32_t p = (uint32_t)(CLAMP(r, 0.f, 1.f) * 15.f + 0.5f) |
+                   ((uint32_t)(CLAMP(g, 0.f, 1.f) * 15.f + 0.5f) << 4) |
+                   ((uint32_t)(CLAMP(b, 0.f, 1.f) * 15.f + 0.5f) << 8) |
+                   ((uint32_t)(CLAMP(a, 0.f, 1.f) * 15.f + 0.5f) << 12);
+      dw[0] = p | (p << 16);
+      break;
+   }
    default:
       dw[0] = img->is_snorm ? tu_a5xx_pack_clear_snorm(c) : tu_a5xx_pack_clear_rgba(c);
       break;

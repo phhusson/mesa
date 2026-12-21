@@ -514,8 +514,10 @@ tu_a5xx_hw_vk_to_rb_fmt(uint32_t vk_format, uint32_t *out_fmt,
 {
    *out_swap = WZYX;
    switch (vk_format) {
-   case 2:   *out_fmt = RB5_R4G4B4A4_UNORM; *out_swap = WXYZ; return true;
-   case 3:   *out_fmt = RB5_R4G4B4A4_UNORM; *out_swap = WZYX; return true;
+   case 2:   *out_fmt = RB5_R4G4B4A4_UNORM; *out_swap = XYZW; return true;
+   case 3:   *out_fmt = RB5_R4G4B4A4_UNORM; *out_swap = ZYXW; return true;
+   case 1000340000: *out_fmt = RB5_R4G4B4A4_UNORM; *out_swap = WXYZ; return true;
+   case 1000340001: *out_fmt = RB5_R4G4B4A4_UNORM; *out_swap = WZYX; return true;
    case 4:   *out_fmt = RB5_R5G6B5_UNORM; *out_swap = WXYZ; return true;
    case 6:   *out_fmt = RB5_R5G5B5A1_UNORM; *out_swap = XYZW; return true;
    case 7:   *out_fmt = RB5_R5G5B5A1_UNORM; *out_swap = ZYXW; return true;
@@ -2598,6 +2600,64 @@ tu_a5xx_hw_vk_to_vtx_fmt(uint32_t vk_format, uint32_t *out_fmt,
       *out_fmt = VFMT5_8_8_8_8_SINT;
       *out_is_int = true;
       return true;
+   /* 8-bit */
+   case 9:  *out_fmt = VFMT5_8_UNORM; return true;
+   case 10: *out_fmt = VFMT5_8_SNORM; return true;
+   case 13: *out_fmt = VFMT5_8_UINT; *out_is_int = true; return true;
+   case 14: *out_fmt = VFMT5_8_SINT; *out_is_int = true; return true;
+   case 16: *out_fmt = VFMT5_8_8_UNORM; return true;
+   case 17: *out_fmt = VFMT5_8_8_SNORM; return true;
+   case 20: *out_fmt = VFMT5_8_8_UINT; *out_is_int = true; return true;
+   case 21: *out_fmt = VFMT5_8_8_SINT; *out_is_int = true; return true;
+   case 23: *out_fmt = VFMT5_8_8_8_UNORM; return true;
+   case 24: *out_fmt = VFMT5_8_8_8_SNORM; return true;
+   case 27: *out_fmt = VFMT5_8_8_8_UINT; *out_is_int = true; return true;
+   case 28: *out_fmt = VFMT5_8_8_8_SINT; *out_is_int = true; return true;
+   case 30: *out_fmt = VFMT5_8_8_8_UNORM; *out_swap = WXYZ; return true;
+   case 31: *out_fmt = VFMT5_8_8_8_SNORM; *out_swap = WXYZ; return true;
+   case 34: *out_fmt = VFMT5_8_8_8_UINT; *out_swap = WXYZ; *out_is_int = true; return true;
+   case 35: *out_fmt = VFMT5_8_8_8_SINT; *out_swap = WXYZ; *out_is_int = true; return true;
+   case 38: *out_fmt = VFMT5_8_8_8_8_SNORM; return true;
+   case 45: *out_fmt = VFMT5_8_8_8_8_SNORM; *out_swap = WXYZ; return true;
+   case 48: *out_fmt = VFMT5_8_8_8_8_UINT; *out_swap = WXYZ; *out_is_int = true; return true;
+   case 49: *out_fmt = VFMT5_8_8_8_8_SINT; *out_swap = WXYZ; *out_is_int = true; return true;
+   /* A8B8G8R8_PACK32 */
+   case 51: *out_fmt = VFMT5_8_8_8_8_UNORM; return true;
+   case 52: *out_fmt = VFMT5_8_8_8_8_SNORM; return true;
+   case 55: *out_fmt = VFMT5_8_8_8_8_UINT; *out_is_int = true; return true;
+   case 56: *out_fmt = VFMT5_8_8_8_8_SINT; *out_is_int = true; return true;
+   /* 10-10-10-2 */
+   case 58: *out_fmt = VFMT5_10_10_10_2_UNORM; *out_swap = WXYZ; return true;
+   case 59: *out_fmt = VFMT5_10_10_10_2_SNORM; *out_swap = WXYZ; return true;
+   case 62: *out_fmt = VFMT5_10_10_10_2_UINT; *out_swap = WXYZ; *out_is_int = true; return true;
+   case 63: *out_fmt = VFMT5_10_10_10_2_SINT; *out_swap = WXYZ; *out_is_int = true; return true;
+   case 64: *out_fmt = VFMT5_10_10_10_2_UNORM; return true;
+   case 65: *out_fmt = VFMT5_10_10_10_2_SNORM; return true;
+   case 68: *out_fmt = VFMT5_10_10_10_2_UINT; *out_is_int = true; return true;
+   case 69: *out_fmt = VFMT5_10_10_10_2_SINT; *out_is_int = true; return true;
+   /* 16-bit */
+   case 70: *out_fmt = VFMT5_16_UNORM; return true;
+   case 71: *out_fmt = VFMT5_16_SNORM; return true;
+   case 74: *out_fmt = VFMT5_16_UINT; *out_is_int = true; return true;
+   case 75: *out_fmt = VFMT5_16_SINT; *out_is_int = true; return true;
+   case 76: *out_fmt = VFMT5_16_FLOAT; return true;
+   case 77: *out_fmt = VFMT5_16_16_UNORM; return true;
+   case 78: *out_fmt = VFMT5_16_16_SNORM; return true;
+   case 81: *out_fmt = VFMT5_16_16_UINT; *out_is_int = true; return true;
+   case 82: *out_fmt = VFMT5_16_16_SINT; *out_is_int = true; return true;
+   case 83: *out_fmt = VFMT5_16_16_FLOAT; return true;
+   case 84: *out_fmt = VFMT5_16_16_16_UNORM; return true;
+   case 85: *out_fmt = VFMT5_16_16_16_SNORM; return true;
+   case 88: *out_fmt = VFMT5_16_16_16_UINT; *out_is_int = true; return true;
+   case 89: *out_fmt = VFMT5_16_16_16_SINT; *out_is_int = true; return true;
+   case 90: *out_fmt = VFMT5_16_16_16_FLOAT; return true;
+   case 91: *out_fmt = VFMT5_16_16_16_16_UNORM; return true;
+   case 92: *out_fmt = VFMT5_16_16_16_16_SNORM; return true;
+   case 95: *out_fmt = VFMT5_16_16_16_16_UINT; *out_is_int = true; return true;
+   case 96: *out_fmt = VFMT5_16_16_16_16_SINT; *out_is_int = true; return true;
+   case 97: *out_fmt = VFMT5_16_16_16_16_FLOAT; return true;
+   /* 11-11-10 float */
+   case 122: *out_fmt = VFMT5_11_11_10_FLOAT; return true;
    default:
       return false;
    }
