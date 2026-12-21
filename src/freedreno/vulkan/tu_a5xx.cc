@@ -62,6 +62,7 @@ struct tu_a5xx_pipeline_layout {
    uint32_t set_ubo_offset[TU_A5XX_MAX_SETS];
    uint32_t total_ssbos;
    uint32_t total_ubos;
+   uint32_t push_const_size;
    struct {
       uint32_t set;
       uint32_t binding;
@@ -206,6 +207,7 @@ struct tu_a5xx_cmd_state {
    uint64_t idx_buf_size;
    VkIndexType idx_type;
    uint32_t indirect_seq;
+   uint8_t push_constants[MAX_PUSH_CONSTANTS_SIZE];
 };
 
 static simple_mtx_t tu_a5xx_state_mtx = SIMPLE_MTX_INITIALIZER;
@@ -674,6 +676,13 @@ tu_a5xx_CreatePipelineLayout(VkDevice _device,
    }
    layout->total_ssbos = ssbo_off;
    layout->total_ubos = ubo_off;
+   for (uint32_t p = 0; p < pCreateInfo->pushConstantRangeCount; p++) {
+      uint32_t end = pCreateInfo->pPushConstantRanges[p].offset +
+                     pCreateInfo->pPushConstantRanges[p].size;
+      if (end > layout->push_const_size)
+         layout->push_const_size = end;
+   }
+   layout->push_const_size = MIN2(layout->push_const_size, (uint32_t)MAX_PUSH_CONSTANTS_SIZE);
    *pPipelineLayout = tu_a5xx_pipeline_layout_to_handle(layout);
    return VK_SUCCESS;
 }
@@ -869,6 +878,16 @@ tu_a5xx_lower_vk_resource_index(nir_builder *b, nir_intrinsic_instr *intr,
       return true;
    }
 
+   if (intr->intrinsic == nir_intrinsic_load_push_constant) {
+      b->cursor = nir_before_instr(&intr->instr);
+      uint32_t base = nir_intrinsic_base(intr) / 4;
+      nir_def *load =
+         nir_load_const_ir3(b, intr->num_components, intr->def.bit_size,
+                            nir_ushr_imm(b, intr->src[0].ssa, 2), .base = base);
+      nir_def_replace(&intr->def, load);
+      return true;
+   }
+
    if (intr->intrinsic == nir_intrinsic_load_base_global_invocation_id ||
        intr->intrinsic == nir_intrinsic_load_base_workgroup_id) {
       b->cursor = nir_before_instr(&intr->instr);
@@ -922,6 +941,8 @@ tu_a5xx_CreateComputePipelines(VkDevice _device,
 
       NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_ssbo | nir_var_mem_ubo,
                nir_address_format_32bit_index_offset);
+      NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_push_const,
+               nir_address_format_32bit_offset);
       NIR_PASS(_, nir, nir_lower_vars_to_explicit_types,
                nir_var_mem_shared, tu_a5xx_shared_type_info);
       NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_shared,
@@ -935,6 +956,13 @@ tu_a5xx_CreateComputePipelines(VkDevice _device,
       nir->info.num_ubos = layout ? layout->total_ubos : 0;
 
       struct ir3_shader_options shader_opts = {};
+      if (layout && layout->push_const_size > 0) {
+         uint32_t pc_vec4 = ALIGN_POT(DIV_ROUND_UP(layout->push_const_size, 16u), 4u);
+         shader_opts.push_consts_type = IR3_PUSH_CONSTS_PER_STAGE;
+         shader_opts.push_consts_dwords = pc_vec4 * 4u;
+         ir3_const_alloc(&shader_opts.const_allocs,
+                         IR3_CONST_ALLOC_PUSH_CONSTS, pc_vec4, 4);
+      }
       struct ir3_shader *shader =
          ir3_shader_from_nir(device->compiler, nir, &shader_opts);
       if (!shader)
@@ -1043,6 +1071,47 @@ tu_a5xx_CmdBindPipeline(VkCommandBuffer commandBuffer,
       st->gfx_pipeline = pipe;
       st->gfx_dirty = true;
    }
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdPushConstants(VkCommandBuffer commandBuffer,
+                         VkPipelineLayout layout,
+                         VkShaderStageFlags stageFlags,
+                         uint32_t offset,
+                         uint32_t size,
+                         const void *pValues)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   if (offset >= MAX_PUSH_CONSTANTS_SIZE)
+      return;
+   uint32_t copy_sz = MIN2(size, (uint32_t)MAX_PUSH_CONSTANTS_SIZE - offset);
+   memcpy(st->push_constants + offset, pValues, copy_sz);
+}
+
+static void
+tu_a5xx_emit_push_consts(struct tu_cs *cs,
+                         const struct tu_a5xx_cmd_state *st,
+                         const struct ir3_shader_variant *v,
+                         int stage)
+{
+   if (!v)
+      return;
+   const struct ir3_const_state *const_state = ir3_const_state(v);
+   const struct ir3_const_allocation *a =
+      &const_state->allocs.consts[IR3_CONST_ALLOC_PUSH_CONSTS];
+   if (a->size_vec4 == 0)
+      return;
+   uint32_t sz_dw = MIN2(a->size_vec4 * 4u, (uint32_t)MAX_PUSH_CONSTANTS_SIZE / 4u);
+   uint32_t tmp[3 + MAX_PUSH_CONSTANTS_SIZE / 4];
+   unsigned ndw;
+   if (stage == 2) {
+      ndw = tu_a5xx_hw_emit_cs_consts(tmp, a->offset_vec4 * 4, sz_dw,
+                                      (const uint32_t *)st->push_constants);
+   } else {
+      ndw = tu_a5xx_hw_emit_gfx_consts(tmp, stage == 1, a->offset_vec4 * 4, sz_dw,
+                                       (const uint32_t *)st->push_constants);
+   }
+   tu_a5xx_emit_dwords(cs, tmp, ndw);
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -1176,6 +1245,9 @@ tu_a5xx_emit_cs_common(struct tu_cmd_buffer *cmd,
                               pipe->cs_binary_bo.iova, 2,
                               ubo_addrs, ubo_sizes, ubo_count);
    }
+
+   /* Upload push constants if allocated */
+   tu_a5xx_emit_push_consts(&cmd->cs, st, pipe->cs_variant, 2);
 
    /* Upload CS driver params (num_work_groups, local_group_size, etc.) */
    {
@@ -1592,6 +1664,8 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
 
          NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_ssbo | nir_var_mem_ubo,
                   nir_address_format_32bit_index_offset);
+         NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_push_const,
+                  nir_address_format_32bit_offset);
          NIR_PASS(_, nir, nir_lower_system_values);
          NIR_PASS(_, nir, nir_shader_intrinsics_pass,
                   tu_a5xx_lower_vk_resource_index, nir_metadata_none, layout);
@@ -1604,6 +1678,13 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
          nir->info.num_ubos = layout ? layout->total_ubos : 0;
 
          struct ir3_shader_options shader_opts = {};
+         if (layout && layout->push_const_size > 0) {
+            uint32_t pc_vec4 = ALIGN_POT(DIV_ROUND_UP(layout->push_const_size, 16u), 4u);
+            shader_opts.push_consts_type = IR3_PUSH_CONSTS_PER_STAGE;
+            shader_opts.push_consts_dwords = pc_vec4 * 4u;
+            ir3_const_alloc(&shader_opts.const_allocs,
+                            IR3_CONST_ALLOC_PUSH_CONSTS, pc_vec4, 4);
+         }
          struct ir3_shader *sh =
             ir3_shader_from_nir(device->compiler, nir, &shader_opts);
          struct ir3_shader_key key = {};
@@ -2022,6 +2103,8 @@ tu_a5xx_emit_gfx_ubos(struct tu_cs *cs, struct tu_a5xx_cmd_state *st)
       tu_a5xx_emit_dwords(cs, tmp, ndw);
    }
    if (st->gfx_pipeline) {
+      tu_a5xx_emit_push_consts(cs, st, st->gfx_pipeline->vs_variant, 0);
+      tu_a5xx_emit_push_consts(cs, st, st->gfx_pipeline->fs_variant, 1);
       tu_a5xx_emit_ubo_ranges(cs, st->gfx_pipeline->vs_variant,
                               st->gfx_pipeline->vs_binary_bo.iova, 0,
                               ubo_addrs, ubo_sizes, ubo_count);
@@ -2475,6 +2558,7 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->DestroyFramebuffer = tu_a5xx_DestroyFramebuffer;
    dispatch_table->CmdBindPipeline = tu_a5xx_CmdBindPipeline;
    dispatch_table->CmdBindDescriptorSets = tu_a5xx_CmdBindDescriptorSets;
+   dispatch_table->CmdPushConstants = tu_a5xx_CmdPushConstants;
    dispatch_table->CmdDispatch = tu_a5xx_CmdDispatch;
    dispatch_table->CmdDispatchIndirect = tu_a5xx_CmdDispatchIndirect;
    dispatch_table->CmdBeginRenderPass = tu_a5xx_CmdBeginRenderPass;
