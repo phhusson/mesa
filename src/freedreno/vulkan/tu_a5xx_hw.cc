@@ -2315,10 +2315,12 @@ tu_a5xx_hw_emit_sampler(uint32_t *out, uint32_t stage, uint32_t slot,
       A5XX_TEX_SAMP_0_WRAP_T(vk_addr_to_a5xx_clamp(addr_v)) |
       A5XX_TEX_SAMP_0_WRAP_R(vk_addr_to_a5xx_clamp(addr_w)) |
       A5XX_TEX_SAMP_0_LOD_BIAS(mip_lod_bias);
+   float cl_min_lod = min_lod < 0.0f ? 0.0f : (min_lod > (4095.0f / 256.0f) ? (4095.0f / 256.0f) : min_lod);
+   float cl_max_lod = max_lod < 0.0f ? 0.0f : (max_lod > (4095.0f / 256.0f) ? (4095.0f / 256.0f) : max_lod);
    uint32_t samp1 =
       (unnorm_coords ? A5XX_TEX_SAMP_1_UNNORM_COORDS : 0) |
-      A5XX_TEX_SAMP_1_MIN_LOD(min_lod) |
-      A5XX_TEX_SAMP_1_MAX_LOD(max_lod);
+      A5XX_TEX_SAMP_1_MIN_LOD(cl_min_lod) |
+      A5XX_TEX_SAMP_1_MAX_LOD(cl_max_lod);
    if (compare_enable)
       samp1 |= A5XX_TEX_SAMP_1_COMPARE_FUNC((enum adreno_compare_func)compare_op);
 
