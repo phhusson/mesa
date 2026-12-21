@@ -49,7 +49,8 @@ tu_wsi_init(struct tu_physical_device *physical_device)
    if (result != VK_SUCCESS)
       return result;
 
-   physical_device->wsi_device.supports_modifiers = true;
+   physical_device->wsi_device.supports_modifiers =
+      (physical_device->info->chip != A5XX);
    physical_device->wsi_device.can_present_on_device =
       tu_wsi_can_present_on_device;
 
