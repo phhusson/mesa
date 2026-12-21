@@ -292,7 +292,8 @@ unsigned tu_a5xx_hw_emit_sampler(uint32_t *out, uint32_t stage, uint32_t slot,
                                  uint32_t addr_u, uint32_t addr_v, uint32_t addr_w,
                                  float mip_lod_bias, float min_lod, float max_lod,
                                  bool compare_enable, uint32_t compare_op,
-                                 bool unnorm_coords);
+                                 bool unnorm_coords,
+                                 bool aniso_enable, float max_aniso);
 
 /* Emit a sampled texture descriptor (stage: 0=VS, 1=FS, 2=CS). */
 unsigned tu_a5xx_hw_emit_sampled_image(uint32_t *out, uint32_t stage, uint32_t slot,
