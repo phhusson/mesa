@@ -147,6 +147,9 @@ struct tu_a5xx_image {
    VkFormat format;
    uint32_t width;
    uint32_t height;
+   uint32_t depth;
+   uint32_t array_layers;
+   uint32_t layer_size;
    uint32_t pitch;
    uint32_t size;
    uint32_t cpp;
@@ -154,10 +157,12 @@ struct tu_a5xx_image {
    uint32_t pitch_align;
    uint32_t mip_offset[16];
    uint32_t mip_pitch[16];
+   uint32_t mip_slice_size[16];
    uint64_t iova;
    bool is_bgra;
    bool is_depth;
    bool is_snorm;
+   bool is_3d;
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_image, base,
                                VkImage,
@@ -166,8 +171,11 @@ VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_image, base,
 struct tu_a5xx_image_view {
    struct vk_object_base base;
    struct tu_a5xx_image *image;
+   VkImageViewType view_type;
    uint32_t base_mip_level;
    uint32_t level_count;
+   uint32_t base_array_layer;
+   uint32_t layer_count;
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_image_view, base,
                                VkImageView,
@@ -1257,11 +1265,44 @@ tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
          uint32_t cnt = iv->level_count ? iv->level_count : img->mip_levels;
          if (lvl + cnt > img->mip_levels)
             cnt = img->mip_levels - lvl;
+         uint32_t base_layer = iv->base_array_layer;
+         uint32_t layer_cnt = iv->layer_count ? iv->layer_count : img->array_layers;
+         uint32_t tex_type = 1; /* A5XX_TEX_2D */
+         uint32_t tex_depth = layer_cnt;
+         uint32_t arr_pitch = img->layer_size ? img->layer_size : img->size;
+         uint32_t min_layersz = 0;
+         uint64_t iova = img->iova + img->mip_offset[lvl];
+         switch (iv->view_type) {
+         case VK_IMAGE_VIEW_TYPE_1D:
+         case VK_IMAGE_VIEW_TYPE_1D_ARRAY:
+            tex_type = 0; /* A5XX_TEX_1D */
+            iova += (uint64_t)base_layer * img->layer_size;
+            break;
+         case VK_IMAGE_VIEW_TYPE_CUBE:
+         case VK_IMAGE_VIEW_TYPE_CUBE_ARRAY:
+            tex_type = 2; /* A5XX_TEX_CUBE */
+            tex_depth = layer_cnt / 6u;
+            if (!tex_depth) tex_depth = 1u;
+            iova += (uint64_t)base_layer * img->layer_size;
+            break;
+         case VK_IMAGE_VIEW_TYPE_3D:
+            tex_type = 3; /* A5XX_TEX_3D */
+            tex_depth = img->depth >> lvl;
+            if (!tex_depth) tex_depth = 1u;
+            arr_pitch = img->mip_slice_size[lvl];
+            min_layersz = img->mip_slice_size[img->mip_levels - 1u];
+            break;
+         default:
+            tex_type = 1; /* A5XX_TEX_2D */
+            iova += (uint64_t)base_layer * img->layer_size;
+            break;
+         }
          unsigned ndw = tu_a5xx_hw_emit_sampled_image(
             tmp, stage, tbase + b, (uint32_t)img->format,
-            w, h, 1, img->mip_pitch[lvl], img->size,
+            tex_type,
+            w, h, tex_depth, img->mip_pitch[lvl], arr_pitch, min_layersz,
             cnt, img->pitch_align,
-            img->iova + img->mip_offset[lvl], img->is_depth);
+            iova, img->is_depth);
          tu_a5xx_emit_dwords(cs, tmp, ndw);
       }
       for (uint32_t b = 0; b < ds->samp_count; b++) {
@@ -1864,12 +1905,15 @@ tu_a5xx_CreateImage(VkDevice _device,
    img->format = pCreateInfo->format;
    img->width = pCreateInfo->extent.width;
    img->height = pCreateInfo->extent.height;
+   img->depth = pCreateInfo->extent.depth ? pCreateInfo->extent.depth : 1u;
+   img->array_layers = pCreateInfo->arrayLayers ? pCreateInfo->arrayLayers : 1u;
+   img->is_3d = (pCreateInfo->imageType == VK_IMAGE_TYPE_3D);
    img->cpp = tu_a5xx_vk_format_cpp(img->format);
    img->is_depth = (tu_a5xx_hw_vk_to_depth_fmt((uint32_t)img->format) != 0);
    img->mip_levels = pCreateInfo->mipLevels ? pCreateInfo->mipLevels : 1u;
    if (img->mip_levels > 16u)
       img->mip_levels = 16u;
-   if (img->mip_levels > 1u && !img->is_depth) {
+   if ((img->mip_levels > 1u || img->array_layers > 1u || img->is_3d) && !img->is_depth) {
       uint32_t cpp_shift = img->cpp ? (uint32_t)(ffs(img->cpp) - 1) : 0u;
       uint32_t pa_bytes = 64u << cpp_shift;
       img->pitch_align = cpp_shift;
@@ -1883,22 +1927,43 @@ tu_a5xx_CreateImage(VkDevice _device,
          uint32_t lh = img->height >> l;
          if (!lh)
             lh = 1;
+         uint32_t ld = img->is_3d ? (img->depth >> l) : 1u;
+         if (!ld)
+            ld = 1u;
          if (l == img->mip_levels - 1u)
             lh = ALIGN_POT(lh, 32u);
          img->mip_offset[l] = running;
          img->mip_pitch[l] = lp;
-         running += lh * lp;
+         uint32_t slice_sz;
+         if (img->is_3d) {
+            if (l <= 1u || img->mip_slice_size[l - 1u] > 0xf000u)
+               slice_sz = ALIGN_POT(lh * lp, 4096u);
+            else
+               slice_sz = img->mip_slice_size[l - 1u];
+         } else {
+            slice_sz = lh * lp;
+         }
+         img->mip_slice_size[l] = slice_sz;
+         running += slice_sz * ld;
       }
       img->pitch = img->mip_pitch[0];
-      img->size = running;
+      if (img->is_3d) {
+         img->layer_size = running;
+         img->size = running;
+      } else {
+         img->layer_size = ALIGN_POT(running, 4096u);
+         img->size = img->layer_size * img->array_layers;
+      }
    } else {
       uint32_t pitch_align = img->is_depth ? 128u : 64u;
       img->pitch_align = 0;
       img->pitch = ALIGN_POT(img->width * img->cpp, pitch_align);
       uint32_t h_align = img->is_depth ? ALIGN_POT(img->height, 16u) : img->height;
       img->size = img->pitch * h_align;
+      img->layer_size = ALIGN_POT(img->size, 4096u);
       img->mip_offset[0] = 0;
       img->mip_pitch[0] = img->pitch;
+      img->mip_slice_size[0] = img->size;
    }
    img->is_bgra = (img->format == VK_FORMAT_B8G8R8A8_UNORM ||
                    img->format == VK_FORMAT_B8G8R8A8_SRGB);
@@ -1991,6 +2056,7 @@ tu_a5xx_CreateImageView(VkDevice _device,
       return VK_ERROR_OUT_OF_HOST_MEMORY;
    vk_object_base_init(&device->vk, &view->base, VK_OBJECT_TYPE_IMAGE_VIEW);
    view->image = img;
+   view->view_type = pCreateInfo->viewType;
    uint32_t base = pCreateInfo->subresourceRange.baseMipLevel;
    if (base >= img->mip_levels)
       base = 0;
@@ -1999,6 +2065,14 @@ tu_a5xx_CreateImageView(VkDevice _device,
       cnt = img->mip_levels - base;
    view->base_mip_level = base;
    view->level_count = cnt ? cnt : 1u;
+   uint32_t bl = pCreateInfo->subresourceRange.baseArrayLayer;
+   if (bl >= img->array_layers)
+      bl = 0;
+   uint32_t lc = pCreateInfo->subresourceRange.layerCount;
+   if (lc == VK_REMAINING_ARRAY_LAYERS || bl + lc > img->array_layers)
+      lc = img->array_layers - bl;
+   view->base_array_layer = bl;
+   view->layer_count = lc ? lc : 1u;
    *pView = tu_a5xx_image_view_to_handle(view);
    return VK_SUCCESS;
 }
@@ -2999,20 +3073,36 @@ tu_a5xx_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
    for (uint32_t r = 0; r < regionCount; r++) {
       const VkBufferImageCopy *rg = &pRegions[r];
       uint32_t lvl = rg->imageSubresource.mipLevel;
-      if (lvl >= dst->mip_levels || rg->imageSubresource.baseArrayLayer != 0)
+      if (lvl >= dst->mip_levels)
          continue;
       uint32_t row_len = rg->bufferRowLength ? rg->bufferRowLength : rg->imageExtent.width;
+      uint32_t img_h = rg->bufferImageHeight ? rg->bufferImageHeight : rg->imageExtent.height;
       uint32_t src_pitch = row_len * dst->cpp;
+      uint32_t src_slice = src_pitch * img_h;
       uint32_t row_bytes = rg->imageExtent.width * dst->cpp;
       uint32_t row_dwords = (row_bytes + 3u) / 4u;
-      for (uint32_t y = 0; y < rg->imageExtent.height; y++) {
-         uint64_t sa = src->vk.device_address + rg->bufferOffset + (uint64_t)y * src_pitch;
-         uint64_t da = dst->iova + dst->mip_offset[lvl] +
-                       (uint64_t)(rg->imageOffset.y + y) * dst->mip_pitch[lvl] +
-                       (uint64_t)rg->imageOffset.x * dst->cpp;
-         for (uint32_t x = 0; x < row_dwords; x++) {
-            unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, da + x * 4u, sa + x * 4u);
-            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      uint32_t layers = rg->imageSubresource.layerCount ? rg->imageSubresource.layerCount : 1u;
+      uint32_t depths = rg->imageExtent.depth ? rg->imageExtent.depth : 1u;
+      for (uint32_t layer = 0; layer < layers; layer++) {
+         uint32_t al = rg->imageSubresource.baseArrayLayer + layer;
+         if (al >= dst->array_layers)
+            continue;
+         for (uint32_t z = 0; z < depths; z++) {
+            uint64_t sa_base = src->vk.device_address + rg->bufferOffset +
+                               (uint64_t)(dst->is_3d ? z : layer) * src_slice;
+            uint64_t da_base = dst->iova + dst->mip_offset[lvl] +
+                               (dst->is_3d ? (uint64_t)(rg->imageOffset.z + z) * dst->mip_slice_size[lvl]
+                                           : (uint64_t)al * dst->layer_size);
+            for (uint32_t y = 0; y < rg->imageExtent.height; y++) {
+               uint64_t sa = sa_base + (uint64_t)y * src_pitch;
+               uint64_t da = da_base +
+                             (uint64_t)(rg->imageOffset.y + y) * dst->mip_pitch[lvl] +
+                             (uint64_t)rg->imageOffset.x * dst->cpp;
+               for (uint32_t x = 0; x < row_dwords; x++) {
+                  unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, da + x * 4u, sa + x * 4u);
+                  tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+               }
+            }
          }
       }
    }
@@ -3179,20 +3269,36 @@ tu_a5xx_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
    for (uint32_t r = 0; r < pInfo->regionCount; r++) {
       const VkBufferImageCopy2 *rg = &pInfo->pRegions[r];
       uint32_t lvl = rg->imageSubresource.mipLevel;
-      if (lvl >= dst->mip_levels || rg->imageSubresource.baseArrayLayer != 0)
+      if (lvl >= dst->mip_levels)
          continue;
       uint32_t row_len = rg->bufferRowLength ? rg->bufferRowLength : rg->imageExtent.width;
+      uint32_t img_h = rg->bufferImageHeight ? rg->bufferImageHeight : rg->imageExtent.height;
       uint32_t src_pitch = row_len * dst->cpp;
+      uint32_t src_slice = src_pitch * img_h;
       uint32_t row_bytes = rg->imageExtent.width * dst->cpp;
       uint32_t row_dwords = (row_bytes + 3u) / 4u;
-      for (uint32_t y = 0; y < rg->imageExtent.height; y++) {
-         uint64_t sa = src->vk.device_address + rg->bufferOffset + (uint64_t)y * src_pitch;
-         uint64_t da = dst->iova + dst->mip_offset[lvl] +
-                       (uint64_t)(rg->imageOffset.y + y) * dst->mip_pitch[lvl] +
-                       (uint64_t)rg->imageOffset.x * dst->cpp;
-         for (uint32_t x = 0; x < row_dwords; x++) {
-            unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, da + x * 4u, sa + x * 4u);
-            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      uint32_t layers = rg->imageSubresource.layerCount ? rg->imageSubresource.layerCount : 1u;
+      uint32_t depths = rg->imageExtent.depth ? rg->imageExtent.depth : 1u;
+      for (uint32_t layer = 0; layer < layers; layer++) {
+         uint32_t al = rg->imageSubresource.baseArrayLayer + layer;
+         if (al >= dst->array_layers)
+            continue;
+         for (uint32_t z = 0; z < depths; z++) {
+            uint64_t sa_base = src->vk.device_address + rg->bufferOffset +
+                               (uint64_t)(dst->is_3d ? z : layer) * src_slice;
+            uint64_t da_base = dst->iova + dst->mip_offset[lvl] +
+                               (dst->is_3d ? (uint64_t)(rg->imageOffset.z + z) * dst->mip_slice_size[lvl]
+                                           : (uint64_t)al * dst->layer_size);
+            for (uint32_t y = 0; y < rg->imageExtent.height; y++) {
+               uint64_t sa = sa_base + (uint64_t)y * src_pitch;
+               uint64_t da = da_base +
+                             (uint64_t)(rg->imageOffset.y + y) * dst->mip_pitch[lvl] +
+                             (uint64_t)rg->imageOffset.x * dst->cpp;
+               for (uint32_t x = 0; x < row_dwords; x++) {
+                  unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, da + x * 4u, sa + x * 4u);
+                  tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+               }
+            }
          }
       }
    }

@@ -1984,8 +1984,10 @@ tu_a5xx_hw_emit_sampler(uint32_t *out, uint32_t stage, uint32_t slot,
 extern "C" unsigned
 tu_a5xx_hw_emit_sampled_image(uint32_t *out, uint32_t stage, uint32_t slot,
                               uint32_t vk_format,
+                              uint32_t tex_type,
                               uint32_t width, uint32_t height, uint32_t depth,
                               uint32_t pitch, uint32_t array_pitch,
+                              uint32_t min_layersz,
                               uint32_t mip_levels, uint32_t pitch_align,
                               uint64_t iova, bool is_depth)
 {
@@ -2025,10 +2027,11 @@ tu_a5xx_hw_emit_sampled_image(uint32_t *out, uint32_t stage, uint32_t slot,
           (srgb ? A5XX_TEX_CONST_0_SRGB : 0);
    *p++ = A5XX_TEX_CONST_1_WIDTH(width) |
           A5XX_TEX_CONST_1_HEIGHT(height);
-   *p++ = A5XX_TEX_CONST_2_TYPE(A5XX_TEX_2D) |
+   *p++ = A5XX_TEX_CONST_2_TYPE((enum a5xx_tex_type)tex_type) |
           A5XX_TEX_CONST_2_PITCHALIGN(pitch_align) |
           A5XX_TEX_CONST_2_PITCH(pitch);
-   *p++ = A5XX_TEX_CONST_3_ARRAY_PITCH(aligned_array_pitch);
+   *p++ = A5XX_TEX_CONST_3_ARRAY_PITCH(aligned_array_pitch) |
+          ((tex_type == A5XX_TEX_3D) ? A5XX_TEX_CONST_3_MIN_LAYERSZ(min_layersz) : 0);
    *p++ = (uint32_t)(iova & 0xffffffffu);
    *p++ = (uint32_t)(iova >> 32) | A5XX_TEX_CONST_5_DEPTH(depth);
    *p++ = 0;
