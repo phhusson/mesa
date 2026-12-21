@@ -2448,7 +2448,7 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
       }
       gp->pos_loc = l.max_loc;
       ir3_link_add(&l, VARYING_SLOT_POS, gp->pos_regid, 0xf, l.max_loc);
-      gp->vs_out_cnt = MIN2(l.cnt, 8u);
+      gp->vs_out_cnt = MIN2(l.cnt, 32u);
       gp->max_loc = l.max_loc;
       for (unsigned k = 0; k < gp->vs_out_cnt; k++) {
          gp->vs_out_regid[k] = l.var[k].regid;
