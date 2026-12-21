@@ -379,6 +379,37 @@ tu_physical_device_get_format_properties(
       buffer |= VK_FORMAT_FEATURE_2_ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR;
 
 end:
+   /* On Adreno 5xx (A505), ldib.typed / stib.typed silently drop writes for
+    * SNORM, 16-bit UNORM, RGB10A2, and R11G11B10F in A5XX_SSBO_1_0_FMT.
+    */
+   if (physical_device->info->chip == 5) {
+      switch (vk_format) {
+      case VK_FORMAT_R8_SNORM:
+      case VK_FORMAT_R8G8_SNORM:
+      case VK_FORMAT_R8G8B8A8_SNORM:
+      case VK_FORMAT_R16_UNORM:
+      case VK_FORMAT_R16_SNORM:
+      case VK_FORMAT_R16G16_UNORM:
+      case VK_FORMAT_R16G16_SNORM:
+      case VK_FORMAT_R16G16B16A16_UNORM:
+      case VK_FORMAT_R16G16B16A16_SNORM:
+      case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+      case VK_FORMAT_A2B10G10R10_UINT_PACK32:
+      case VK_FORMAT_B10G11R11_UFLOAT_PACK32: {
+         const VkFormatFeatureFlags2 mask =
+            ~(VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT |
+              VK_FORMAT_FEATURE_2_STORAGE_IMAGE_ATOMIC_BIT |
+              VK_FORMAT_FEATURE_2_STORAGE_READ_WITHOUT_FORMAT_BIT |
+              VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT);
+         linear &= mask;
+         optimal &= mask;
+         break;
+      }
+      default:
+         break;
+      }
+   }
+
    out_properties->linearTilingFeatures = linear;
    out_properties->optimalTilingFeatures = optimal;
    out_properties->bufferFeatures = buffer;
