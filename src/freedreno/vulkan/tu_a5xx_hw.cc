@@ -680,6 +680,57 @@ tu_a5xx_hw_emit_sysmem_prep(uint32_t *out, uint32_t num_sp_cores,
 }
 
 extern "C" unsigned
+tu_a5xx_hw_emit_clear_mrt0_rect(uint32_t *out, uint32_t x, uint32_t y,
+                                uint32_t w, uint32_t h,
+                                uint32_t rgba_packed, uint64_t ts_addr)
+{
+   uint32_t *p = out;
+   if (w == 0 || h == 0)
+      return 0;
+
+   emit_pkt4(&p, REG_A5XX_RB_RESOLVE_CNTL_1, 2);
+   *p++ = A5XX_RB_RESOLVE_CNTL_1_X(x) | A5XX_RB_RESOLVE_CNTL_1_Y(y);
+   *p++ = A5XX_RB_RESOLVE_CNTL_2_X(x + w - 1) |
+          A5XX_RB_RESOLVE_CNTL_2_Y(y + h - 1);
+
+   emit_pkt4(&p, REG_A5XX_RB_RENDER_CNTL, 1);
+   *p++ = 0x00000000;
+
+   emit_pkt4(&p, REG_A5XX_RB_BLIT_CNTL, 1);
+   *p++ = A5XX_RB_BLIT_CNTL_BUF(BLIT_MRT0);
+
+   emit_pkt4(&p, REG_A5XX_RB_CLEAR_CNTL, 1);
+   *p++ = A5XX_RB_CLEAR_CNTL_FAST_CLEAR | A5XX_RB_CLEAR_CNTL_MASK(0xf);
+
+   emit_pkt4(&p, REG_A5XX_RB_CLEAR_COLOR_DW0, 4);
+   *p++ = rgba_packed;
+   *p++ = 0;
+   *p++ = 0;
+   *p++ = 0;
+
+   emit_pkt4(&p, REG_A5XX_VSC_RESOLVE_CNTL, 2);
+   *p++ = A5XX_VSC_RESOLVE_CNTL_X(w) | A5XX_VSC_RESOLVE_CNTL_Y(h);
+   *p++ = 0x00000000;
+
+   emit_pkt7(&p, CP_EVENT_WRITE, 4);
+   *p++ = CCU_RESOLVE;
+   *p++ = (uint32_t)(ts_addr & 0xffffffffu);
+   *p++ = (uint32_t)(ts_addr >> 32);
+   *p++ = 0;
+
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+
+   emit_pkt4(&p, REG_A5XX_RB_CLEAR_CNTL, 1);
+   *p++ = 0;
+   emit_pkt4(&p, REG_A5XX_RB_BLIT_CNTL, 1);
+   *p++ = 0;
+   emit_pkt4(&p, REG_A5XX_RB_RENDER_CNTL, 1);
+   *p++ = 0x00000008;
+
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
 tu_a5xx_hw_emit_clear_mrt0(uint32_t *out, uint32_t width, uint32_t height,
                            uint32_t rgba_packed, uint64_t ts_addr)
 {
@@ -1181,17 +1232,26 @@ tu_a5xx_hw_emit_viewport_scissor(uint32_t *out,
    *p++ = f2u(zoffset);
    *p++ = f2u(zscale);
 
+   uint32_t tl_x, tl_y, br_x, br_y;
+   if (sc_w == 0 || sc_h == 0) {
+      tl_x = 1; tl_y = 1; br_x = 0; br_y = 0;
+   } else {
+      tl_x = sc_x; tl_y = sc_y;
+      br_x = sc_x + sc_w - 1;
+      br_y = sc_y + sc_h - 1;
+   }
+
    emit_pkt4(&p, REG_A5XX_GRAS_SC_SCREEN_SCISSOR_TL_0, 2);
-   *p++ = A5XX_GRAS_SC_SCREEN_SCISSOR_TL_0_X(sc_x) |
-          A5XX_GRAS_SC_SCREEN_SCISSOR_TL_0_Y(sc_y);
-   *p++ = A5XX_GRAS_SC_SCREEN_SCISSOR_BR_0_X(sc_x + sc_w - 1) |
-          A5XX_GRAS_SC_SCREEN_SCISSOR_BR_0_Y(sc_y + sc_h - 1);
+   *p++ = A5XX_GRAS_SC_SCREEN_SCISSOR_TL_0_X(tl_x) |
+          A5XX_GRAS_SC_SCREEN_SCISSOR_TL_0_Y(tl_y);
+   *p++ = A5XX_GRAS_SC_SCREEN_SCISSOR_BR_0_X(br_x) |
+          A5XX_GRAS_SC_SCREEN_SCISSOR_BR_0_Y(br_y);
 
    emit_pkt4(&p, REG_A5XX_GRAS_SC_VIEWPORT_SCISSOR_TL_0, 2);
-   *p++ = A5XX_GRAS_SC_VIEWPORT_SCISSOR_TL_0_X(sc_x) |
-          A5XX_GRAS_SC_VIEWPORT_SCISSOR_TL_0_Y(sc_y);
-   *p++ = A5XX_GRAS_SC_VIEWPORT_SCISSOR_BR_0_X(sc_x + sc_w - 1) |
-          A5XX_GRAS_SC_VIEWPORT_SCISSOR_BR_0_Y(sc_y + sc_h - 1);
+   *p++ = A5XX_GRAS_SC_VIEWPORT_SCISSOR_TL_0_X(tl_x) |
+          A5XX_GRAS_SC_VIEWPORT_SCISSOR_TL_0_Y(tl_y);
+   *p++ = A5XX_GRAS_SC_VIEWPORT_SCISSOR_BR_0_X(br_x) |
+          A5XX_GRAS_SC_VIEWPORT_SCISSOR_BR_0_Y(br_y);
 
    return (unsigned)(p - out);
 }
