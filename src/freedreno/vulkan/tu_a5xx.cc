@@ -2672,6 +2672,28 @@ tu_a5xx_CmdClearColorImage(VkCommandBuffer commandBuffer,
 }
 
 static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdClearDepthStencilImage(VkCommandBuffer commandBuffer,
+                                  VkImage image,
+                                  VkImageLayout imageLayout,
+                                  const VkClearDepthStencilValue *pDepthStencil,
+                                  uint32_t rangeCount,
+                                  const VkImageSubresourceRange *pRanges)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_a5xx_image, img, image);
+   if (!img || !pDepthStencil)
+      return;
+   uint32_t tmp[32];
+   unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   uint32_t val = tu_a5xx_pack_clear_depth_dword(
+      img->format, pDepthStencil->depth, pDepthStencil->stencil);
+   tu_a5xx_clear_image_rect_cpu_dw(&cmd->cs, img, 0, 0, img->width, img->height, val);
+   ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
                        uint32_t indexCount, uint32_t instanceCount,
                        uint32_t firstIndex, int32_t vertexOffset,
@@ -2894,6 +2916,7 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->CmdCopyImageToBuffer = tu_a5xx_CmdCopyImageToBuffer;
    dispatch_table->CmdCopyImageToBuffer2 = tu_a5xx_CmdCopyImageToBuffer2;
    dispatch_table->CmdClearColorImage = tu_a5xx_CmdClearColorImage;
+   dispatch_table->CmdClearDepthStencilImage = tu_a5xx_CmdClearDepthStencilImage;
    dispatch_table->CmdClearAttachments = tu_a5xx_CmdClearAttachments;
    dispatch_table->CreateDescriptorSetLayout = tu_a5xx_CreateDescriptorSetLayout;
    dispatch_table->DestroyDescriptorSetLayout = tu_a5xx_DestroyDescriptorSetLayout;
