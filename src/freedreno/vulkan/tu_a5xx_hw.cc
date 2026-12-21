@@ -1202,7 +1202,7 @@ tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
    *p++ = A5XX_RB_MRT_CONTROL_COMPONENT_ENABLE(write_mask) |
           (enable ? (A5XX_RB_MRT_CONTROL_BLEND | A5XX_RB_MRT_CONTROL_BLEND2) : 0);
 
-   uint32_t rcomp = A5XX_RB_RENDER_COMPONENTS_RT0(write_mask);
+   uint32_t rcomp = mrt_count > 0 ? A5XX_RB_RENDER_COMPONENTS_RT0(write_mask) : 0;
    for (uint32_t i = 1; i < mrt_count && i < 8u; i++)
       rcomp |= (0xfu << (i * 4u));
    emit_pkt4(&p, REG_A5XX_RB_RENDER_COMPONENTS, 1);
