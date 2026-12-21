@@ -159,6 +159,11 @@ unsigned tu_a5xx_hw_emit_depth_buf(uint32_t *out, uint32_t depth_fmt,
                                    uint64_t depth_iova, uint32_t depth_pitch,
                                    uint32_t depth_size);
 
+/* Emit separate S8 stencil buffer (RB_STENCIL_INFO/BASE/PITCH/ARRAY_PITCH). */
+unsigned tu_a5xx_hw_emit_stencil_buf(uint32_t *out, uint64_t stencil_iova,
+                                     uint32_t stencil_pitch,
+                                     uint32_t stencil_size);
+
 /* Emit RB_DEPTH_CNTL from VkPipelineDepthStencilStateCreateInfo. */
 unsigned tu_a5xx_hw_emit_depth_state(uint32_t *out, bool test_enable,
                                      bool write_enable, uint32_t compare_op);
