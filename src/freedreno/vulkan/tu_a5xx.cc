@@ -4,6 +4,7 @@
  */
 
 #include "tu_a5xx.h"
+#include "tu_wsi.h"
 #include "tu_a5xx_hw.h"
 
 #include "tu_buffer.h"
