@@ -2412,6 +2412,7 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
       gp->fs_total_in = fs->total_in;
       gp->fragcoord_compmask = fs->fragcoord_compmask;
       gp->fs_need_pixlod = fs->need_pixlod;
+      gp->fs_need_full_quad = fs->need_full_quad;
       gp->ij_regid[0] = ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_PERSP_PIXEL);
       gp->ij_regid[1] = ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_LINEAR_PIXEL);
       gp->ij_regid[2] = ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_PERSP_CENTROID);
