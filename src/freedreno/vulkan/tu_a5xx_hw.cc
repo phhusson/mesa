@@ -2328,7 +2328,15 @@ tu_a5xx_hw_emit_sampled_image(uint32_t *out, uint32_t stage, uint32_t slot,
              A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_ZERO) |
              A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_ZERO) |
              A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_ONE);
-   } else if (vk_format == 126 /* D32_SFLOAT */) {
+   } else if (vk_format == 125 /* X8_D24_UNORM_PACK32 */ ||
+              vk_format == 129 /* D24_UNORM_S8_UINT */) {
+      fmt = TFMT5_X8Z24_UNORM;
+      swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_X) |
+             A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_ZERO) |
+             A5XX_TEX_CONST_0_SWIZ_Z(A5XX_TEX_ZERO) |
+             A5XX_TEX_CONST_0_SWIZ_W(A5XX_TEX_ONE);
+   } else if (vk_format == 126 /* D32_SFLOAT */ ||
+              vk_format == 130 /* D32_SFLOAT_S8_UINT */) {
       fmt = TFMT5_32_FLOAT;
       swiz = A5XX_TEX_CONST_0_SWIZ_X(A5XX_TEX_X) |
              A5XX_TEX_CONST_0_SWIZ_Y(A5XX_TEX_ZERO) |
