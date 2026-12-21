@@ -135,6 +135,11 @@ unsigned tu_a5xx_hw_emit_clear_mrt0(uint32_t *out, uint32_t width,
                                     uint32_t height, uint32_t rgba_packed,
                                     uint64_t ts_addr);
 
+/* Emit hardware fast-clear of a sub-rectangle of MRT0 color attachment. */
+unsigned tu_a5xx_hw_emit_clear_mrt0_rect(uint32_t *out, uint32_t x, uint32_t y,
+                                         uint32_t w, uint32_t h,
+                                         uint32_t rgba_packed, uint64_t ts_addr);
+
 /* Emit GRAS_SU_CNTL culling / winding / line width. */
 unsigned tu_a5xx_hw_emit_raster(uint32_t *out, uint32_t cull_mode,
                                 bool front_cw, float line_width);
