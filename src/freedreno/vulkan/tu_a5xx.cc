@@ -2566,6 +2566,164 @@ tu_a5xx_pack_clear_depth_dword(VkFormat fmt, float depth, uint32_t stencil)
 static void
 tu_a5xx_clear_image_rect_cpu_dw(struct tu_cs *cs, struct tu_a5xx_image *img,
                                 int32_t x, int32_t y, int32_t w, int32_t h,
+                                uint32_t dword_val);
+
+static uint16_t
+tu_a5xx_f32_to_f16(float f)
+{
+   uint32_t x;
+   memcpy(&x, &f, 4);
+   uint32_t sign = (x >> 16) & 0x8000u;
+   int32_t exp = (int32_t)((x >> 23) & 0xffu) - 127 + 15;
+   uint32_t mant = x & 0x7fffffu;
+   if (exp <= 0)
+      return (uint16_t)sign;
+   if (exp >= 31)
+      return (uint16_t)(sign | 0x7c00u | (mant ? 0x200u : 0u));
+   return (uint16_t)(sign | ((uint32_t)exp << 10) | (mant >> 13));
+}
+
+static uint32_t
+tu_a5xx_pack_unorm16(float v)
+{
+   if (v <= 0.0f) return 0u;
+   if (v >= 1.0f) return 65535u;
+   return (uint32_t)(v * 65535.0f + 0.5f);
+}
+
+static uint32_t
+tu_a5xx_pack_snorm16(float v)
+{
+   if (v <= -1.0f) return 0x8001u;
+   if (v >= 1.0f) return 0x7fffu;
+   int16_t s = (int16_t)(v >= 0.0f ? v * 32767.0f + 0.5f : v * 32767.0f - 0.5f);
+   return (uint32_t)(uint16_t)s;
+}
+
+static void
+tu_a5xx_clear_image_fmt(struct tu_cs *cs, struct tu_a5xx_image *img,
+                        uint32_t w, uint32_t h, const VkClearColorValue *c)
+{
+   float r = c->float32[0], g = c->float32[1], b = c->float32[2], a = c->float32[3];
+   uint32_t dw[4] = {};
+   uint32_t ndw_px = 1;
+   switch (img->format) {
+   case VK_FORMAT_R32G32B32A32_SFLOAT:
+   case VK_FORMAT_R32G32B32A32_UINT:
+   case VK_FORMAT_R32G32B32A32_SINT:
+      memcpy(dw, c->uint32, 16);
+      ndw_px = 4;
+      break;
+   case VK_FORMAT_R32G32_SFLOAT:
+   case VK_FORMAT_R32G32_UINT:
+   case VK_FORMAT_R32G32_SINT:
+      memcpy(dw, c->uint32, 8);
+      ndw_px = 2;
+      break;
+   case VK_FORMAT_R32_SFLOAT:
+   case VK_FORMAT_R32_UINT:
+   case VK_FORMAT_R32_SINT:
+      dw[0] = c->uint32[0];
+      break;
+   case VK_FORMAT_R16G16B16A16_SFLOAT:
+      dw[0] = (uint32_t)tu_a5xx_f32_to_f16(r) | ((uint32_t)tu_a5xx_f32_to_f16(g) << 16);
+      dw[1] = (uint32_t)tu_a5xx_f32_to_f16(b) | ((uint32_t)tu_a5xx_f32_to_f16(a) << 16);
+      ndw_px = 2;
+      break;
+   case VK_FORMAT_R16G16B16A16_UNORM:
+      dw[0] = tu_a5xx_pack_unorm16(r) | (tu_a5xx_pack_unorm16(g) << 16);
+      dw[1] = tu_a5xx_pack_unorm16(b) | (tu_a5xx_pack_unorm16(a) << 16);
+      ndw_px = 2;
+      break;
+   case VK_FORMAT_R16G16B16A16_SNORM:
+      dw[0] = tu_a5xx_pack_snorm16(r) | (tu_a5xx_pack_snorm16(g) << 16);
+      dw[1] = tu_a5xx_pack_snorm16(b) | (tu_a5xx_pack_snorm16(a) << 16);
+      ndw_px = 2;
+      break;
+   case VK_FORMAT_R16G16_SFLOAT:
+      dw[0] = (uint32_t)tu_a5xx_f32_to_f16(r) | ((uint32_t)tu_a5xx_f32_to_f16(g) << 16);
+      break;
+   case VK_FORMAT_R16G16_UNORM:
+      dw[0] = tu_a5xx_pack_unorm16(r) | (tu_a5xx_pack_unorm16(g) << 16);
+      break;
+   case VK_FORMAT_R16G16_SNORM:
+      dw[0] = tu_a5xx_pack_snorm16(r) | (tu_a5xx_pack_snorm16(g) << 16);
+      break;
+   case VK_FORMAT_R16_SFLOAT: {
+      uint32_t h0 = tu_a5xx_f32_to_f16(r);
+      dw[0] = h0 | (h0 << 16);
+      break;
+   }
+   case VK_FORMAT_R16_UNORM: {
+      uint32_t u0 = tu_a5xx_pack_unorm16(r);
+      dw[0] = u0 | (u0 << 16);
+      break;
+   }
+   case VK_FORMAT_R16_SNORM: {
+      uint32_t s0 = tu_a5xx_pack_snorm16(r);
+      dw[0] = s0 | (s0 << 16);
+      break;
+   }
+   case VK_FORMAT_R8_UNORM:
+   case VK_FORMAT_R8_SRGB: {
+      uint32_t u0 = tu_a5xx_pack_unorm8(r);
+      dw[0] = u0 * 0x01010101u;
+      break;
+   }
+   case VK_FORMAT_R8_SNORM: {
+      uint32_t s0 = tu_a5xx_pack_snorm8(r);
+      dw[0] = s0 * 0x01010101u;
+      break;
+   }
+   case VK_FORMAT_R8G8_UNORM:
+   case VK_FORMAT_R8G8_SRGB: {
+      uint32_t u0 = tu_a5xx_pack_unorm8(r) | (tu_a5xx_pack_unorm8(g) << 8);
+      dw[0] = u0 | (u0 << 16);
+      break;
+   }
+   case VK_FORMAT_R8G8_SNORM: {
+      uint32_t s0 = tu_a5xx_pack_snorm8(r) | (tu_a5xx_pack_snorm8(g) << 8);
+      dw[0] = s0 | (s0 << 16);
+      break;
+   }
+   case VK_FORMAT_R5G6B5_UNORM_PACK16: {
+      uint32_t p = (uint32_t)(CLAMP(b, 0.f, 1.f) * 31.f + 0.5f) |
+                   ((uint32_t)(CLAMP(g, 0.f, 1.f) * 63.f + 0.5f) << 5) |
+                   ((uint32_t)(CLAMP(r, 0.f, 1.f) * 31.f + 0.5f) << 11);
+      dw[0] = p | (p << 16);
+      break;
+   }
+   case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+      dw[0] = (uint32_t)(CLAMP(r, 0.f, 1.f) * 1023.f + 0.5f) |
+              ((uint32_t)(CLAMP(g, 0.f, 1.f) * 1023.f + 0.5f) << 10) |
+              ((uint32_t)(CLAMP(b, 0.f, 1.f) * 1023.f + 0.5f) << 20) |
+              ((uint32_t)(CLAMP(a, 0.f, 1.f) * 3.f + 0.5f) << 30);
+      break;
+   default:
+      dw[0] = img->is_snorm ? tu_a5xx_pack_clear_snorm(c) : tu_a5xx_pack_clear_rgba(c);
+      break;
+   }
+
+   if (ndw_px == 1) {
+      tu_a5xx_clear_image_rect_cpu_dw(cs, img, 0, 0, (int32_t)w, (int32_t)h, dw[0]);
+      return;
+   }
+   uint32_t tmp[4];
+   for (uint32_t y = 0; y < h; y++) {
+      uint64_t row = img->iova + (uint64_t)y * img->pitch;
+      for (uint32_t x = 0; x < w; x++) {
+         uint64_t px = row + (uint64_t)x * (ndw_px * 4u);
+         for (uint32_t k = 0; k < ndw_px; k++) {
+            unsigned ndw = tu_a5xx_hw_emit_mem_write(tmp, px + k * 4u, dw[k], 1);
+            tu_a5xx_emit_dwords(cs, tmp, ndw);
+         }
+      }
+   }
+}
+
+static void
+tu_a5xx_clear_image_rect_cpu_dw(struct tu_cs *cs, struct tu_a5xx_image *img,
+                                int32_t x, int32_t y, int32_t w, int32_t h,
                                 uint32_t dword_val)
 {
    uint32_t tmp[2 + 65];
@@ -2601,6 +2759,23 @@ tu_a5xx_clear_image_rect_cpu_dw(struct tu_cs *cs, struct tu_a5xx_image *img,
          dst += (uint64_t)chunk * 4u;
          dwords -= chunk;
       }
+   }
+}
+
+static bool
+tu_a5xx_vk_fmt_is_srgb(VkFormat fmt)
+{
+   switch (fmt) {
+   case VK_FORMAT_R8_SRGB:
+   case VK_FORMAT_R8G8_SRGB:
+   case VK_FORMAT_R8G8B8_SRGB:
+   case VK_FORMAT_B8G8R8_SRGB:
+   case VK_FORMAT_R8G8B8A8_SRGB:
+   case VK_FORMAT_B8G8R8A8_SRGB:
+   case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
+      return true;
+   default:
+      return false;
    }
 }
 
@@ -2653,10 +2828,12 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
    if (cimg) {
       uint32_t rb_fmt = 0, swap = 0;
       tu_a5xx_hw_vk_to_rb_fmt((uint32_t)cimg->format, &rb_fmt, &swap);
-      ndw = tu_a5xx_hw_emit_color_rt0(tmp, rb_fmt, swap, cimg->iova, cimg->pitch, cimg->size);
+      ndw = tu_a5xx_hw_emit_color_rt0(tmp, rb_fmt, swap,
+                                      tu_a5xx_vk_fmt_is_srgb(cimg->format),
+                                      cimg->iova, cimg->pitch, cimg->size);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    } else {
-      ndw = tu_a5xx_hw_emit_color_rt0(tmp, 0xff, 0, 0, 0, 0);
+      ndw = tu_a5xx_hw_emit_color_rt0(tmp, 0xff, 0, false, 0, 0, 0);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    }
 
@@ -2665,7 +2842,9 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
          struct tu_a5xx_image *mi = fb->attachments[color_idxs[m]]->image;
          uint32_t mfmt = 0, mswap = 0;
          tu_a5xx_hw_vk_to_rb_fmt((uint32_t)mi->format, &mfmt, &mswap);
-         ndw = tu_a5xx_hw_emit_mrt_slot(tmp, m, mfmt, mswap, mi->iova, mi->pitch, mi->size);
+         ndw = tu_a5xx_hw_emit_mrt_slot(tmp, m, mfmt, mswap,
+                                        tu_a5xx_vk_fmt_is_srgb(mi->format),
+                                        mi->iova, mi->pitch, mi->size);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       }
       ndw = tu_a5xx_hw_emit_mrt_count(tmp, color_count);
@@ -2683,11 +2862,14 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
        rp->load_ops[color_idx] == VK_ATTACHMENT_LOAD_OP_CLEAR &&
        (uint32_t)color_idx < pRenderPassBegin->clearValueCount &&
        pRenderPassBegin->pClearValues) {
-      if (cimg->is_snorm || cimg->cpp != 4u) {
-         uint32_t val = cimg->is_snorm
-            ? tu_a5xx_pack_clear_snorm(&pRenderPassBegin->pClearValues[color_idx].color)
-            : tu_a5xx_pack_clear_rgba(&pRenderPassBegin->pClearValues[color_idx].color);
-         tu_a5xx_clear_image_rect_cpu_dw(&cmd->cs, cimg, 0, 0, fb->width, fb->height, val);
+      if (cimg->is_snorm || cimg->cpp != 4u ||
+          cimg->format == VK_FORMAT_R32_SFLOAT ||
+          cimg->format == VK_FORMAT_R16G16_SFLOAT ||
+          cimg->format == VK_FORMAT_R16G16_UNORM ||
+          cimg->format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ||
+          cimg->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32) {
+         tu_a5xx_clear_image_fmt(&cmd->cs, cimg, fb->width, fb->height,
+                                 &pRenderPassBegin->pClearValues[color_idx].color);
          ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       } else {

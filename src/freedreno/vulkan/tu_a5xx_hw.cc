@@ -514,12 +514,20 @@ tu_a5xx_hw_vk_to_rb_fmt(uint32_t vk_format, uint32_t *out_fmt,
 {
    *out_swap = WZYX;
    switch (vk_format) {
-   case 9:   *out_fmt = RB5_R8_UNORM; return true;
+   case 2:   *out_fmt = RB5_R4G4B4A4_UNORM; return true;
+   case 3:   *out_fmt = RB5_R4G4B4A4_UNORM; *out_swap = WXYZ; return true;
+   case 4:   *out_fmt = RB5_R5G6B5_UNORM; return true;
+   case 6:   *out_fmt = RB5_R5G5B5A1_UNORM; return true;
+   case 7:   *out_fmt = RB5_R5G5B5A1_UNORM; *out_swap = WXYZ; return true;
+   case 9:   /* R8_UNORM */
+   case 15:  /* R8_SRGB */
+      *out_fmt = RB5_R8_UNORM; return true;
    case 10:  *out_fmt = RB5_R8_SNORM; return true;
    case 13:  *out_fmt = RB5_R8_UINT; return true;
    case 14:  *out_fmt = RB5_R8_SINT; return true;
-   case 4:   *out_fmt = RB5_R5G6B5_UNORM; return true;
-   case 16:  *out_fmt = RB5_R8G8_UNORM; return true;
+   case 16:  /* R8G8_UNORM */
+   case 22:  /* R8G8_SRGB */
+      *out_fmt = RB5_R8G8_UNORM; return true;
    case 17:  *out_fmt = RB5_R8G8_SNORM; return true;
    case 20:  *out_fmt = RB5_R8G8_UINT; return true;
    case 21:  *out_fmt = RB5_R8G8_SINT; return true;
@@ -582,9 +590,11 @@ tu_a5xx_hw_vk_to_depth_fmt(uint32_t vk_format)
 }
 
 static uint32_t
-a5xx_sp_fs_mrt_reg(uint32_t rb_fmt)
+a5xx_sp_fs_mrt_reg(uint32_t rb_fmt, bool srgb)
 {
    uint32_t reg = A5XX_SP_FS_MRT_REG_COLOR_FORMAT((enum a5xx_color_fmt)rb_fmt);
+   if (srgb)
+      reg |= A5XX_SP_FS_MRT_REG_COLOR_SRGB;
    switch ((enum a5xx_color_fmt)rb_fmt) {
    case RB5_R8_UINT:
    case RB5_R8G8_UINT:
@@ -617,7 +627,7 @@ a5xx_sp_fs_mrt_reg(uint32_t rb_fmt)
 
 extern "C" unsigned
 tu_a5xx_hw_emit_color_rt0(uint32_t *out, uint32_t rb_fmt,
-                          uint32_t swap, uint64_t color_iova,
+                          uint32_t swap, bool srgb, uint64_t color_iova,
                           uint32_t color_pitch, uint32_t color_size)
 {
    uint32_t *p = out;
@@ -639,34 +649,36 @@ tu_a5xx_hw_emit_color_rt0(uint32_t *out, uint32_t rb_fmt,
       emit_pkt4(&p, REG_A5XX_RB_MRT_BUF_INFO(0), 5);
       *p++ = A5XX_RB_MRT_BUF_INFO_COLOR_FORMAT((enum a5xx_color_fmt)rb_fmt) |
              A5XX_RB_MRT_BUF_INFO_COLOR_TILE_MODE(TILE5_LINEAR) |
-             A5XX_RB_MRT_BUF_INFO_COLOR_SWAP((enum a3xx_color_swap)swap);
+             A5XX_RB_MRT_BUF_INFO_COLOR_SWAP((enum a3xx_color_swap)swap) |
+             (srgb ? A5XX_RB_MRT_BUF_INFO_COLOR_SRGB : 0);
       *p++ = A5XX_RB_MRT_PITCH(color_pitch);
       *p++ = A5XX_RB_MRT_ARRAY_PITCH(color_size);
       *p++ = (uint32_t)(color_iova & 0xffffffffu);
       *p++ = (uint32_t)(color_iova >> 32);
       emit_pkt4(&p, REG_A5XX_SP_FS_MRT_REG(0), 1);
-      *p++ = a5xx_sp_fs_mrt_reg(rb_fmt);
+      *p++ = a5xx_sp_fs_mrt_reg(rb_fmt, srgb);
    }
    return (unsigned)(p - out);
 }
 
 extern "C" unsigned
 tu_a5xx_hw_emit_mrt_slot(uint32_t *out, uint32_t idx, uint32_t rb_fmt,
-                         uint32_t swap, uint64_t color_iova,
+                         uint32_t swap, bool srgb, uint64_t color_iova,
                          uint32_t color_pitch, uint32_t color_size)
 {
    uint32_t *p = out;
    emit_pkt4(&p, REG_A5XX_RB_MRT_BUF_INFO(idx), 5);
    *p++ = A5XX_RB_MRT_BUF_INFO_COLOR_FORMAT((enum a5xx_color_fmt)rb_fmt) |
           A5XX_RB_MRT_BUF_INFO_COLOR_TILE_MODE(TILE5_LINEAR) |
-          A5XX_RB_MRT_BUF_INFO_COLOR_SWAP((enum a3xx_color_swap)swap);
+          A5XX_RB_MRT_BUF_INFO_COLOR_SWAP((enum a3xx_color_swap)swap) |
+          (srgb ? A5XX_RB_MRT_BUF_INFO_COLOR_SRGB : 0);
    *p++ = A5XX_RB_MRT_PITCH(color_pitch);
    *p++ = A5XX_RB_MRT_ARRAY_PITCH(color_size);
    *p++ = (uint32_t)(color_iova & 0xffffffffu);
    *p++ = (uint32_t)(color_iova >> 32);
 
    emit_pkt4(&p, REG_A5XX_SP_FS_MRT_REG(idx), 1);
-   *p++ = a5xx_sp_fs_mrt_reg(rb_fmt);
+   *p++ = a5xx_sp_fs_mrt_reg(rb_fmt, srgb);
 
    emit_pkt4(&p, REG_A5XX_RB_MRT_FLAG_BUFFER(idx), 4);
    *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0;

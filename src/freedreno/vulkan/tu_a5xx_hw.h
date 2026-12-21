@@ -143,12 +143,12 @@ uint32_t tu_a5xx_hw_vk_to_depth_fmt(uint32_t vk_format);
 
 /* Emit color MRT0 buffer info (rb_fmt == 0xff disables MRT0). */
 unsigned tu_a5xx_hw_emit_color_rt0(uint32_t *out, uint32_t rb_fmt,
-                                   uint32_t swap, uint64_t color_iova,
+                                   uint32_t swap, bool srgb, uint64_t color_iova,
                                    uint32_t color_pitch, uint32_t color_size);
 
 /* Emit color MRT slot (idx >= 1) buffer info. */
 unsigned tu_a5xx_hw_emit_mrt_slot(uint32_t *out, uint32_t idx, uint32_t rb_fmt,
-                                  uint32_t swap, uint64_t color_iova,
+                                  uint32_t swap, bool srgb, uint64_t color_iova,
                                   uint32_t color_pitch, uint32_t color_size);
 
 /* Update MRT count and render component enable masks. */
