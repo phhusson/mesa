@@ -77,7 +77,8 @@ tu_a5xx_hw_emit_preamble(uint32_t *out, uint32_t highest_bank_bit)
    *p++ = 0x00000800;
 
    emit_pkt4(&p, REG_A5XX_TPL1_MODE_CNTL, 1);
-   *p++ = 0x00000444 | A5XX_TPL1_MODE_CNTL_HIGHESTBANKBIT(hbb);
+   /* Bit 4 (0x10): round float array layer coordinate to nearest int per Vulkan. */
+   *p++ = 0x00000454 | A5XX_TPL1_MODE_CNTL_HIGHESTBANKBIT(hbb);
 
    emit_pkt4(&p, REG_A5XX_HLSQ_TIMEOUT_THRESHOLD_0, 2);
    *p++ = 0x00000080;
@@ -1906,7 +1907,8 @@ tu_a5xx_hw_emit_blit_2d(uint32_t *out,
    *p++ = A5XX_SP_MODE_CNTL_SSBO_CONSTS_ENABLE |
           A5XX_SP_MODE_CNTL_CONSTANT_DEMOTION_ENABLE | 0x8;
    emit_pkt4(&p, REG_A5XX_TPL1_MODE_CNTL, 1);
-   *p++ = 0x00000444 | A5XX_TPL1_MODE_CNTL_HIGHESTBANKBIT(hbb);
+   /* Bit 4 (0x10): round float array layer coordinate to nearest int per Vulkan. */
+   *p++ = 0x00000454 | A5XX_TPL1_MODE_CNTL_HIGHESTBANKBIT(hbb);
    emit_pkt4(&p, REG_A5XX_HLSQ_MODE_CNTL, 1);
    *p++ = A5XX_HLSQ_MODE_CNTL_SSBO_CONSTS_ENABLE;
    emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
