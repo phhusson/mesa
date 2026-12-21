@@ -1212,9 +1212,23 @@ tu_a5xx_lower_tex_derefs_cb(nir_builder *b, nir_instr *instr, void *data)
                }
             }
          }
-         tex->texture_index = slot;
-         nir_tex_instr_remove_src(tex, i);
-         i--;
+         if (deref && deref->deref_type == nir_deref_type_array) {
+            if (nir_src_is_const(deref->arr.index)) {
+               tex->texture_index = slot + nir_src_as_uint(deref->arr.index);
+               nir_tex_instr_remove_src(tex, i);
+               i--;
+            } else {
+               b->cursor = nir_before_instr(&tex->instr);
+               nir_def *idx = nir_iadd_imm(b, deref->arr.index.ssa, slot);
+               tex->texture_index = slot;
+               tex->src[i].src_type = nir_tex_src_texture_offset;
+               nir_src_rewrite(&tex->src[i].src, idx);
+            }
+         } else {
+            tex->texture_index = slot;
+            nir_tex_instr_remove_src(tex, i);
+            i--;
+         }
          progress = true;
       } else if (tex->src[i].src_type == nir_tex_src_sampler_deref) {
          nir_deref_instr *deref = nir_src_as_deref(tex->src[i].src);
@@ -1230,9 +1244,23 @@ tu_a5xx_lower_tex_derefs_cb(nir_builder *b, nir_instr *instr, void *data)
                }
             }
          }
-         tex->sampler_index = slot;
-         nir_tex_instr_remove_src(tex, i);
-         i--;
+         if (deref && deref->deref_type == nir_deref_type_array) {
+            if (nir_src_is_const(deref->arr.index)) {
+               tex->sampler_index = slot + nir_src_as_uint(deref->arr.index);
+               nir_tex_instr_remove_src(tex, i);
+               i--;
+            } else {
+               b->cursor = nir_before_instr(&tex->instr);
+               nir_def *idx = nir_iadd_imm(b, deref->arr.index.ssa, slot);
+               tex->sampler_index = slot;
+               tex->src[i].src_type = nir_tex_src_sampler_offset;
+               nir_src_rewrite(&tex->src[i].src, idx);
+            }
+         } else {
+            tex->sampler_index = slot;
+            nir_tex_instr_remove_src(tex, i);
+            i--;
+         }
          progress = true;
       }
    }
