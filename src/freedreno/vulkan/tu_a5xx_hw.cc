@@ -1691,6 +1691,26 @@ tu_a5xx_hw_emit_storage_image(uint32_t *out,
    bool srgb = false;
    tu_a5xx_hw_vk_to_tex_fmt(vk_format, &fmt, &swap, &srgb, &swiz);
 
+   /* On Adreno 505, ldib.typed / stib.typed silently drop writes for 2-channel
+    * (RG8/RG16/RG32) TFMT5 values in A5XX_SSBO_1_0_FMT.  Since the shader
+    * already specifies ncomp = 2 via cat6.iim_val and byte offset uses the
+    * true cpp in A5XX_SSBO_0_3_CPP, using the matching 4-channel TFMT5 of the
+    * same bit width/type is bit-exact while keeping TEX_CONST_0 unmodified.
+    */
+   uint32_t ibo_fmt = fmt;
+   switch (ibo_fmt) {
+   case TFMT5_8_8_UNORM:   ibo_fmt = TFMT5_8_8_8_8_UNORM; break;
+   case TFMT5_8_8_UINT:    ibo_fmt = TFMT5_8_8_8_8_UINT; break;
+   case TFMT5_8_8_SINT:    ibo_fmt = TFMT5_8_8_8_8_SINT; break;
+   case TFMT5_16_16_FLOAT: ibo_fmt = TFMT5_16_16_16_16_FLOAT; break;
+   case TFMT5_16_16_SINT:  ibo_fmt = TFMT5_16_16_16_16_SINT; break;
+   case TFMT5_16_16_UINT:  ibo_fmt = TFMT5_16_16_16_16_UINT; break;
+   case TFMT5_32_32_FLOAT: ibo_fmt = TFMT5_32_32_32_32_FLOAT; break;
+   case TFMT5_32_32_UINT:  ibo_fmt = TFMT5_32_32_32_32_UINT; break;
+   case TFMT5_32_32_SINT:  ibo_fmt = TFMT5_32_32_32_32_SINT; break;
+   default: break;
+   }
+
    enum a4xx_state_block texsb = is_fs ? SB4_FS_TEX : SB4_CS_TEX;
    enum a4xx_state_block imgsb = is_fs ? SB4_SSBO : SB4_CS_SSBO;
    uint32_t aligned_array_pitch = (array_pitch + 4095u) & ~4095u;
@@ -1745,7 +1765,7 @@ tu_a5xx_hw_emit_storage_image(uint32_t *out,
    *p++ = CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS) |
           CP_LOAD_STATE4_1_EXT_SRC_ADDR(0);
    *p++ = CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0);
-   *p++ = A5XX_SSBO_1_0_FMT((enum a5xx_tex_fmt)fmt) |
+   *p++ = A5XX_SSBO_1_0_FMT((enum a5xx_tex_fmt)ibo_fmt) |
           A5XX_SSBO_1_0_SWAP((enum a3xx_color_swap)swap) |
           A5XX_SSBO_1_0_WIDTH(width);
    *p++ = A5XX_SSBO_1_1_HEIGHT(height) |
