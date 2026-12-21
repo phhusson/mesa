@@ -1961,7 +1961,6 @@ tu_a5xx_hw_emit_sampler(uint32_t *out, uint32_t stage, uint32_t slot,
       A5XX_TEX_SAMP_0_WRAP_R(vk_addr_to_a5xx_clamp(addr_w)) |
       A5XX_TEX_SAMP_0_LOD_BIAS(mip_lod_bias);
    uint32_t samp1 =
-      A5XX_TEX_SAMP_1_CUBEMAPSEAMLESSFILTOFF |
       (unnorm_coords ? A5XX_TEX_SAMP_1_UNNORM_COORDS : 0) |
       A5XX_TEX_SAMP_1_MIN_LOD(min_lod) |
       A5XX_TEX_SAMP_1_MAX_LOD(max_lod);
