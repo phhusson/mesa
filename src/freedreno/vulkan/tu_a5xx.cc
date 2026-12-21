@@ -2580,7 +2580,7 @@ tu_a5xx_pack_clear_depth_dword(VkFormat fmt, float depth, uint32_t stencil)
       uint32_t d16 = (uint32_t)(depth * 65535.0f + 0.5f);
       return d16 | (d16 << 16);
    }
-   if (fmt == VK_FORMAT_D32_SFLOAT) {
+   if (fmt == VK_FORMAT_D32_SFLOAT || fmt == VK_FORMAT_D32_SFLOAT_S8_UINT) {
       uint32_t bits;
       memcpy(&bits, &depth, sizeof(bits));
       return bits;
