@@ -346,6 +346,30 @@ unsigned tu_a5xx_hw_emit_sampled_image(uint32_t *out, uint32_t stage, uint32_t s
 /* Set TPL1_{VS,FS,CS}_TEX_COUNT (stage: 0=VS, 1=FS, 2=CS). */
 unsigned tu_a5xx_hw_emit_tex_count(uint32_t *out, uint32_t stage, uint32_t count);
 
+/* GMEM (tile-based rendering) helpers for single-color + optional depth. */
+unsigned tu_a5xx_hw_emit_gmem_init(uint32_t *out, uint32_t num_sp_cores);
+unsigned tu_a5xx_hw_emit_gmem_tile_prep(uint32_t *out,
+                                        uint32_t x1, uint32_t y1,
+                                        uint32_t x2, uint32_t y2);
+unsigned tu_a5xx_hw_emit_gmem_tile_renderprep(uint32_t *out,
+                                              uint32_t bin_w, uint32_t bin_h,
+                                              uint32_t rb_fmt, uint32_t swap,
+                                              bool srgb,
+                                              uint32_t depth_fmt, uint32_t depth_cpp,
+                                              uint32_t color_gmem_base,
+                                              uint32_t depth_gmem_base);
+unsigned tu_a5xx_hw_emit_gmem_tile_clear(uint32_t *out,
+                                         bool clear_color, uint32_t rgba_packed,
+                                         bool clear_depth, uint32_t zs_packed,
+                                         uint32_t zs_mask,
+                                         uint64_t ts_addr);
+unsigned tu_a5xx_hw_emit_gmem_tile_resolve(uint32_t *out,
+                                           uint64_t color_iova,
+                                           uint32_t color_pitch,
+                                           uint32_t color_size,
+                                           uint64_t ts_addr);
+unsigned tu_a5xx_hw_emit_gmem_fini(uint32_t *out, uint64_t ts_addr);
+
 #ifdef __cplusplus
 }
 #endif

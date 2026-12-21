@@ -312,6 +312,19 @@ struct tu_a5xx_cmd_state {
    VkIndexType idx_type;
    uint32_t indirect_seq;
    uint8_t push_constants[MAX_PUSH_CONSTANTS_SIZE];
+   /* GMEM render pass recording state */
+   bool gmem_active;
+   struct tu_cs gmem_saved_cs;
+   struct tu_cs gmem_rp_cs;
+   struct tu_a5xx_image *gmem_cimg;
+   struct tu_a5xx_image *gmem_dimg;
+   uint32_t gmem_width, gmem_height;
+   uint32_t gmem_bin_w, gmem_bin_h;
+   uint32_t gmem_rb_fmt, gmem_swap;
+   bool gmem_srgb;
+   uint32_t gmem_depth_fmt, gmem_depth_cpp;
+   bool gmem_clear_color, gmem_clear_depth;
+   uint32_t gmem_clear_rgba, gmem_clear_zs, gmem_clear_zs_mask;
 };
 
 static simple_mtx_t tu_a5xx_state_mtx = SIMPLE_MTX_INITIALIZER;
@@ -564,7 +577,12 @@ tu_a5xx_clear_cmd_state(VkCommandBuffer commandBuffer)
    if (tu_a5xx_cmd_states) {
       struct hash_entry *e = _mesa_hash_table_search(tu_a5xx_cmd_states, commandBuffer);
       if (e) {
-         free(e->data);
+         struct tu_a5xx_cmd_state *st = (struct tu_a5xx_cmd_state *)e->data;
+         if (st->gmem_active) {
+            tu_cs_finish(&st->gmem_rp_cs);
+            st->gmem_active = false;
+         }
+         free(st);
          _mesa_hash_table_remove(tu_a5xx_cmd_states, e);
       }
    }
@@ -2993,6 +3011,84 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
    struct tu_a5xx_image *ref = cimg ? cimg : dimg;
    if (!ref)
       return;
+
+   /* GMEM tile-based rendering fast path for large single-color (+ optional depth) passes */
+   const char *gmem_env = getenv("TU_A5XX_GMEM");
+   bool allow_gmem = (!gmem_env || gmem_env[0] != '0');
+   bool gmem_ok = allow_gmem &&
+      fb->width >= 256u && fb->height >= 256u &&
+      color_count == 1u && cimg && cimg->cpp == 4u &&
+      !cimg->is_snorm && !tu_a5xx_vk_fmt_is_srgb(cimg->format) &&
+      (!dimg || (!dimg->has_separate_stencil &&
+                 (dimg->format == VK_FORMAT_D16_UNORM ||
+                  dimg->format == VK_FORMAT_D24_UNORM_S8_UINT ||
+                  dimg->format == VK_FORMAT_X8_D24_UNORM_PACK32 ||
+                  dimg->format == VK_FORMAT_D32_SFLOAT))) &&
+      (!rp || (uint32_t)color_idx >= rp->attachment_count ||
+       rp->load_ops[color_idx] != VK_ATTACHMENT_LOAD_OP_LOAD) &&
+      (!dimg || !rp || (uint32_t)depth_idx >= rp->attachment_count ||
+       rp->load_ops[depth_idx] != VK_ATTACHMENT_LOAD_OP_LOAD);
+
+   if (gmem_ok) {
+      uint32_t rb_fmt = 0, swap = 0;
+      tu_a5xx_hw_vk_to_rb_fmt((uint32_t)cimg->format, &rb_fmt, &swap);
+      uint32_t dfmt = dimg ? tu_a5xx_hw_vk_to_depth_fmt((uint32_t)dimg->format) : 0;
+      st->gmem_active = true;
+      st->gmem_cimg = cimg;
+      st->gmem_dimg = dimg;
+      st->gmem_width = fb->width;
+      st->gmem_height = fb->height;
+      st->gmem_bin_w = 128u;
+      st->gmem_bin_h = dimg ? 128u : 256u;
+      st->gmem_rb_fmt = rb_fmt;
+      st->gmem_swap = swap;
+      st->gmem_srgb = tu_a5xx_vk_fmt_is_srgb(cimg->format);
+      st->gmem_depth_fmt = dfmt;
+      st->gmem_depth_cpp = dimg ? dimg->cpp : 0;
+      st->gmem_clear_color = false;
+      st->gmem_clear_rgba = 0;
+      if (rp && (uint32_t)color_idx < rp->attachment_count &&
+          rp->load_ops[color_idx] == VK_ATTACHMENT_LOAD_OP_CLEAR &&
+          (uint32_t)color_idx < pRenderPassBegin->clearValueCount &&
+          pRenderPassBegin->pClearValues) {
+         st->gmem_clear_color = true;
+         st->gmem_clear_rgba =
+            tu_a5xx_pack_clear_rgba(&pRenderPassBegin->pClearValues[color_idx].color);
+      }
+      st->gmem_clear_depth = false;
+      st->gmem_clear_zs = 0;
+      st->gmem_clear_zs_mask = 0;
+      if (dimg && rp && (uint32_t)depth_idx < rp->attachment_count &&
+          rp->load_ops[depth_idx] == VK_ATTACHMENT_LOAD_OP_CLEAR &&
+          (uint32_t)depth_idx < pRenderPassBegin->clearValueCount &&
+          pRenderPassBegin->pClearValues) {
+         const VkClearDepthStencilValue *ds =
+            &pRenderPassBegin->pClearValues[depth_idx].depthStencil;
+         st->gmem_clear_depth = true;
+         st->gmem_clear_zs = tu_a5xx_pack_clear_depth_dword(
+            dimg->format, ds->depth, ds->stencil);
+         st->gmem_clear_zs_mask =
+            (dimg->format == VK_FORMAT_D24_UNORM_S8_UINT) ? 0x3u : 0x1u;
+      }
+      st->mrt_count = 1u;
+      st->gmem_saved_cs = cmd->cs;
+      tu_cs_init(&st->gmem_rp_cs, cmd->device, TU_CS_MODE_GROW, 4096, "a5xx_gmem_rp");
+      tu_cs_begin(&st->gmem_rp_cs);
+      cmd->cs = st->gmem_rp_cs;
+      if (!st->has_vp) {
+         st->vp_x = 0.0f; st->vp_y = 0.0f;
+         st->vp_w = (float)fb->width; st->vp_h = (float)fb->height;
+         st->vp_min_z = 0.0f; st->vp_max_z = 1.0f;
+         st->sc_x = 0; st->sc_y = 0;
+         st->sc_w = fb->width; st->sc_h = fb->height;
+      }
+      unsigned ndw = tu_a5xx_hw_emit_viewport_scissor(
+         tmp, st->vp_x, st->vp_y, st->vp_w, st->vp_h,
+         st->vp_min_z, st->vp_max_z, st->sc_x, st->sc_y, st->sc_w, st->sc_h);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      return;
+   }
+
    unsigned ndw = tu_a5xx_hw_emit_sysmem_prep(
       tmp, cmd->device->physical_device->info->num_sp_cores,
       fb->width, fb->height,
@@ -3136,7 +3232,66 @@ static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdEndRenderPass(VkCommandBuffer commandBuffer)
 {
    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
-   uint32_t tmp[32];
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
+   uint32_t tmp[128];
+   if (st && st->gmem_active) {
+      st->gmem_rp_cs = cmd->cs;
+      tu_cs_end(&st->gmem_rp_cs);
+      cmd->cs = st->gmem_saved_cs;
+
+      uint64_t ts_addr = cmd->device->global_bo->iova;
+      uint32_t w = st->gmem_width, h = st->gmem_height;
+      uint32_t bw = st->gmem_bin_w, bh = st->gmem_bin_h;
+      uint32_t color_gmem_base = 0;
+      uint32_t depth_gmem_base = bw * bh * 4u;
+
+      unsigned ndw = tu_a5xx_hw_emit_gmem_init(
+         tmp, cmd->device->physical_device->info->num_sp_cores);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+
+      for (uint32_t ty = 0; ty < h; ty += bh) {
+         uint32_t y2 = MIN2(ty + bh, h) - 1u;
+         for (uint32_t tx = 0; tx < w; tx += bw) {
+            uint32_t x2 = MIN2(tx + bw, w) - 1u;
+
+            ndw = tu_a5xx_hw_emit_gmem_tile_prep(tmp, tx, ty, x2, y2);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+
+            ndw = tu_a5xx_hw_emit_gmem_tile_renderprep(
+               tmp, bw, bh, st->gmem_rb_fmt, st->gmem_swap, st->gmem_srgb,
+               st->gmem_depth_fmt, st->gmem_depth_cpp,
+               color_gmem_base, depth_gmem_base);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+
+            if (st->gmem_clear_color || st->gmem_clear_depth) {
+               ndw = tu_a5xx_hw_emit_gmem_tile_clear(
+                  tmp, st->gmem_clear_color, st->gmem_clear_rgba,
+                  st->gmem_clear_depth, st->gmem_clear_zs,
+                  st->gmem_clear_zs_mask, ts_addr);
+               tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+            }
+
+            for (uint32_t e = 0; e < st->gmem_rp_cs.entry_count; e++) {
+               const struct tu_cs_entry *ent = &st->gmem_rp_cs.entries[e];
+               const uint32_t *dw =
+                  (const uint32_t *)((const uint8_t *)ent->bo->map + ent->offset);
+               tu_a5xx_emit_dwords(&cmd->cs, dw, ent->size / 4u);
+            }
+
+            ndw = tu_a5xx_hw_emit_gmem_tile_resolve(
+               tmp, st->gmem_cimg->iova, st->gmem_cimg->pitch,
+               st->gmem_cimg->size, ts_addr);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         }
+      }
+
+      ndw = tu_a5xx_hw_emit_gmem_fini(tmp, ts_addr);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+
+      tu_cs_finish(&st->gmem_rp_cs);
+      st->gmem_active = false;
+      return;
+   }
    unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
