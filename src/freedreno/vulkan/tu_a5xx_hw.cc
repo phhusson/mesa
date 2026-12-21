@@ -1861,13 +1861,11 @@ tu_a5xx_hw_emit_sampler(uint32_t *out, uint32_t stage, uint32_t slot,
       A5XX_TEX_SAMP_0_WRAP_T(vk_addr_to_a5xx_clamp(addr_v)) |
       A5XX_TEX_SAMP_0_WRAP_R(vk_addr_to_a5xx_clamp(addr_w)) |
       A5XX_TEX_SAMP_0_LOD_BIAS(mip_lod_bias);
-   float eff_min_lod = mipmap_mode ? min_lod : (min_lod < 0.125f ? min_lod : 0.125f);
-   float eff_max_lod = mipmap_mode ? max_lod : (max_lod < 0.125f ? max_lod : 0.125f);
    uint32_t samp1 =
       A5XX_TEX_SAMP_1_CUBEMAPSEAMLESSFILTOFF |
       (unnorm_coords ? A5XX_TEX_SAMP_1_UNNORM_COORDS : 0) |
-      A5XX_TEX_SAMP_1_MIN_LOD(eff_min_lod) |
-      A5XX_TEX_SAMP_1_MAX_LOD(eff_max_lod);
+      A5XX_TEX_SAMP_1_MIN_LOD(min_lod) |
+      A5XX_TEX_SAMP_1_MAX_LOD(max_lod);
    if (compare_enable)
       samp1 |= A5XX_TEX_SAMP_1_COMPARE_FUNC((enum adreno_compare_func)compare_op);
 
@@ -1891,6 +1889,7 @@ tu_a5xx_hw_emit_sampled_image(uint32_t *out, uint32_t stage, uint32_t slot,
                               uint32_t vk_format,
                               uint32_t width, uint32_t height, uint32_t depth,
                               uint32_t pitch, uint32_t array_pitch,
+                              uint32_t mip_levels, uint32_t pitch_align,
                               uint64_t iova, bool is_depth)
 {
    uint32_t *p = out;
@@ -1924,12 +1923,13 @@ tu_a5xx_hw_emit_sampled_image(uint32_t *out, uint32_t stage, uint32_t slot,
           CP_LOAD_STATE4_1_EXT_SRC_ADDR(0);
    *p++ = CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0);
    *p++ = A5XX_TEX_CONST_0_FMT((enum a5xx_tex_fmt)fmt) | swiz |
+          A5XX_TEX_CONST_0_MIPLVLS(mip_levels > 0 ? mip_levels - 1 : 0) |
           A5XX_TEX_CONST_0_TILE_MODE(tm) |
           (srgb ? A5XX_TEX_CONST_0_SRGB : 0);
    *p++ = A5XX_TEX_CONST_1_WIDTH(width) |
           A5XX_TEX_CONST_1_HEIGHT(height);
    *p++ = A5XX_TEX_CONST_2_TYPE(A5XX_TEX_2D) |
-          A5XX_TEX_CONST_2_PITCHALIGN(0) |
+          A5XX_TEX_CONST_2_PITCHALIGN(pitch_align) |
           A5XX_TEX_CONST_2_PITCH(pitch);
    *p++ = A5XX_TEX_CONST_3_ARRAY_PITCH(aligned_array_pitch);
    *p++ = (uint32_t)(iova & 0xffffffffu);
