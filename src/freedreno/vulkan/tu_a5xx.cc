@@ -153,6 +153,8 @@ struct tu_a5xx_image {
    uint32_t pitch;
    uint32_t size;
    uint32_t cpp;
+   uint32_t block_w;
+   uint32_t block_h;
    uint32_t mip_levels;
    uint32_t pitch_align;
    uint32_t mip_offset[16];
@@ -1913,40 +1915,51 @@ tu_a5xx_CreateImage(VkDevice _device,
    img->depth = pCreateInfo->extent.depth ? pCreateInfo->extent.depth : 1u;
    img->array_layers = pCreateInfo->arrayLayers ? pCreateInfo->arrayLayers : 1u;
    img->is_3d = (pCreateInfo->imageType == VK_IMAGE_TYPE_3D);
-   img->cpp = tu_a5xx_vk_format_cpp(img->format);
+   enum pipe_format pf = vk_format_to_pipe_format(img->format);
+   if (pf != PIPE_FORMAT_NONE) {
+      img->block_w = util_format_get_blockwidth(pf);
+      img->block_h = util_format_get_blockheight(pf);
+      img->cpp = util_format_get_blocksize(pf);
+   } else {
+      img->block_w = 1u;
+      img->block_h = 1u;
+      img->cpp = tu_a5xx_vk_format_cpp(img->format);
+   }
+   if (!img->block_w) img->block_w = 1u;
+   if (!img->block_h) img->block_h = 1u;
+   if (!img->cpp) img->cpp = tu_a5xx_vk_format_cpp(img->format);
+   bool is_compressed = (img->block_w > 1u || img->block_h > 1u);
    img->is_depth = (tu_a5xx_hw_vk_to_depth_fmt((uint32_t)img->format) != 0);
    img->mip_levels = pCreateInfo->mipLevels ? pCreateInfo->mipLevels : 1u;
    if (img->mip_levels > 16u)
       img->mip_levels = 16u;
-   if ((img->mip_levels > 1u || img->array_layers > 1u || img->is_3d) && !img->is_depth) {
+   if ((img->mip_levels > 1u || img->array_layers > 1u || img->is_3d || is_compressed) && !img->is_depth) {
       uint32_t cpp_shift = img->cpp ? (uint32_t)(ffs(img->cpp) - 1) : 0u;
       uint32_t pa_bytes = 64u << cpp_shift;
       img->pitch_align = cpp_shift;
-      uint32_t pitch0 = ALIGN_POT(img->width * img->cpp, pa_bytes);
+      uint32_t nbx0 = DIV_ROUND_UP(img->width, img->block_w);
+      uint32_t pitch0 = ALIGN_POT(nbx0 * img->cpp, pa_bytes);
       uint32_t running = 0;
       for (uint32_t l = 0; l < img->mip_levels; l++) {
-         uint32_t ml_p = pitch0 >> l;
-         if (!ml_p)
-            ml_p = 1;
-         uint32_t lp = ALIGN_POT(ml_p, pa_bytes);
-         uint32_t lh = img->height >> l;
-         if (!lh)
-            lh = 1;
-         uint32_t ld = img->is_3d ? (img->depth >> l) : 1u;
-         if (!ld)
-            ld = 1u;
+         uint32_t lw = MAX2(1u, img->width >> l);
+         uint32_t nbx = DIV_ROUND_UP(lw, img->block_w);
+         uint32_t lp = is_compressed ? ALIGN_POT(nbx * img->cpp, pa_bytes)
+                                     : ALIGN_POT(MAX2(1u, pitch0 >> l), pa_bytes);
+         uint32_t lh = MAX2(1u, img->height >> l);
+         uint32_t nby = DIV_ROUND_UP(lh, img->block_h);
+         uint32_t ld = img->is_3d ? MAX2(1u, img->depth >> l) : 1u;
          if (l == img->mip_levels - 1u)
-            lh = ALIGN_POT(lh, 32u);
+            nby = ALIGN_POT(nby, 32u);
          img->mip_offset[l] = running;
          img->mip_pitch[l] = lp;
          uint32_t slice_sz;
          if (img->is_3d) {
             if (l <= 1u || img->mip_slice_size[l - 1u] > 0xf000u)
-               slice_sz = ALIGN_POT(lh * lp, 4096u);
+               slice_sz = ALIGN_POT(nby * lp, 4096u);
             else
                slice_sz = img->mip_slice_size[l - 1u];
          } else {
-            slice_sz = lh * lp;
+            slice_sz = nby * lp;
          }
          img->mip_slice_size[l] = slice_sz;
          running += slice_sz * ld;
@@ -3119,9 +3132,14 @@ tu_a5xx_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
          continue;
       uint32_t row_len = rg->bufferRowLength ? rg->bufferRowLength : rg->imageExtent.width;
       uint32_t img_h = rg->bufferImageHeight ? rg->bufferImageHeight : rg->imageExtent.height;
-      uint32_t src_pitch = row_len * dst->cpp;
-      uint32_t src_slice = src_pitch * img_h;
-      uint32_t row_bytes = rg->imageExtent.width * dst->cpp;
+      uint32_t row_len_blks = DIV_ROUND_UP(row_len, dst->block_w);
+      uint32_t img_h_blks = DIV_ROUND_UP(img_h, dst->block_h);
+      uint32_t src_pitch = row_len_blks * dst->cpp;
+      uint32_t src_slice = src_pitch * img_h_blks;
+      uint32_t row_bytes = DIV_ROUND_UP(rg->imageExtent.width, dst->block_w) * dst->cpp;
+      uint32_t y_cnt = DIV_ROUND_UP(rg->imageExtent.height, dst->block_h);
+      uint32_t y_off = rg->imageOffset.y / dst->block_h;
+      uint32_t x_off = rg->imageOffset.x / dst->block_w;
       uint32_t layers = rg->imageSubresource.layerCount ? rg->imageSubresource.layerCount : 1u;
       uint32_t depths = rg->imageExtent.depth ? rg->imageExtent.depth : 1u;
       for (uint32_t layer = 0; layer < layers; layer++) {
@@ -3132,13 +3150,13 @@ tu_a5xx_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
             uint64_t da_base = dst->iova + dst->mip_offset[lvl] +
                                (dst->is_3d ? (uint64_t)(rg->imageOffset.z + z) * dst->mip_slice_size[lvl]
                                            : (uint64_t)al * dst->layer_size);
-            for (uint32_t y = 0; y < rg->imageExtent.height; y++) {
+            for (uint32_t y = 0; y < y_cnt; y++) {
                uint64_t soff = rg->bufferOffset +
                                (uint64_t)(dst->is_3d ? z : layer) * src_slice +
                                (uint64_t)y * src_pitch;
                uint64_t da = da_base +
-                             (uint64_t)(rg->imageOffset.y + y) * dst->mip_pitch[lvl] +
-                             (uint64_t)rg->imageOffset.x * dst->cpp;
+                             (uint64_t)(y_off + y) * dst->mip_pitch[lvl] +
+                             (uint64_t)x_off * dst->cpp;
                tu_a5xx_emit_copy_row(cmd, src, soff, da, row_bytes);
             }
          }
@@ -3311,9 +3329,14 @@ tu_a5xx_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
          continue;
       uint32_t row_len = rg->bufferRowLength ? rg->bufferRowLength : rg->imageExtent.width;
       uint32_t img_h = rg->bufferImageHeight ? rg->bufferImageHeight : rg->imageExtent.height;
-      uint32_t src_pitch = row_len * dst->cpp;
-      uint32_t src_slice = src_pitch * img_h;
-      uint32_t row_bytes = rg->imageExtent.width * dst->cpp;
+      uint32_t row_len_blks = DIV_ROUND_UP(row_len, dst->block_w);
+      uint32_t img_h_blks = DIV_ROUND_UP(img_h, dst->block_h);
+      uint32_t src_pitch = row_len_blks * dst->cpp;
+      uint32_t src_slice = src_pitch * img_h_blks;
+      uint32_t row_bytes = DIV_ROUND_UP(rg->imageExtent.width, dst->block_w) * dst->cpp;
+      uint32_t y_cnt = DIV_ROUND_UP(rg->imageExtent.height, dst->block_h);
+      uint32_t y_off = rg->imageOffset.y / dst->block_h;
+      uint32_t x_off = rg->imageOffset.x / dst->block_w;
       uint32_t layers = rg->imageSubresource.layerCount ? rg->imageSubresource.layerCount : 1u;
       uint32_t depths = rg->imageExtent.depth ? rg->imageExtent.depth : 1u;
       for (uint32_t layer = 0; layer < layers; layer++) {
@@ -3324,13 +3347,13 @@ tu_a5xx_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
             uint64_t da_base = dst->iova + dst->mip_offset[lvl] +
                                (dst->is_3d ? (uint64_t)(rg->imageOffset.z + z) * dst->mip_slice_size[lvl]
                                            : (uint64_t)al * dst->layer_size);
-            for (uint32_t y = 0; y < rg->imageExtent.height; y++) {
+            for (uint32_t y = 0; y < y_cnt; y++) {
                uint64_t soff = rg->bufferOffset +
                                (uint64_t)(dst->is_3d ? z : layer) * src_slice +
                                (uint64_t)y * src_pitch;
                uint64_t da = da_base +
-                             (uint64_t)(rg->imageOffset.y + y) * dst->mip_pitch[lvl] +
-                             (uint64_t)rg->imageOffset.x * dst->cpp;
+                             (uint64_t)(y_off + y) * dst->mip_pitch[lvl] +
+                             (uint64_t)x_off * dst->cpp;
                tu_a5xx_emit_copy_row(cmd, src, soff, da, row_bytes);
             }
          }
