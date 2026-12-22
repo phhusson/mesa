@@ -366,6 +366,8 @@ tu_a5xx_get_device_extensions(const struct tu_physical_device *device,
       .KHR_bind_memory2 = true,
       .KHR_copy_commands2 = true,
       .KHR_dedicated_allocation = true,
+      .KHR_external_memory = true,
+      .KHR_external_memory_fd = true,
       .KHR_get_memory_requirements2 = true,
       .KHR_maintenance1 = true,
       .KHR_maintenance2 = true,
@@ -375,6 +377,7 @@ tu_a5xx_get_device_extensions(const struct tu_physical_device *device,
 #ifdef TU_USE_WSI_PLATFORM
       .KHR_swapchain = true,
 #endif
+      .EXT_external_memory_dma_buf = true,
    };
 }
 
