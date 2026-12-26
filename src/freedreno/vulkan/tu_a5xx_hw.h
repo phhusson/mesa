@@ -302,9 +302,10 @@ unsigned tu_a5xx_hw_emit_storage_image(uint32_t *out,
 
 /* Emit a 2D hardware blit (used to untile/tile A5xx depth buffers between
  * TILE5_3/TILE5_2 and TILE5_LINEAR). Restores preamble mode regs afterward.
- * Returns number of dwords written (at most 96). */
+ * Returns number of dwords written (at most 100). */
 unsigned tu_a5xx_hw_emit_blit_2d(uint32_t *out,
                                 uint32_t highest_bank_bit,
+                                uint32_t num_sp_cores,
                                 uint32_t cpp,
                                 uint32_t src_tile,
                                 uint32_t dst_tile,
@@ -389,7 +390,8 @@ unsigned tu_a5xx_hw_emit_gmem_resolve_dst(uint32_t *out,
                                          uint32_t color_pitch,
                                          uint32_t color_size);
 unsigned tu_a5xx_hw_emit_gmem_tile_resolve(uint32_t *out, uint64_t ts_addr);
-unsigned tu_a5xx_hw_emit_gmem_fini(uint32_t *out, uint64_t ts_addr);
+unsigned tu_a5xx_hw_emit_gmem_fini(uint32_t *out, uint32_t num_sp_cores,
+                                  uint64_t ts_addr);
 
 #ifdef __cplusplus
 }

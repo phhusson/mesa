@@ -3130,7 +3130,7 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
                   dimg->format == VK_FORMAT_X8_D24_UNORM_PACK32 ||
                   dimg->format == VK_FORMAT_D32_SFLOAT))) &&
       (!rp || (uint32_t)color_idx >= rp->attachment_count ||
-       rp->load_ops[color_idx] != VK_ATTACHMENT_LOAD_OP_LOAD) &&
+       rp->load_ops[color_idx] == VK_ATTACHMENT_LOAD_OP_CLEAR) &&
       (!dimg || !rp || (uint32_t)depth_idx >= rp->attachment_count ||
        rp->load_ops[depth_idx] != VK_ATTACHMENT_LOAD_OP_LOAD);
 
@@ -3570,7 +3570,8 @@ tu_a5xx_CmdEndRenderPass(VkCommandBuffer commandBuffer)
          }
       }
 
-      ndw = tu_a5xx_hw_emit_gmem_fini(tmp, ts_addr);
+      ndw = tu_a5xx_hw_emit_gmem_fini(
+         tmp, cmd->device->physical_device->info->num_sp_cores, ts_addr);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
       tu_cs_finish(&st->gmem_rp_cs);
@@ -4203,7 +4204,7 @@ tu_a5xx_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
                 (src_pitch & 63u) == 0 && (dst->mip_pitch[lvl] & 63u) == 0) {
                uint32_t btmp[128];
                unsigned bndw = tu_a5xx_hw_emit_blit_2d(
-                  btmp, cmd->device->physical_device->info->highest_bank_bit,
+                  btmp, cmd->device->physical_device->info->highest_bank_bit, cmd->device->physical_device->info->num_sp_cores,
                   dst->cpp, 0u /* TILE5_LINEAR */, 0u /* TILE5_LINEAR */,
                   sa_base, src_pitch, src_pitch * y_cnt,
                   w, y_cnt, 0, 0,
@@ -4271,7 +4272,7 @@ tu_a5xx_copy_depth_to_buf(struct tu_cmd_buffer *cmd,
    uint32_t btmp[128];
    if ((dst_pitch & 63u) == 0 && (dst_base & 63u) == 0) {
       unsigned bndw = tu_a5xx_hw_emit_blit_2d(
-         btmp, cmd->device->physical_device->info->highest_bank_bit,
+         btmp, cmd->device->physical_device->info->highest_bank_bit, cmd->device->physical_device->info->num_sp_cores,
          src->cpp, 3u /* TILE5_3 */, 0u /* TILE5_LINEAR */,
          src->iova, src->pitch, src->size, src->width, src->height,
          (uint32_t)sx, (uint32_t)sy,
@@ -4289,7 +4290,7 @@ tu_a5xx_copy_depth_to_buf(struct tu_cmd_buffer *cmd,
    if (!st_iova)
       return;
    unsigned bndw = tu_a5xx_hw_emit_blit_2d(
-      btmp, cmd->device->physical_device->info->highest_bank_bit,
+      btmp, cmd->device->physical_device->info->highest_bank_bit, cmd->device->physical_device->info->num_sp_cores,
       src->cpp, 3u /* TILE5_3 */, 0u /* TILE5_LINEAR */,
       src->iova, src->pitch, src->size, src->width, src->height,
       (uint32_t)sx, (uint32_t)sy,
@@ -4437,7 +4438,7 @@ tu_a5xx_copy_stencil_to_buf(struct tu_cmd_buffer *cmd,
    /* Untile D24S8 from TILE5_3 into linear staging buffer */
    uint32_t btmp[128];
    unsigned bndw = tu_a5xx_hw_emit_blit_2d(
-      btmp, cmd->device->physical_device->info->highest_bank_bit,
+      btmp, cmd->device->physical_device->info->highest_bank_bit, cmd->device->physical_device->info->num_sp_cores,
       4u, 3u /* TILE5_3 */, 0u /* TILE5_LINEAR */,
       src->iova, src->pitch, src->size, src->width, src->height,
       (uint32_t)sx, (uint32_t)sy,
@@ -4502,7 +4503,7 @@ tu_a5xx_CmdCopyImageToBuffer(VkCommandBuffer commandBuffer,
             if (lin_pitch == row_len && (dst_base & 63u) == 0) {
                uint32_t btmp[128];
                unsigned bndw = tu_a5xx_hw_emit_blit_2d(
-                  btmp, cmd->device->physical_device->info->highest_bank_bit,
+                  btmp, cmd->device->physical_device->info->highest_bank_bit, cmd->device->physical_device->info->num_sp_cores,
                   1u, 3u /* TILE5_3 */, 0u /* TILE5_LINEAR */,
                   src->stencil_iova, src->stencil_pitch, src->stencil_size,
                   src->width, src->height,
@@ -4518,7 +4519,7 @@ tu_a5xx_CmdCopyImageToBuffer(VkCommandBuffer commandBuffer,
                if (stg_iova) {
                   uint32_t btmp[128];
                   unsigned bndw = tu_a5xx_hw_emit_blit_2d(
-                     btmp, cmd->device->physical_device->info->highest_bank_bit,
+                     btmp, cmd->device->physical_device->info->highest_bank_bit, cmd->device->physical_device->info->num_sp_cores,
                      1u, 3u /* TILE5_3 */, 0u /* TILE5_LINEAR */,
                      src->stencil_iova, src->stencil_pitch, src->stencil_size,
                      src->width, src->height,
@@ -4562,7 +4563,7 @@ tu_a5xx_CmdCopyImageToBuffer(VkCommandBuffer commandBuffer,
           (src->pitch & 63u) == 0 && (dst_pitch & 63u) == 0) {
          uint32_t btmp[128];
          unsigned bndw = tu_a5xx_hw_emit_blit_2d(
-            btmp, cmd->device->physical_device->info->highest_bank_bit,
+            btmp, cmd->device->physical_device->info->highest_bank_bit, cmd->device->physical_device->info->num_sp_cores,
             src->cpp, 0u /* TILE5_LINEAR */, 0u /* TILE5_LINEAR */,
             src->iova, src->pitch, src->size,
             src->width, src->height,
@@ -4660,7 +4661,7 @@ tu_a5xx_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
                 (src_pitch & 63u) == 0 && (dst->mip_pitch[lvl] & 63u) == 0) {
                uint32_t btmp[128];
                unsigned bndw = tu_a5xx_hw_emit_blit_2d(
-                  btmp, cmd->device->physical_device->info->highest_bank_bit,
+                  btmp, cmd->device->physical_device->info->highest_bank_bit, cmd->device->physical_device->info->num_sp_cores,
                   dst->cpp, 0u /* TILE5_LINEAR */, 0u /* TILE5_LINEAR */,
                   sa_base, src_pitch, src_pitch * y_cnt,
                   w, y_cnt, 0, 0,
@@ -4716,7 +4717,7 @@ tu_a5xx_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
           (src->pitch & 63u) == 0 && (dst_pitch & 63u) == 0) {
          uint32_t btmp[128];
          unsigned bndw = tu_a5xx_hw_emit_blit_2d(
-            btmp, cmd->device->physical_device->info->highest_bank_bit,
+            btmp, cmd->device->physical_device->info->highest_bank_bit, cmd->device->physical_device->info->num_sp_cores,
             src->cpp, 0u /* TILE5_LINEAR */, 0u /* TILE5_LINEAR */,
             src->iova, src->pitch, src->size,
             src->width, src->height,

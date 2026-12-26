@@ -2273,6 +2273,7 @@ tu_a5xx_hw_emit_storage_image(uint32_t *out,
 extern "C" unsigned
 tu_a5xx_hw_emit_blit_2d(uint32_t *out,
                         uint32_t highest_bank_bit,
+                        uint32_t num_sp_cores,
                         uint32_t cpp,
                         uint32_t src_tile,
                         uint32_t dst_tile,
@@ -2298,6 +2299,14 @@ tu_a5xx_hw_emit_blit_2d(uint32_t *out,
                         A5XX_RB_2D_BLIT_CNTL_UNK31;
 
    emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+
+   /* Match fd5_emit_sysmem_prep(): BLIT2D requires bypass CCU layout, otherwise
+    * stale GMEM CCU offset/cache-size leaks uninitialized GMEM SRAM into dst.
+    */
+   emit_pkt7(&p, CP_EVENT_WRITE, 1);
+   *p++ = PC_CCU_INVALIDATE_COLOR;
+   emit_pkt4(&p, REG_A5XX_RB_CCU_CNTL, 1);
+   *p++ = A5XX_RB_CCU_CNTL_COLOR_OFFSET(32u * num_sp_cores);
 
    emit_pkt4(&p, REG_A5XX_RB_RENDER_CNTL, 1);
    *p++ = 0x00000008;
@@ -3299,7 +3308,7 @@ tu_a5xx_hw_emit_gmem_tile_resolve(uint32_t *out, uint64_t ts_addr)
 }
 
 extern "C" unsigned
-tu_a5xx_hw_emit_gmem_fini(uint32_t *out, uint64_t ts_addr)
+tu_a5xx_hw_emit_gmem_fini(uint32_t *out, uint32_t num_sp_cores, uint64_t ts_addr)
 {
    uint32_t *p = out;
    emit_pkt7(&p, CP_SKIP_IB2_ENABLE_GLOBAL, 1);
@@ -3319,5 +3328,10 @@ tu_a5xx_hw_emit_gmem_fini(uint32_t *out, uint64_t ts_addr)
    *p++ = 0;
 
    emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+
+   emit_pkt7(&p, CP_EVENT_WRITE, 1);
+   *p++ = PC_CCU_INVALIDATE_COLOR;
+   emit_pkt4(&p, REG_A5XX_RB_CCU_CNTL, 1);
+   *p++ = A5XX_RB_CCU_CNTL_COLOR_OFFSET(32u * num_sp_cores);
    return (unsigned)(p - out);
 }
