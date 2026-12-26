@@ -4102,6 +4102,8 @@ tu_a5xx_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
                   da_base, dst->mip_pitch[lvl], dst->size,
                   x_off, y_off, w, y_cnt);
                tu_a5xx_emit_dwords(&cmd->cs, btmp, bndw);
+               unsigned fndw = tu_a5xx_hw_emit_sysmem_fini(btmp, cmd->device->global_bo->iova);
+               tu_a5xx_emit_dwords(&cmd->cs, btmp, fndw);
                continue;
             }
             for (uint32_t y = 0; y < y_cnt; y++) {
@@ -4400,6 +4402,8 @@ tu_a5xx_CmdCopyImageToBuffer(VkCommandBuffer commandBuffer,
                   dst_base, lin_pitch, lin_pitch * h,
                   0, 0, w, h);
                tu_a5xx_emit_dwords(&cmd->cs, btmp, bndw);
+               unsigned fndw = tu_a5xx_hw_emit_sysmem_fini(btmp, cmd->device->global_bo->iova);
+               tu_a5xx_emit_dwords(&cmd->cs, btmp, fndw);
             } else {
                uint32_t lin_size = lin_pitch * h;
                uint64_t stg_iova = tu_a5xx_get_staging_iova(cmd->device, lin_size);
@@ -4458,6 +4462,8 @@ tu_a5xx_CmdCopyImageToBuffer(VkCommandBuffer commandBuffer,
             dst_base, dst_pitch, dst_pitch * rg->imageExtent.height,
             0, 0, rg->imageExtent.width, rg->imageExtent.height);
          tu_a5xx_emit_dwords(&cmd->cs, btmp, bndw);
+         unsigned fndw = tu_a5xx_hw_emit_sysmem_fini(btmp, cmd->device->global_bo->iova);
+         tu_a5xx_emit_dwords(&cmd->cs, btmp, fndw);
          continue;
       }
       uint32_t row_bytes = rg->imageExtent.width * src->cpp;
@@ -4553,6 +4559,8 @@ tu_a5xx_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
                   da_base, dst->mip_pitch[lvl], dst->size,
                   x_off, y_off, w, y_cnt);
                tu_a5xx_emit_dwords(&cmd->cs, btmp, bndw);
+               unsigned fndw = tu_a5xx_hw_emit_sysmem_fini(btmp, cmd->device->global_bo->iova);
+               tu_a5xx_emit_dwords(&cmd->cs, btmp, fndw);
                continue;
             }
             for (uint32_t y = 0; y < y_cnt; y++) {
@@ -4608,6 +4616,8 @@ tu_a5xx_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
             dst_base, dst_pitch, dst_pitch * rg->imageExtent.height,
             0, 0, rg->imageExtent.width, rg->imageExtent.height);
          tu_a5xx_emit_dwords(&cmd->cs, btmp, bndw);
+         unsigned fndw = tu_a5xx_hw_emit_sysmem_fini(btmp, cmd->device->global_bo->iova);
+         tu_a5xx_emit_dwords(&cmd->cs, btmp, fndw);
          continue;
       }
       uint32_t row_bytes = rg->imageExtent.width * src->cpp;
