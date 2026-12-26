@@ -199,6 +199,12 @@ struct tu_a5xx_render_pass {
    uint32_t attachment_count;
    VkFormat formats[8];
    VkAttachmentLoadOp load_ops[8];
+   uint32_t subpass_count;
+   struct {
+      uint32_t color_count;
+      int8_t color_att[8];
+      int8_t depth_att;
+   } subpasses[8];
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_render_pass, base,
                                VkRenderPass,
@@ -288,6 +294,8 @@ struct tu_a5xx_cmd_state {
    uint32_t set_dyn_counts[TU_A5XX_MAX_SETS];
    struct tu_a5xx_pipeline_layout *layout;
    struct tu_a5xx_framebuffer *fb;
+   struct tu_a5xx_render_pass *rp;
+   uint32_t cur_subpass;
    uint32_t mrt_count;
    bool has_stencil;
    bool cs_dirty;
@@ -2240,6 +2248,23 @@ tu_a5xx_CreateRenderPass(VkDevice _device,
       rp->formats[i] = pCreateInfo->pAttachments[i].format;
       rp->load_ops[i] = pCreateInfo->pAttachments[i].loadOp;
    }
+   rp->subpass_count = MIN2(pCreateInfo->subpassCount, 8u);
+   for (uint32_t s = 0; s < rp->subpass_count; s++) {
+      const VkSubpassDescription *sp = &pCreateInfo->pSubpasses[s];
+      uint32_t cc = MIN2(sp->colorAttachmentCount, 8u);
+      rp->subpasses[s].color_count = cc;
+      for (uint32_t c = 0; c < cc; c++) {
+         uint32_t a = sp->pColorAttachments[c].attachment;
+         rp->subpasses[s].color_att[c] =
+            (a != VK_ATTACHMENT_UNUSED && a < 8u) ? (int8_t)a : -1;
+      }
+      if (sp->pDepthStencilAttachment &&
+          sp->pDepthStencilAttachment->attachment != VK_ATTACHMENT_UNUSED &&
+          sp->pDepthStencilAttachment->attachment < 8u)
+         rp->subpasses[s].depth_att = (int8_t)sp->pDepthStencilAttachment->attachment;
+      else
+         rp->subpasses[s].depth_att = -1;
+   }
    *pRenderPass = tu_a5xx_render_pass_to_handle(rp);
    return VK_SUCCESS;
 }
@@ -2995,6 +3020,60 @@ tu_a5xx_vk_fmt_is_srgb(VkFormat fmt)
 
 static uint64_t tu_a5xx_get_staging_iova(struct tu_device *device, uint64_t need);
 
+static void
+tu_a5xx_bind_subpass_mrts(struct tu_cmd_buffer *cmd,
+                          struct tu_a5xx_cmd_state *st,
+                          struct tu_a5xx_render_pass *rp,
+                          struct tu_a5xx_framebuffer *fb,
+                          uint32_t subpass)
+{
+   uint32_t tmp[64];
+   unsigned ndw;
+   struct tu_a5xx_image *mrts[8] = {};
+   uint32_t mrt_count = 0;
+
+   if (rp && subpass < rp->subpass_count) {
+      for (uint32_t c = 0; c < rp->subpasses[subpass].color_count; c++) {
+         int8_t att = rp->subpasses[subpass].color_att[c];
+         if (att >= 0 && (uint32_t)att < fb->attachment_count &&
+             fb->attachments[att] && fb->attachments[att]->image &&
+             !fb->attachments[att]->image->is_depth) {
+            mrts[mrt_count++] = fb->attachments[att]->image;
+         }
+      }
+   } else {
+      for (uint32_t i = 0; i < fb->attachment_count && mrt_count < 8u; i++) {
+         if (fb->attachments[i] && fb->attachments[i]->image &&
+             !fb->attachments[i]->image->is_depth)
+            mrts[mrt_count++] = fb->attachments[i]->image;
+      }
+   }
+
+   if (mrt_count > 0) {
+      uint32_t rb_fmt = 0, swap = 0;
+      tu_a5xx_hw_vk_to_rb_fmt((uint32_t)mrts[0]->format, &rb_fmt, &swap);
+      ndw = tu_a5xx_hw_emit_color_rt0(tmp, rb_fmt, swap,
+                                      tu_a5xx_vk_fmt_is_srgb(mrts[0]->format),
+                                      mrts[0]->iova, mrts[0]->pitch, mrts[0]->size);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      for (uint32_t m = 1; m < mrt_count; m++) {
+         uint32_t mfmt = 0, mswap = 0;
+         tu_a5xx_hw_vk_to_rb_fmt((uint32_t)mrts[m]->format, &mfmt, &mswap);
+         ndw = tu_a5xx_hw_emit_mrt_slot(tmp, m, mfmt, mswap,
+                                        tu_a5xx_vk_fmt_is_srgb(mrts[m]->format),
+                                        mrts[m]->iova, mrts[m]->pitch, mrts[m]->size);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      }
+   } else {
+      ndw = tu_a5xx_hw_emit_color_rt0(tmp, 0xff, 0, false, 0, 0, 0);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   }
+   ndw = tu_a5xx_hw_emit_mrt_count(tmp, mrt_count);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   st->mrt_count = mrt_count;
+   st->gfx_dirty = true;
+}
+
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
                            const VkRenderPassBeginInfo *pRenderPassBegin,
@@ -3005,6 +3084,8 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(tu_a5xx_render_pass, rp, pRenderPassBegin->renderPass);
    struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
    st->fb = fb;
+   st->rp = rp;
+   st->cur_subpass = 0;
    st->gfx_dirty = true;
    st->vtx_dirty = true;
 
@@ -3039,6 +3120,7 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
    const char *gmem_env = getenv("TU_A5XX_GMEM");
    bool allow_gmem = (!gmem_env || gmem_env[0] != '0');
    bool gmem_ok = allow_gmem &&
+      (!rp || rp->subpass_count <= 1u) &&
       fb->width >= 256u && fb->height >= 256u &&
       color_count == 1u && cimg && cimg->cpp == 4u &&
       !cimg->is_snorm && !tu_a5xx_vk_fmt_is_srgb(cimg->format) &&
@@ -3234,6 +3316,9 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
       tmp, st->vp_x, st->vp_y, st->vp_w, st->vp_h,
       st->vp_min_z, st->vp_max_z, st->sc_x, st->sc_y, st->sc_w, st->sc_h);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+
+   if (rp && rp->subpass_count > 1u)
+      tu_a5xx_bind_subpass_mrts(cmd, st, rp, fb, 0);
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -3241,9 +3326,15 @@ tu_a5xx_CmdNextSubpass(VkCommandBuffer commandBuffer,
                        VkSubpassContents contents)
 {
    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
    uint32_t tmp[16];
    unsigned ndw = tu_a5xx_hw_emit_cache_flush_ts(tmp, cmd->device->global_bo->iova, 0);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   if (st) {
+      st->cur_subpass++;
+      if (st->rp && st->fb)
+         tu_a5xx_bind_subpass_mrts(cmd, st, st->rp, st->fb, st->cur_subpass);
+   }
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -3304,6 +3395,23 @@ tu_a5xx_CreateRenderPass2(VkDevice _device,
    for (uint32_t i = 0; i < rp->attachment_count; i++) {
       rp->formats[i] = pCreateInfo->pAttachments[i].format;
       rp->load_ops[i] = pCreateInfo->pAttachments[i].loadOp;
+   }
+   rp->subpass_count = MIN2(pCreateInfo->subpassCount, 8u);
+   for (uint32_t s = 0; s < rp->subpass_count; s++) {
+      const VkSubpassDescription2 *sp = &pCreateInfo->pSubpasses[s];
+      uint32_t cc = MIN2(sp->colorAttachmentCount, 8u);
+      rp->subpasses[s].color_count = cc;
+      for (uint32_t c = 0; c < cc; c++) {
+         uint32_t a = sp->pColorAttachments[c].attachment;
+         rp->subpasses[s].color_att[c] =
+            (a != VK_ATTACHMENT_UNUSED && a < 8u) ? (int8_t)a : -1;
+      }
+      if (sp->pDepthStencilAttachment &&
+          sp->pDepthStencilAttachment->attachment != VK_ATTACHMENT_UNUSED &&
+          sp->pDepthStencilAttachment->attachment < 8u)
+         rp->subpasses[s].depth_att = (int8_t)sp->pDepthStencilAttachment->attachment;
+      else
+         rp->subpasses[s].depth_att = -1;
    }
    *pRenderPass = tu_a5xx_render_pass_to_handle(rp);
    return VK_SUCCESS;
