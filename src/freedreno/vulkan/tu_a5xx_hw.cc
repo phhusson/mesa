@@ -2919,6 +2919,16 @@ tu_a5xx_hw_emit_gmem_init(uint32_t *out, uint32_t num_sp_cores, bool hw_binning)
    emit_pkt7(&p, CP_SKIP_IB2_ENABLE_GLOBAL, 1);
    *p++ = 0x0;
 
+   emit_pkt7(&p, CP_EVENT_WRITE, 1);
+   *p++ = PC_CCU_INVALIDATE_COLOR;
+
+   emit_pkt4(&p, REG_A5XX_UCHE_CACHE_INVALIDATE_MIN, 5);
+   *p++ = 0x00000000;
+   *p++ = 0x00000000;
+   *p++ = 0x00000000;
+   *p++ = 0x00000000;
+   *p++ = 0x00000012;
+
    emit_pkt4(&p, REG_A5XX_PC_POWER_CNTL, 1);
    *p++ = num_sp_cores - 1;
    emit_pkt4(&p, REG_A5XX_VFD_POWER_CNTL, 1);
