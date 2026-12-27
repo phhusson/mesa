@@ -2357,6 +2357,12 @@ tu_a5xx_hw_emit_blit_2d(uint32_t *out,
     */
    emit_pkt7(&p, CP_EVENT_WRITE, 1);
    *p++ = PC_CCU_INVALIDATE_COLOR;
+   emit_pkt4(&p, REG_A5XX_UCHE_CACHE_INVALIDATE_MIN, 5);
+   *p++ = 0x00000000;
+   *p++ = 0x00000000;
+   *p++ = 0x00000000;
+   *p++ = 0x00000000;
+   *p++ = 0x00000012;
    emit_pkt4(&p, REG_A5XX_RB_CCU_CNTL, 1);
    *p++ = A5XX_RB_CCU_CNTL_COLOR_OFFSET(32u * num_sp_cores);
 
