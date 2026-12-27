@@ -1314,6 +1314,33 @@ tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
 }
 
 extern "C" unsigned
+tu_a5xx_hw_emit_msaa(uint32_t *out, uint32_t samples)
+{
+   uint32_t *p = out;
+   enum a3xx_msaa_samples msaa = MSAA_ONE;
+   if (samples >= 8) msaa = MSAA_EIGHT;
+   else if (samples >= 4) msaa = MSAA_FOUR;
+   else if (samples >= 2) msaa = MSAA_TWO;
+
+   emit_pkt4(&p, REG_A5XX_TPL1_TP_RAS_MSAA_CNTL, 2);
+   *p++ = A5XX_TPL1_TP_RAS_MSAA_CNTL_SAMPLES(msaa);
+   *p++ = A5XX_TPL1_TP_DEST_MSAA_CNTL_SAMPLES(msaa) |
+          (msaa == MSAA_ONE ? A5XX_TPL1_TP_DEST_MSAA_CNTL_MSAA_DISABLE : 0u);
+
+   emit_pkt4(&p, REG_A5XX_RB_RAS_MSAA_CNTL, 2);
+   *p++ = A5XX_RB_RAS_MSAA_CNTL_SAMPLES(msaa);
+   *p++ = A5XX_RB_DEST_MSAA_CNTL_SAMPLES(msaa) |
+          (msaa == MSAA_ONE ? A5XX_RB_DEST_MSAA_CNTL_MSAA_DISABLE : 0u);
+
+   emit_pkt4(&p, REG_A5XX_GRAS_SC_RAS_MSAA_CNTL, 2);
+   *p++ = A5XX_GRAS_SC_RAS_MSAA_CNTL_SAMPLES(msaa);
+   *p++ = A5XX_GRAS_SC_DEST_MSAA_CNTL_SAMPLES(msaa) |
+          (msaa == MSAA_ONE ? A5XX_GRAS_SC_DEST_MSAA_CNTL_MSAA_DISABLE : 0u);
+
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
 tu_a5xx_hw_emit_sysmem_fini(uint32_t *out, uint64_t ts_addr)
 {
    uint32_t *p = out;

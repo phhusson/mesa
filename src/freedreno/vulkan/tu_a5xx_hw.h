@@ -221,6 +221,9 @@ unsigned tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
 /* Emit sysmem (bypass) renderpass end flush. */
 unsigned tu_a5xx_hw_emit_sysmem_fini(uint32_t *out, uint64_t ts_addr);
 
+/* Emit MSAA sample count control registers (TPL1, RB, GRAS). */
+unsigned tu_a5xx_hw_emit_msaa(uint32_t *out, uint32_t samples);
+
 /* Emit graphics VS+FS program & linkage state. Max 256 dwords. */
 unsigned tu_a5xx_hw_emit_gfx_program(uint32_t *out,
                                      const struct tu_a5xx_gfx_prog *prog);
