@@ -519,6 +519,7 @@ tu_a5xx_hw_vk_to_rb_fmt(uint32_t vk_format, uint32_t *out_fmt,
    case 1000340000: *out_fmt = RB5_R4G4B4A4_UNORM; *out_swap = WXYZ; return true;
    case 1000340001: *out_fmt = RB5_R4G4B4A4_UNORM; *out_swap = WZYX; return true;
    case 4:   *out_fmt = RB5_R5G6B5_UNORM; *out_swap = WXYZ; return true;
+   case 5:   *out_fmt = RB5_R5G6B5_UNORM; *out_swap = WZYX; return true;
    case 6:   *out_fmt = RB5_R5G5B5A1_UNORM; *out_swap = XYZW; return true;
    case 7:   *out_fmt = RB5_R5G5B5A1_UNORM; *out_swap = ZYXW; return true;
    case 8:   *out_fmt = RB5_R5G5B5A1_UNORM; *out_swap = WXYZ; return true;
@@ -543,10 +544,21 @@ tu_a5xx_hw_vk_to_rb_fmt(uint32_t vk_format, uint32_t *out_fmt,
    case 44:  /* B8G8R8A8_UNORM */
    case 50:  /* B8G8R8A8_SRGB */
       *out_fmt = RB5_R8G8B8A8_UNORM; *out_swap = WXYZ; return true;
+   case 45:  /* B8G8R8A8_SNORM */
+      *out_fmt = RB5_R8G8B8A8_SNORM; *out_swap = WXYZ; return true;
    case 48:  /* B8G8R8A8_UINT */
       *out_fmt = RB5_R8G8B8A8_UINT; *out_swap = WXYZ; return true;
    case 49:  /* B8G8R8A8_SINT */
       *out_fmt = RB5_R8G8B8A8_SINT; *out_swap = WXYZ; return true;
+   case 51:  /* A8B8G8R8_UNORM_PACK32 */
+   case 57:  /* A8B8G8R8_SRGB_PACK32 */
+      *out_fmt = RB5_R8G8B8A8_UNORM; return true;
+   case 52:  /* A8B8G8R8_SNORM_PACK32 */
+      *out_fmt = RB5_R8G8B8A8_SNORM; return true;
+   case 55:  /* A8B8G8R8_UINT_PACK32 */
+      *out_fmt = RB5_R8G8B8A8_UINT; return true;
+   case 56:  /* A8B8G8R8_SINT_PACK32 */
+      *out_fmt = RB5_R8G8B8A8_SINT; return true;
    case 58:  *out_fmt = RB5_R10G10B10A2_UNORM; *out_swap = WXYZ; return true;
    case 64:  *out_fmt = RB5_R10G10B10A2_UNORM; return true;
    case 68:  *out_fmt = RB5_R10G10B10A2_UINT; return true;
