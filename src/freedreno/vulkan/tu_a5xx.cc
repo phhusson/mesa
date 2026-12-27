@@ -3522,9 +3522,12 @@ tu_a5xx_CmdEndRenderPass(VkCommandBuffer commandBuffer)
          color_gmem_base, depth_gmem_base);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
-      ndw = tu_a5xx_hw_emit_gmem_resolve_dst(
-         tmp, st->gmem_cimg->iova, st->gmem_cimg->pitch, st->gmem_cimg->size);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      if (!st->gmem_dimg) {
+         ndw = tu_a5xx_hw_emit_gmem_resolve_dst(
+            tmp, st->gmem_cimg->iova, st->gmem_cimg->pitch,
+            st->gmem_cimg->size, false);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      }
 
       for (uint32_t ty = 0; ty < h; ty += bh) {
          uint32_t y2 = MIN2(ty + bh, h) - 1u;
@@ -3568,7 +3571,19 @@ tu_a5xx_CmdEndRenderPass(VkCommandBuffer commandBuffer)
                tu_a5xx_emit_dwords(&cmd->cs, dw, ent->size / 4u);
             }
 
-            ndw = tu_a5xx_hw_emit_gmem_tile_resolve(tmp, ts_addr);
+            if (st->gmem_dimg) {
+               ndw = tu_a5xx_hw_emit_gmem_resolve_dst(
+                  tmp, st->gmem_dimg->iova, st->gmem_dimg->pitch,
+                  st->gmem_dimg->size, true);
+               tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+               ndw = tu_a5xx_hw_emit_gmem_tile_resolve(tmp, true, ts_addr);
+               tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+               ndw = tu_a5xx_hw_emit_gmem_resolve_dst(
+                  tmp, st->gmem_cimg->iova, st->gmem_cimg->pitch,
+                  st->gmem_cimg->size, false);
+               tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+            }
+            ndw = tu_a5xx_hw_emit_gmem_tile_resolve(tmp, false, ts_addr);
             tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
          }
       }

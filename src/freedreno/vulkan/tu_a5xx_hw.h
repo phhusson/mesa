@@ -390,8 +390,10 @@ unsigned tu_a5xx_hw_emit_gmem_tile_clear(uint32_t *out,
 unsigned tu_a5xx_hw_emit_gmem_resolve_dst(uint32_t *out,
                                          uint64_t color_iova,
                                          uint32_t color_pitch,
-                                         uint32_t color_size);
-unsigned tu_a5xx_hw_emit_gmem_tile_resolve(uint32_t *out, uint64_t ts_addr);
+                                         uint32_t color_size,
+                                         bool tiled);
+unsigned tu_a5xx_hw_emit_gmem_tile_resolve(uint32_t *out, bool is_depth,
+                                           uint64_t ts_addr);
 unsigned tu_a5xx_hw_emit_gmem_fini(uint32_t *out, uint32_t num_sp_cores,
                                   uint64_t ts_addr);
 

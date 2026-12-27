@@ -3296,14 +3296,15 @@ extern "C" unsigned
 tu_a5xx_hw_emit_gmem_resolve_dst(uint32_t *out,
                                  uint64_t color_iova,
                                  uint32_t color_pitch,
-                                 uint32_t color_size)
+                                 uint32_t color_size,
+                                 bool tiled)
 {
    uint32_t *p = out;
    emit_pkt4(&p, REG_A5XX_RB_BLIT_FLAG_DST, 4);
    *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0;
 
    emit_pkt4(&p, REG_A5XX_RB_RESOLVE_CNTL_3, 5);
-   *p++ = 0x00000004; /* linear */
+   *p++ = 0x00000004 | (tiled ? A5XX_RB_RESOLVE_CNTL_3_TILED : 0u);
    *p++ = (uint32_t)(color_iova & 0xffffffffu);
    *p++ = (uint32_t)(color_iova >> 32);
    *p++ = A5XX_RB_BLIT_DST_PITCH(color_pitch);
@@ -3313,11 +3314,12 @@ tu_a5xx_hw_emit_gmem_resolve_dst(uint32_t *out,
 }
 
 extern "C" unsigned
-tu_a5xx_hw_emit_gmem_tile_resolve(uint32_t *out, uint64_t ts_addr)
+tu_a5xx_hw_emit_gmem_tile_resolve(uint32_t *out, bool is_depth,
+                                  uint64_t ts_addr)
 {
    uint32_t *p = out;
    emit_pkt4(&p, REG_A5XX_RB_BLIT_CNTL, 1);
-   *p++ = A5XX_RB_BLIT_CNTL_BUF(BLIT_MRT0);
+   *p++ = A5XX_RB_BLIT_CNTL_BUF(is_depth ? BLIT_ZS : BLIT_MRT0);
 
    emit_pkt4(&p, REG_A5XX_RB_CLEAR_CNTL, 1);
    *p++ = 0;
