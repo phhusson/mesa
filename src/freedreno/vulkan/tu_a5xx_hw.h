@@ -210,11 +210,12 @@ unsigned tu_a5xx_hw_emit_raster(uint32_t *out, uint32_t cull_mode,
 unsigned tu_a5xx_hw_emit_depth_bias(uint32_t *out, float constant_factor,
                                     float clamp, float slope_factor);
 
-/* Emit MRT0 color blend state and write mask (preserving RT1..mrt_count-1). */
+/* Emit MRT0 color blend / logicOp state and write mask (preserving RT1..mrt_count-1). */
 unsigned tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
                                     uint32_t src_c, uint32_t dst_c, uint32_t op_c,
                                     uint32_t src_a, uint32_t dst_a, uint32_t op_a,
                                     uint32_t write_mask, const float bc[4],
+                                    bool logic_op_enable, uint32_t logic_op,
                                     uint32_t mrt_count);
 
 /* Emit sysmem (bypass) renderpass end flush. */

@@ -543,6 +543,10 @@ tu_a5xx_hw_vk_to_rb_fmt(uint32_t vk_format, uint32_t *out_fmt,
    case 44:  /* B8G8R8A8_UNORM */
    case 50:  /* B8G8R8A8_SRGB */
       *out_fmt = RB5_R8G8B8A8_UNORM; *out_swap = WXYZ; return true;
+   case 48:  /* B8G8R8A8_UINT */
+      *out_fmt = RB5_R8G8B8A8_UINT; *out_swap = WXYZ; return true;
+   case 49:  /* B8G8R8A8_SINT */
+      *out_fmt = RB5_R8G8B8A8_SINT; *out_swap = WXYZ; return true;
    case 58:  *out_fmt = RB5_R10G10B10A2_UNORM; *out_swap = WXYZ; return true;
    case 64:  *out_fmt = RB5_R10G10B10A2_UNORM; return true;
    case 68:  *out_fmt = RB5_R10G10B10A2_UINT; return true;
@@ -1197,16 +1201,47 @@ tu_a5xx_hw_emit_depth_bias(uint32_t *out, float constant_factor,
    return (unsigned)(p - out);
 }
 
+static enum a3xx_rop_code
+vk_logic_op(uint32_t op)
+{
+   switch (op) {
+   case 0:  return ROP_CLEAR;         /* VK_LOGIC_OP_CLEAR */
+   case 1:  return ROP_AND;           /* VK_LOGIC_OP_AND */
+   case 2:  return ROP_AND_REVERSE;   /* VK_LOGIC_OP_AND_REVERSE */
+   case 3:  return ROP_COPY;          /* VK_LOGIC_OP_COPY */
+   case 4:  return ROP_AND_INVERTED;  /* VK_LOGIC_OP_AND_INVERTED */
+   case 5:  return ROP_NOOP;          /* VK_LOGIC_OP_NO_OP */
+   case 6:  return ROP_XOR;           /* VK_LOGIC_OP_XOR */
+   case 7:  return ROP_OR;            /* VK_LOGIC_OP_OR */
+   case 8:  return ROP_NOR;           /* VK_LOGIC_OP_NOR */
+   case 9:  return ROP_EQUIV;         /* VK_LOGIC_OP_EQUIVALENT */
+   case 10: return ROP_INVERT;        /* VK_LOGIC_OP_INVERT */
+   case 11: return ROP_OR_REVERSE;    /* VK_LOGIC_OP_OR_REVERSE */
+   case 12: return ROP_COPY_INVERTED; /* VK_LOGIC_OP_COPY_INVERTED */
+   case 13: return ROP_OR_INVERTED;   /* VK_LOGIC_OP_OR_INVERTED */
+   case 14: return ROP_NAND;          /* VK_LOGIC_OP_NAND */
+   case 15: return ROP_SET;           /* VK_LOGIC_OP_SET */
+   default: return ROP_COPY;
+   }
+}
+
 extern "C" unsigned
 tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
                            uint32_t src_c, uint32_t dst_c, uint32_t op_c,
                            uint32_t src_a, uint32_t dst_a, uint32_t op_a,
                            uint32_t write_mask, const float bc[4],
+                           bool logic_op_enable, uint32_t logic_op,
                            uint32_t mrt_count)
 {
    uint32_t *p = out;
+   bool do_blend = enable && !logic_op_enable;
+   enum a3xx_rop_code rop = logic_op_enable ? vk_logic_op(logic_op) : ROP_COPY;
+   /* Every ROP except CLEAR, COPY, COPY_INVERTED, SET reads the destination. */
+   bool rop_reads_dst = logic_op_enable &&
+                        rop != ROP_CLEAR && rop != ROP_COPY &&
+                        rop != ROP_COPY_INVERTED && rop != ROP_SET;
    emit_pkt4(&p, REG_A5XX_RB_BLEND_CNTL, 1);
-   *p++ = A5XX_RB_BLEND_CNTL_ENABLE_BLEND(enable ? 1u : 0u) |
+   *p++ = A5XX_RB_BLEND_CNTL_ENABLE_BLEND((do_blend || rop_reads_dst) ? 1u : 0u) |
           A5XX_RB_BLEND_CNTL_SAMPLE_MASK(0xffff);
 
    emit_pkt4(&p, REG_A5XX_RB_MRT_BLEND_CONTROL(0), 1);
@@ -1220,7 +1255,9 @@ tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
    emit_pkt4(&p, REG_A5XX_RB_MRT_CONTROL(0), 1);
    *p++ = mrt_count > 0
              ? (A5XX_RB_MRT_CONTROL_COMPONENT_ENABLE(write_mask) |
-                (enable ? (A5XX_RB_MRT_CONTROL_BLEND | A5XX_RB_MRT_CONTROL_BLEND2) : 0))
+                (do_blend ? (A5XX_RB_MRT_CONTROL_BLEND | A5XX_RB_MRT_CONTROL_BLEND2) : 0) |
+                A5XX_RB_MRT_CONTROL_ROP_CODE(rop) |
+                (logic_op_enable ? A5XX_RB_MRT_CONTROL_ROP_ENABLE : 0))
              : 0;
 
    uint32_t rcomp = mrt_count > 0 ? A5XX_RB_RENDER_COMPONENTS_RT0(write_mask) : 0;
@@ -1257,7 +1294,8 @@ tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
    *p++ = A5XX_RB_BLEND_ALPHA_F32(c3);
 
    emit_pkt4(&p, REG_A5XX_SP_BLEND_CNTL, 1);
-   *p++ = A5XX_SP_BLEND_CNTL_ENABLE_BLEND(enable ? 1u : 0u);
+   *p++ = A5XX_SP_BLEND_CNTL_ENABLE_BLEND((do_blend || rop_reads_dst) ? 1u : 0u) |
+          A5XX_SP_BLEND_CNTL_UNK8;
 
    return (unsigned)(p - out);
 }

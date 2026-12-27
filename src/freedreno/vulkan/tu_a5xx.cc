@@ -265,6 +265,8 @@ struct tu_a5xx_pipeline {
    float depth_bias_slope;
    /* Blend MRT0 */
    bool blend_enable;
+   bool logic_op_enable;
+   uint32_t logic_op;
    uint32_t blend_src_c, blend_dst_c, blend_op_c;
    uint32_t blend_src_a, blend_dst_a, blend_op_a;
    uint32_t color_write_mask;
@@ -1983,7 +1985,6 @@ tu_a5xx_vk_format_cpp(VkFormat fmt)
    case VK_FORMAT_R16G16B16A16_UNORM:
    case VK_FORMAT_R16G16B16A16_SNORM:
    case VK_FORMAT_R16G16B16A16_UINT:
-   case VK_FORMAT_R16G16B16A16_SINT:
    case VK_FORMAT_R16G16B16A16_SFLOAT:
    case VK_FORMAT_R32G32_UINT:
    case VK_FORMAT_R32G32_SINT:
@@ -2367,6 +2368,8 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
       }
       pipe->color_write_mask = 0xf;
       if (ci->pColorBlendState) {
+         pipe->logic_op_enable = ci->pColorBlendState->logicOpEnable;
+         pipe->logic_op = (uint32_t)ci->pColorBlendState->logicOp;
          memcpy(pipe->blend_constants, ci->pColorBlendState->blendConstants,
                 sizeof(pipe->blend_constants));
          if (ci->pColorBlendState->attachmentCount > 0 &&
@@ -2817,6 +2820,48 @@ tu_a5xx_clear_image_fmt(struct tu_cs *cs, struct tu_a5xx_image *img,
    case VK_FORMAT_R32_SINT:
       dw[0] = c->uint32[0];
       break;
+   case VK_FORMAT_R16G16B16A16_UINT:
+   case VK_FORMAT_R16G16B16A16_SINT:
+      dw[0] = (c->uint32[0] & 0xffffu) | ((c->uint32[1] & 0xffffu) << 16);
+      dw[1] = (c->uint32[2] & 0xffffu) | ((c->uint32[3] & 0xffffu) << 16);
+      ndw_px = 2;
+      break;
+   case VK_FORMAT_R16G16_UINT:
+   case VK_FORMAT_R16G16_SINT:
+      dw[0] = (c->uint32[0] & 0xffffu) | ((c->uint32[1] & 0xffffu) << 16);
+      break;
+   case VK_FORMAT_R16_UINT:
+   case VK_FORMAT_R16_SINT: {
+      uint32_t u0 = c->uint32[0] & 0xffffu;
+      dw[0] = u0 | (u0 << 16);
+      break;
+   }
+   case VK_FORMAT_R8G8B8A8_UINT:
+   case VK_FORMAT_R8G8B8A8_SINT:
+      dw[0] = (c->uint32[0] & 0xffu) | ((c->uint32[1] & 0xffu) << 8) |
+              ((c->uint32[2] & 0xffu) << 16) | ((c->uint32[3] & 0xffu) << 24);
+      break;
+   case VK_FORMAT_B8G8R8A8_UINT:
+   case VK_FORMAT_B8G8R8A8_SINT:
+      dw[0] = (c->uint32[2] & 0xffu) | ((c->uint32[1] & 0xffu) << 8) |
+              ((c->uint32[0] & 0xffu) << 16) | ((c->uint32[3] & 0xffu) << 24);
+      break;
+   case VK_FORMAT_R8G8_UINT:
+   case VK_FORMAT_R8G8_SINT: {
+      uint32_t u0 = (c->uint32[0] & 0xffu) | ((c->uint32[1] & 0xffu) << 8);
+      dw[0] = u0 | (u0 << 16);
+      break;
+   }
+   case VK_FORMAT_R8_UINT:
+   case VK_FORMAT_R8_SINT: {
+      uint32_t u0 = c->uint32[0] & 0xffu;
+      dw[0] = u0 * 0x01010101u;
+      break;
+   }
+   case VK_FORMAT_A2B10G10R10_UINT_PACK32:
+      dw[0] = (c->uint32[0] & 0x3ffu) | ((c->uint32[1] & 0x3ffu) << 10) |
+              ((c->uint32[2] & 0x3ffu) << 20) | ((c->uint32[3] & 0x3u) << 30);
+      break;
    case VK_FORMAT_R16G16B16A16_SFLOAT:
       dw[0] = (uint32_t)tu_a5xx_f32_to_f16(r) | ((uint32_t)tu_a5xx_f32_to_f16(g) << 16);
       dw[1] = (uint32_t)tu_a5xx_f32_to_f16(b) | ((uint32_t)tu_a5xx_f32_to_f16(a) << 16);
@@ -3154,6 +3199,7 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
       fb->width >= 256u && fb->height >= 256u &&
       color_count == 1u && cimg && cimg->cpp == 4u &&
       !cimg->is_snorm && !tu_a5xx_vk_fmt_is_srgb(cimg->format) &&
+      !vk_format_is_int(cimg->format) &&
       (!dimg || (!dimg->has_separate_stencil &&
                  (dimg->format == VK_FORMAT_D16_UNORM ||
                   dimg->format == VK_FORMAT_D24_UNORM_S8_UINT ||
@@ -3289,6 +3335,7 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
        (uint32_t)color_idx < pRenderPassBegin->clearValueCount &&
        pRenderPassBegin->pClearValues) {
       if (cimg->is_snorm || cimg->cpp != 4u ||
+          vk_format_is_int(cimg->format) ||
           cimg->format == VK_FORMAT_R32_SFLOAT ||
           cimg->format == VK_FORMAT_R16G16_SFLOAT ||
           cimg->format == VK_FORMAT_R16G16_UNORM ||
@@ -4082,6 +4129,7 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
                                        pipe->color_write_mask, pipe->blend_constants,
+                                       pipe->logic_op_enable, pipe->logic_op,
                                        st->mrt_count);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       tu_a5xx_emit_pipe_vp_sc(&cmd->cs, st, pipe);
@@ -4939,6 +4987,7 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
                                        pipe->color_write_mask, pipe->blend_constants,
+                                       pipe->logic_op_enable, pipe->logic_op,
                                        st->mrt_count);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       tu_a5xx_emit_pipe_vp_sc(&cmd->cs, st, pipe);
@@ -5007,6 +5056,7 @@ tu_a5xx_CmdDrawIndirect(VkCommandBuffer commandBuffer,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
                                        pipe->color_write_mask, pipe->blend_constants,
+                                       pipe->logic_op_enable, pipe->logic_op,
                                        st->mrt_count);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       if (pipe->vs_variant)
@@ -5090,6 +5140,7 @@ tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
                                        pipe->color_write_mask, pipe->blend_constants,
+                                       pipe->logic_op_enable, pipe->logic_op,
                                        st->mrt_count);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       if (pipe->vs_variant)
