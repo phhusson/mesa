@@ -2662,11 +2662,30 @@ tu_a5xx_pack_unorm8(float v)
 }
 
 static uint32_t
+tu_a5xx_pack_unorm8_srgb(float v)
+{
+   v = CLAMP(v, 0.0f, 1.0f);
+   float s = (v <= 0.0031308f) ? (v * 12.92f)
+                               : (1.055f * powf(v, 1.0f / 2.4f) - 0.055f);
+   return tu_a5xx_pack_unorm8(s);
+}
+
+static uint32_t
 tu_a5xx_pack_clear_rgba(const VkClearColorValue *c)
 {
    uint32_t r = tu_a5xx_pack_unorm8(c->float32[0]);
    uint32_t g = tu_a5xx_pack_unorm8(c->float32[1]);
    uint32_t b = tu_a5xx_pack_unorm8(c->float32[2]);
+   uint32_t a = tu_a5xx_pack_unorm8(c->float32[3]);
+   return r | (g << 8) | (b << 16) | (a << 24);
+}
+
+static uint32_t
+tu_a5xx_pack_clear_rgba_srgb(const VkClearColorValue *c)
+{
+   uint32_t r = tu_a5xx_pack_unorm8_srgb(c->float32[0]);
+   uint32_t g = tu_a5xx_pack_unorm8_srgb(c->float32[1]);
+   uint32_t b = tu_a5xx_pack_unorm8_srgb(c->float32[2]);
    uint32_t a = tu_a5xx_pack_unorm8(c->float32[3]);
    return r | (g << 8) | (b << 16) | (a << 24);
 }
@@ -2837,9 +2856,13 @@ tu_a5xx_clear_image_fmt(struct tu_cs *cs, struct tu_a5xx_image *img,
       dw[0] = s0 | (s0 << 16);
       break;
    }
-   case VK_FORMAT_R8_UNORM:
-   case VK_FORMAT_R8_SRGB: {
+   case VK_FORMAT_R8_UNORM: {
       uint32_t u0 = tu_a5xx_pack_unorm8(r);
+      dw[0] = u0 * 0x01010101u;
+      break;
+   }
+   case VK_FORMAT_R8_SRGB: {
+      uint32_t u0 = tu_a5xx_pack_unorm8_srgb(r);
       dw[0] = u0 * 0x01010101u;
       break;
    }
@@ -2848,9 +2871,13 @@ tu_a5xx_clear_image_fmt(struct tu_cs *cs, struct tu_a5xx_image *img,
       dw[0] = s0 * 0x01010101u;
       break;
    }
-   case VK_FORMAT_R8G8_UNORM:
-   case VK_FORMAT_R8G8_SRGB: {
+   case VK_FORMAT_R8G8_UNORM: {
       uint32_t u0 = tu_a5xx_pack_unorm8(r) | (tu_a5xx_pack_unorm8(g) << 8);
+      dw[0] = u0 | (u0 << 16);
+      break;
+   }
+   case VK_FORMAT_R8G8_SRGB: {
+      uint32_t u0 = tu_a5xx_pack_unorm8_srgb(r) | (tu_a5xx_pack_unorm8_srgb(g) << 8);
       dw[0] = u0 | (u0 << 16);
       break;
    }
@@ -3274,7 +3301,9 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
          ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       } else {
-         uint32_t rgba = tu_a5xx_pack_clear_rgba(&pRenderPassBegin->pClearValues[color_idx].color);
+         uint32_t rgba = tu_a5xx_vk_fmt_is_srgb(cimg->format)
+            ? tu_a5xx_pack_clear_rgba_srgb(&pRenderPassBegin->pClearValues[color_idx].color)
+            : tu_a5xx_pack_clear_rgba(&pRenderPassBegin->pClearValues[color_idx].color);
          ndw = tu_a5xx_hw_emit_clear_mrt0(tmp, fb->width, fb->height, rgba,
                                           cmd->device->global_bo->iova);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
@@ -4797,7 +4826,9 @@ tu_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
          if (cimg->is_snorm) {
             rgba = tu_a5xx_pack_clear_snorm(&pAttachments[a].clearValue.color);
          } else {
-            rgba = tu_a5xx_pack_clear_rgba(&pAttachments[a].clearValue.color);
+            rgba = tu_a5xx_vk_fmt_is_srgb(cimg->format)
+               ? tu_a5xx_pack_clear_rgba_srgb(&pAttachments[a].clearValue.color)
+               : tu_a5xx_pack_clear_rgba(&pAttachments[a].clearValue.color);
             if (cimg->is_bgra) {
                uint32_t r = rgba & 0xffu;
                uint32_t b = (rgba >> 16) & 0xffu;
@@ -4841,7 +4872,9 @@ tu_a5xx_CmdClearColorImage(VkCommandBuffer commandBuffer,
       tmp, cmd->device->physical_device->info->num_sp_cores,
       img->width, img->height, img->iova, img->pitch, img->size, img->is_bgra);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-   uint32_t rgba = tu_a5xx_pack_clear_rgba(pColor);
+   uint32_t rgba = tu_a5xx_vk_fmt_is_srgb(img->format)
+      ? tu_a5xx_pack_clear_rgba_srgb(pColor)
+      : tu_a5xx_pack_clear_rgba(pColor);
    ndw = tu_a5xx_hw_emit_clear_mrt0(tmp, img->width, img->height, rgba,
                                     cmd->device->global_bo->iova);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);

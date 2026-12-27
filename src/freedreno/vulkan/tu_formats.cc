@@ -137,6 +137,11 @@ tu_physical_device_get_format_properties(
 
    bool supported_vtx = tu6_format_vtx_supported(format);
    bool supported_color = tu6_format_color_supported(physical_device->info, format);
+   /* Adreno 505 hangs on R8_SRGB RT (C60011C3) and drops green on R8G8_SRGB RT. */
+   if (physical_device->info->chip == A5XX &&
+       (vk_format == VK_FORMAT_R8_SRGB || vk_format == VK_FORMAT_R8G8_SRGB)) {
+      supported_color = false;
+   }
    bool supported_tex = fd6_texture_format_supported(physical_device->info, format,
                                                      TILE6_LINEAR, false);
 
