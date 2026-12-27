@@ -790,7 +790,8 @@ tu_a5xx_CreateDescriptorSetLayout(VkDevice _device,
       } else if (b->descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
          tex_off += b->descriptorCount;
          samp_off += b->descriptorCount;
-      } else if (b->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) {
+      } else if (b->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
+                 b->descriptorType == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT) {
          tex_off += b->descriptorCount;
       } else if (b->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER) {
          samp_off += b->descriptorCount;
@@ -854,7 +855,8 @@ tu_a5xx_CreatePipelineLayout(VkDevice _device,
                            dt == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC);
             bool is_image = (dt == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
             bool is_tex = (dt == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ||
-                           dt == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
+                           dt == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
+                           dt == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT);
             bool is_samp = (dt == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ||
                             dt == VK_DESCRIPTOR_TYPE_SAMPLER);
             layout->map[layout->map_count].set = s;
@@ -1053,7 +1055,9 @@ tu_a5xx_UpdateDescriptorSets(VkDevice _device,
                      wr->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC);
       bool is_img = (wr->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
       bool is_comb = (wr->descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
-      bool is_tex = is_comb || (wr->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
+      bool is_tex = is_comb ||
+                    (wr->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) ||
+                    (wr->descriptorType == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT);
       bool is_samp = is_comb || (wr->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER);
       if (!is_ssbo && !is_ubo && !is_img && !is_tex && !is_samp)
          continue;
@@ -2498,6 +2502,10 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
          NIR_PASS(_, nir, nir_lower_system_values);
          NIR_PASS(_, nir, nir_shader_intrinsics_pass,
                   tu_a5xx_lower_vk_resource_index, nir_metadata_none, layout);
+         if (nir->info.stage == MESA_SHADER_FRAGMENT) {
+            const nir_input_attachment_options att_options = {};
+            NIR_PASS(_, nir, nir_lower_input_attachments, &att_options);
+         }
          NIR_PASS(_, nir, nir_shader_intrinsics_pass,
                   tu_a5xx_lower_image_derefs, nir_metadata_none, layout);
          tu_a5xx_lower_tex_derefs(nir, layout);
