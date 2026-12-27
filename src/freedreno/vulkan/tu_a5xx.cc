@@ -5166,6 +5166,9 @@ struct tu_a5xx_ds_blit_cs_set {
    struct tu_suballoc_bo bo[3]; /* 0: cpp=1, 1: cpp=2, 2: cpp=4 */
    struct tu_a5xx_cs_prog prog[3];
    uint32_t pc_reg[3];
+   uint32_t imm_base_reg[3];
+   uint32_t imm_sz_dw[3];
+   uint32_t imm_values[3][64];
 };
 
 static struct tu_a5xx_ds_blit_cs_set tu_a5xx_ds_blit_cs;
@@ -5297,8 +5300,23 @@ tu_a5xx_ensure_ds_blit_cs(struct tu_device *device)
       cs->prog[v_idx].local_size[2] = 1;
       cs->prog[v_idx].double_threadsize = v->info.double_threadsize;
       cs->prog[v_idx].has_ssbo = true;
+      const struct ir3_const_state *const_state = ir3_const_state(v);
       cs->pc_reg[v_idx] =
-         ir3_const_state(v)->allocs.consts[IR3_CONST_ALLOC_PUSH_CONSTS].offset_vec4 * 4;
+         const_state->allocs.consts[IR3_CONST_ALLOC_PUSH_CONSTS].offset_vec4 * 4;
+      cs->imm_base_reg[v_idx] = 0;
+      cs->imm_sz_dw[v_idx] = 0;
+      memset(cs->imm_values[v_idx], 0, sizeof(cs->imm_values[v_idx]));
+      {
+         uint32_t base = const_state->allocs.max_const_offset_vec4;
+         int sz_vec4 = (int)DIV_ROUND_UP(v->imm_state.count, 4);
+         sz_vec4 = MIN2(sz_vec4 + (int)base, (int)v->constlen) - (int)base;
+         if (sz_vec4 > 0) {
+            cs->imm_base_reg[v_idx] = base * 4;
+            cs->imm_sz_dw[v_idx] = ALIGN_POT((uint32_t)sz_vec4 * 4, 4);
+            memcpy(cs->imm_values[v_idx], v->imm_state.values,
+                   MIN2(v->imm_state.count, 64u) * sizeof(uint32_t));
+         }
+      }
       ir3_shader_destroy(sh);
    }
 
@@ -5339,6 +5357,13 @@ tu_a5xx_emit_ds_blit_plane(struct tu_cmd_buffer *cmd,
    memcpy(pc_all, pc_f, sizeof(pc_f));
    ndw = tu_a5xx_hw_emit_cs_consts(tmp, cs->pc_reg[v_idx], 12, pc_all);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   if (cs->imm_sz_dw[v_idx] > 0) {
+      uint32_t const_buf[3 + 64];
+      unsigned cndw = tu_a5xx_hw_emit_cs_consts(
+         const_buf, cs->imm_base_reg[v_idx],
+         cs->imm_sz_dw[v_idx], cs->imm_values[v_idx]);
+      tu_a5xx_emit_dwords(&cmd->cs, const_buf, cndw);
+   }
 
    uint64_t saddrs[2] = { siova, diova };
    uint32_t ssizes[2] = { ssize, dsize };
