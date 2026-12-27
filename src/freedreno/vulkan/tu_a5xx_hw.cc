@@ -1158,7 +1158,8 @@ tu_a5xx_hw_emit_raster(uint32_t *out, uint32_t cull_mode,
                        uint32_t polygon_mode)
 {
    uint32_t *p = out;
-   uint32_t val = A5XX_GRAS_SU_CNTL_LINEHALFWIDTH(line_width * 0.5f);
+   uint32_t val = A5XX_GRAS_SU_CNTL_LINEHALFWIDTH(line_width * 0.5f) |
+                  A5XX_GRAS_SU_CNTL_LINE_MODE(RECTANGULAR);
    if (cull_mode & 1u) /* VK_CULL_MODE_FRONT_BIT */
       val |= A5XX_GRAS_SU_CNTL_CULL_FRONT;
    if (cull_mode & 2u) /* VK_CULL_MODE_BACK_BIT */
