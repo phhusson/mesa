@@ -1244,7 +1244,9 @@ tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
                            uint32_t src_a, uint32_t dst_a, uint32_t op_a,
                            uint32_t write_mask, const float bc[4],
                            bool logic_op_enable, uint32_t logic_op,
-                           uint32_t mrt_count)
+                           uint32_t mrt_count,
+                           bool alpha_to_coverage, bool alpha_to_one,
+                           uint32_t sample_mask)
 {
    uint32_t *p = out;
    bool do_blend = enable && !logic_op_enable;
@@ -1255,7 +1257,9 @@ tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
                         rop != ROP_COPY_INVERTED && rop != ROP_SET;
    emit_pkt4(&p, REG_A5XX_RB_BLEND_CNTL, 1);
    *p++ = A5XX_RB_BLEND_CNTL_ENABLE_BLEND((do_blend || rop_reads_dst) ? 1u : 0u) |
-          A5XX_RB_BLEND_CNTL_SAMPLE_MASK(0xffff);
+          (alpha_to_coverage ? A5XX_RB_BLEND_CNTL_ALPHA_TO_COVERAGE : 0u) |
+          (alpha_to_one ? A5XX_RB_BLEND_CNTL_ALPHA_TO_ONE : 0u) |
+          A5XX_RB_BLEND_CNTL_SAMPLE_MASK(sample_mask & 0xffffu);
 
    emit_pkt4(&p, REG_A5XX_RB_MRT_BLEND_CONTROL(0), 1);
    *p++ = A5XX_RB_MRT_BLEND_CONTROL_RGB_SRC_FACTOR(vk_blend_factor(src_c)) |
@@ -1308,6 +1312,7 @@ tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
 
    emit_pkt4(&p, REG_A5XX_SP_BLEND_CNTL, 1);
    *p++ = A5XX_SP_BLEND_CNTL_ENABLE_BLEND((do_blend || rop_reads_dst) ? 1u : 0u) |
+          (alpha_to_coverage ? A5XX_SP_BLEND_CNTL_ALPHA_TO_COVERAGE : 0u) |
           A5XX_SP_BLEND_CNTL_UNK8;
 
    return (unsigned)(p - out);

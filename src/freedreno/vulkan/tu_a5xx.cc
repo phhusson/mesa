@@ -268,6 +268,9 @@ struct tu_a5xx_pipeline {
    bool blend_enable;
    bool logic_op_enable;
    uint32_t logic_op;
+   bool alpha_to_coverage;
+   bool alpha_to_one;
+   uint32_t sample_mask;
    uint32_t blend_src_c, blend_dst_c, blend_op_c;
    uint32_t blend_src_a, blend_dst_a, blend_op_a;
    uint32_t color_write_mask;
@@ -2398,6 +2401,13 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
          pipe->depth_bias_clamp = ci->pRasterizationState->depthBiasClamp;
          pipe->depth_bias_slope = ci->pRasterizationState->depthBiasSlopeFactor;
       }
+      pipe->sample_mask = 0xffffu;
+      if (ci->pMultisampleState) {
+         pipe->alpha_to_coverage = ci->pMultisampleState->alphaToCoverageEnable;
+         pipe->alpha_to_one = ci->pMultisampleState->alphaToOneEnable;
+         if (ci->pMultisampleState->pSampleMask)
+            pipe->sample_mask = ci->pMultisampleState->pSampleMask[0] & 0xffffu;
+      }
       pipe->color_write_mask = 0xf;
       if (ci->pColorBlendState) {
          pipe->logic_op_enable = ci->pColorBlendState->logicOpEnable;
@@ -4232,7 +4242,9 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
                                        pipe->color_write_mask, pipe->blend_constants,
                                        pipe->logic_op_enable, pipe->logic_op,
-                                       st->mrt_count);
+                                       st->mrt_count,
+                                       pipe->alpha_to_coverage, pipe->alpha_to_one,
+                                       pipe->sample_mask);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       tu_a5xx_emit_pipe_vp_sc(&cmd->cs, st, pipe);
       if (pipe->vs_variant)
@@ -4810,7 +4822,8 @@ tu_a5xx_CmdBlitImage2(VkCommandBuffer commandBuffer,
             tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
             float zero_bc[4] = {};
             ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, false, 0, 0, 0, 0, 0, 0, 0xf,
-                                             zero_bc, false, 0, 1);
+                                             zero_bc, false, 0, 1,
+                                             false, false, 0xffffu);
             tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
             ndw = tu_a5xx_hw_emit_viewport_scissor(
                tmp, (float)dx0, (float)dy0, (float)dw, (float)dh, 0.0f, 1.0f,
@@ -6545,7 +6558,9 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
                                        pipe->color_write_mask, pipe->blend_constants,
                                        pipe->logic_op_enable, pipe->logic_op,
-                                       st->mrt_count);
+                                       st->mrt_count,
+                                       pipe->alpha_to_coverage, pipe->alpha_to_one,
+                                       pipe->sample_mask);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       tu_a5xx_emit_pipe_vp_sc(&cmd->cs, st, pipe);
       if (pipe->vs_variant)
@@ -6614,7 +6629,9 @@ tu_a5xx_CmdDrawIndirect(VkCommandBuffer commandBuffer,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
                                        pipe->color_write_mask, pipe->blend_constants,
                                        pipe->logic_op_enable, pipe->logic_op,
-                                       st->mrt_count);
+                                       st->mrt_count,
+                                       pipe->alpha_to_coverage, pipe->alpha_to_one,
+                                       pipe->sample_mask);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       if (pipe->vs_variant)
          tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->vs_variant, false);
@@ -6698,7 +6715,9 @@ tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
                                        pipe->color_write_mask, pipe->blend_constants,
                                        pipe->logic_op_enable, pipe->logic_op,
-                                       st->mrt_count);
+                                       st->mrt_count,
+                                       pipe->alpha_to_coverage, pipe->alpha_to_one,
+                                       pipe->sample_mask);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       if (pipe->vs_variant)
          tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->vs_variant, false);

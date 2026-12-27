@@ -216,7 +216,9 @@ unsigned tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
                                     uint32_t src_a, uint32_t dst_a, uint32_t op_a,
                                     uint32_t write_mask, const float bc[4],
                                     bool logic_op_enable, uint32_t logic_op,
-                                    uint32_t mrt_count);
+                                    uint32_t mrt_count,
+                                    bool alpha_to_coverage, bool alpha_to_one,
+                                    uint32_t sample_mask);
 
 /* Emit sysmem (bypass) renderpass end flush. */
 unsigned tu_a5xx_hw_emit_sysmem_fini(uint32_t *out, uint64_t ts_addr);
