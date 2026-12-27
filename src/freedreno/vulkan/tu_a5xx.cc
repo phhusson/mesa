@@ -4155,6 +4155,19 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
 }
 
 static void
+tu_a5xx_copy_d24s8_masked(struct tu_cmd_buffer *cmd,
+                          struct tu_a5xx_image *src,
+                          struct tu_a5xx_image *dst,
+                          const VkImageCopy2 *rg,
+                          uint32_t mask);
+
+static void
+tu_a5xx_emit_ds_blit_region(struct tu_cmd_buffer *cmd,
+                            struct tu_a5xx_image *src,
+                            struct tu_a5xx_image *dst,
+                            const VkImageBlit2 *rg);
+
+static void
 tu_a5xx_copy_image_region(struct tu_cmd_buffer *cmd,
                           struct tu_a5xx_image *src,
                           struct tu_a5xx_image *dst,
@@ -4167,6 +4180,20 @@ tu_a5xx_copy_image_region(struct tu_cmd_buffer *cmd,
 
    if (dst->is_depth)
       dst->depth_linear = src->depth_linear;
+
+   if (src->format == VK_FORMAT_D24_UNORM_S8_UINT &&
+       dst->format == VK_FORMAT_D24_UNORM_S8_UINT &&
+       rg->srcSubresource.aspectMask != (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {
+      uint32_t mask = 0;
+      if (rg->srcSubresource.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT)
+         mask |= 0x00ffffffu;
+      if (rg->srcSubresource.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT)
+         mask |= 0xff000000u;
+      if (mask) {
+         tu_a5xx_copy_d24s8_masked(cmd, src, dst, rg, mask);
+         return;
+      }
+   }
 
    bool has_stencil_aspect =
       (src->has_separate_stencil && dst->has_separate_stencil &&
@@ -4550,6 +4577,7 @@ tu_a5xx_CmdBlitImage2(VkCommandBuffer commandBuffer,
 
    if (src->is_depth || dst->is_depth) {
       if (src->is_depth && dst->is_depth && src->format == dst->format) {
+         dst->depth_linear = src->depth_linear;
          for (uint32_t r = 0; r < pBlitImageInfo->regionCount; r++) {
             const VkImageBlit2 *rg = &pBlitImageInfo->pRegions[r];
             int32_t sx0 = rg->srcOffsets[0].x, sy0 = rg->srcOffsets[0].y;
@@ -4570,6 +4598,8 @@ tu_a5xx_CmdBlitImage2(VkCommandBuffer commandBuffer,
                   .extent = { dw, dh, (uint32_t)MAX2(1, abs(rg->dstOffsets[1].z - rg->dstOffsets[0].z)) },
                };
                tu_a5xx_copy_image_region(cmd, src, dst, &crg);
+            } else {
+               tu_a5xx_emit_ds_blit_region(cmd, src, dst, rg);
             }
          }
          unsigned ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
@@ -5017,6 +5047,353 @@ tu_a5xx_copy_depth_to_buf(struct tu_cmd_buffer *cmd,
    tu_a5xx_emit_dwords(&cmd->cs, tmp, wndw);
 }
 
+static struct tu_device *tu_a5xx_d24s8_mask_dev = NULL;
+static struct tu_suballoc_bo tu_a5xx_d24s8_mask_bo;
+static struct tu_a5xx_cs_prog tu_a5xx_d24s8_mask_prog;
+static bool tu_a5xx_d24s8_mask_ready = false;
+static uint32_t tu_a5xx_d24s8_mask_pc_reg = 0;
+
+static bool
+tu_a5xx_ensure_d24s8_mask_cs(struct tu_device *device)
+{
+   if (tu_a5xx_d24s8_mask_ready && tu_a5xx_d24s8_mask_dev == device)
+      return true;
+   tu_a5xx_d24s8_mask_ready = false;
+   tu_a5xx_d24s8_mask_dev = device;
+
+   nir_builder b = nir_builder_init_simple_shader(
+      MESA_SHADER_COMPUTE,
+      ir3_get_compiler_options(device->compiler),
+      "a5xx_d24s8_mask_copy");
+   b.shader->info.workgroup_size[0] = 1;
+   b.shader->info.workgroup_size[1] = 1;
+   b.shader->info.workgroup_size[2] = 1;
+   b.shader->info.num_ssbos = 2;
+
+   nir_def *gid = nir_channel(&b, nir_load_workgroup_id(&b), 0);
+   nir_def *off = nir_ishl_imm(&b, gid, 2);
+   nir_def *mask = nir_load_const_ir3(&b, 1, 32, nir_imm_int(&b, 0), .base = 0);
+   nir_def *src_w = nir_load_ssbo(&b, 1, 32, nir_imm_int(&b, 0), off, .align_mul = 4);
+   nir_def *dst_w = nir_load_ssbo(&b, 1, 32, nir_imm_int(&b, 1), off, .align_mul = 4);
+   nir_def *out = nir_ior(&b, nir_iand(&b, dst_w, nir_inot(&b, mask)),
+                          nir_iand(&b, src_w, mask));
+   nir_store_ssbo(&b, out, nir_imm_int(&b, 1), off, .write_mask = 1, .align_mul = 4);
+
+   NIR_PASS(_, b.shader, nir_lower_system_values);
+   NIR_PASS(_, b.shader, nir_lower_compute_system_values, NULL);
+
+   struct ir3_shader_options opts = {};
+   opts.push_consts_type = IR3_PUSH_CONSTS_PER_STAGE;
+   opts.push_consts_dwords = 16;
+   ir3_const_alloc(&opts.const_allocs, IR3_CONST_ALLOC_PUSH_CONSTS, 4, 4);
+   struct ir3_shader *sh = ir3_shader_from_nir(device->compiler, b.shader, &opts);
+   if (!sh)
+      return false;
+   struct ir3_shader_key key = {};
+   struct ir3_shader_variant *v = ir3_shader_create_variant(sh, &key, false);
+   if (!v) {
+      ir3_shader_destroy(sh);
+      return false;
+   }
+   uint32_t bin_bytes = v->info.sizedwords * 4;
+   VkResult res = tu_suballoc_bo_alloc(&tu_a5xx_d24s8_mask_bo,
+                                       &device->pipeline_suballoc,
+                                       MAX2(bin_bytes, v->info.size), 128);
+   if (res != VK_SUCCESS) {
+      ir3_shader_destroy(sh);
+      return false;
+   }
+   memcpy(tu_suballoc_bo_map(&tu_a5xx_d24s8_mask_bo), v->bin, bin_bytes);
+   memset(&tu_a5xx_d24s8_mask_prog, 0, sizeof(tu_a5xx_d24s8_mask_prog));
+   tu_a5xx_d24s8_mask_prog.shader_iova = tu_a5xx_d24s8_mask_bo.iova;
+   tu_a5xx_d24s8_mask_prog.instrlen = v->instrlen;
+   tu_a5xx_d24s8_mask_prog.constlen = ALIGN_POT(v->constlen, 4);
+   tu_a5xx_d24s8_mask_prog.max_reg = v->info.max_reg;
+   tu_a5xx_d24s8_mask_prog.max_half_reg = v->info.max_half_reg;
+   tu_a5xx_d24s8_mask_prog.branchstack = ir3_shader_branchstack_hw(v);
+   tu_a5xx_d24s8_mask_prog.wgid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_WORKGROUP_ID);
+   tu_a5xx_d24s8_mask_prog.localid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_LOCAL_INVOCATION_ID);
+   tu_a5xx_d24s8_mask_prog.local_size[0] = 1;
+   tu_a5xx_d24s8_mask_prog.local_size[1] = 1;
+   tu_a5xx_d24s8_mask_prog.local_size[2] = 1;
+   tu_a5xx_d24s8_mask_prog.double_threadsize = v->info.double_threadsize;
+   tu_a5xx_d24s8_mask_prog.has_ssbo = true;
+   tu_a5xx_d24s8_mask_pc_reg =
+      ir3_const_state(v)->allocs.consts[IR3_CONST_ALLOC_PUSH_CONSTS].offset_vec4 * 4;
+   ir3_shader_destroy(sh);
+   tu_a5xx_d24s8_mask_ready = true;
+   return true;
+}
+
+static void
+tu_a5xx_copy_d24s8_masked(struct tu_cmd_buffer *cmd,
+                          struct tu_a5xx_image *src,
+                          struct tu_a5xx_image *dst,
+                          const VkImageCopy2 *rg,
+                          uint32_t mask)
+{
+   if (!tu_a5xx_ensure_d24s8_mask_cs(cmd->device))
+      return;
+   uint32_t tmp[64];
+   unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   ndw = tu_a5xx_hw_emit_cs_program(tmp, &tu_a5xx_d24s8_mask_prog);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   uint32_t pc[4] = { mask, 0, 0, 0 };
+   ndw = tu_a5xx_hw_emit_cs_consts(tmp, tu_a5xx_d24s8_mask_pc_reg, 4, pc);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   for (uint32_t y = 0; y < rg->extent.height; y++) {
+      uint64_t saddrs[2] = {
+         src->iova + (uint64_t)(rg->srcOffset.y + y) * src->pitch + (uint64_t)rg->srcOffset.x * 4u,
+         dst->iova + (uint64_t)(rg->dstOffset.y + y) * dst->pitch + (uint64_t)rg->dstOffset.x * 4u,
+      };
+      uint32_t ssizes[2] = { rg->extent.width * 4u, rg->extent.width * 4u };
+      ndw = tu_a5xx_hw_emit_cs_ssbos(tmp, 2, saddrs, ssizes);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_cs_dispatch(tmp, tu_a5xx_d24s8_mask_prog.local_size,
+                                        rg->extent.width, 1, 1);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   }
+   ndw = tu_a5xx_hw_emit_cache_flush_ts(tmp, cmd->device->global_bo->iova, 0);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+}
+
+struct tu_a5xx_ds_blit_cs_set {
+   struct tu_device *dev;
+   bool ready;
+   struct tu_suballoc_bo bo[3]; /* 0: cpp=1, 1: cpp=2, 2: cpp=4 */
+   struct tu_a5xx_cs_prog prog[3];
+   uint32_t pc_reg[3];
+};
+
+static struct tu_a5xx_ds_blit_cs_set tu_a5xx_ds_blit_cs;
+
+static bool
+tu_a5xx_ensure_ds_blit_cs(struct tu_device *device)
+{
+   struct tu_a5xx_ds_blit_cs_set *cs = &tu_a5xx_ds_blit_cs;
+   if (cs->ready && cs->dev == device)
+      return true;
+   cs->ready = false;
+   cs->dev = device;
+
+   static const char *names[3] = { "a5xx_ds_blit_b8", "a5xx_ds_blit_b16", "a5xx_ds_blit_b32" };
+   const nir_shader_compiler_options *nir_opts = ir3_get_compiler_options(device->compiler);
+
+   for (int v_idx = 0; v_idx < 3; v_idx++) {
+      uint32_t cpp = 1u << v_idx;
+      uint32_t lanes = 4u / cpp; /* 4 for b8, 2 for b16, 1 for b32 */
+      uint32_t lane_shift = (v_idx == 0) ? 2u : (v_idx == 1 ? 1u : 0u);
+      uint32_t bit_shift = (v_idx == 0) ? 3u : (v_idx == 1 ? 4u : 5u);
+      nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE, nir_opts, "%s", names[v_idx]);
+      b.shader->info.workgroup_size[0] = 1;
+      b.shader->info.workgroup_size[1] = 1;
+      b.shader->info.workgroup_size[2] = 1;
+      b.shader->info.num_ssbos = 2;
+
+      /* pc0: (u0, v0, du, dv) float; pc1: (spitch_dw, dpitch_dw, sw_m1, sh_m1) int; pc2: (dx0, dy0, dw, 0) int */
+      nir_def *pc0 = nir_load_const_ir3(&b, 4, 32, nir_imm_int(&b, 0), .base = 0);
+      nir_def *pc1 = nir_load_const_ir3(&b, 4, 32, nir_imm_int(&b, 0), .base = 4);
+      nir_def *pc2 = nir_load_const_ir3(&b, 4, 32, nir_imm_int(&b, 0), .base = 8);
+
+      nir_def *u0 = nir_channel(&b, pc0, 0);
+      nir_def *v0 = nir_channel(&b, pc0, 1);
+      nir_def *du = nir_channel(&b, pc0, 2);
+      nir_def *dv = nir_channel(&b, pc0, 3);
+      nir_def *spitch_dw = nir_channel(&b, pc1, 0);
+      nir_def *dpitch_dw = nir_channel(&b, pc1, 1);
+      nir_def *sw_m1 = nir_channel(&b, pc1, 2);
+      nir_def *sh_m1 = nir_channel(&b, pc1, 3);
+      nir_def *dx0 = nir_channel(&b, pc2, 0);
+      nir_def *dy0 = nir_channel(&b, pc2, 1);
+      nir_def *dw_lim = nir_iadd(&b, dx0, nir_channel(&b, pc2, 2));
+
+      nir_def *wgid = nir_load_workgroup_id(&b);
+      nir_def *wx = nir_channel(&b, wgid, 0);
+      nir_def *y = nir_channel(&b, wgid, 1);
+      nir_def *dy = nir_iadd(&b, dy0, y);
+
+      nir_def *sy_f = nir_fadd(&b, v0, nir_fmul(&b, nir_fadd_imm(&b, nir_i2f32(&b, y), 0.5f), dv));
+      nir_def *sy = nir_imin(&b, nir_imax(&b, nir_f2i32(&b, nir_ffloor(&b, sy_f)), nir_imm_int(&b, 0)), sh_m1);
+      nir_def *dst_word_x = nir_iadd(&b, nir_ushr_imm(&b, dx0, lane_shift), wx);
+      nir_def *dst_off = nir_ishl_imm(&b, nir_iadd(&b, nir_imul(&b, dy, dpitch_dw), dst_word_x), 2);
+
+      nir_def *dst_old = (lanes > 1)
+         ? nir_load_ssbo(&b, 1, 32, nir_imm_int(&b, 1), dst_off, .align_mul = 4)
+         : nir_imm_int(&b, 0);
+      nir_def *dst_val = nir_imm_int(&b, 0);
+      nir_def *lane_vals[4] = {};
+
+      for (uint32_t lane = 0; lane < lanes; lane++) {
+         nir_def *dx = nir_iadd_imm(&b, nir_ishl_imm(&b, dst_word_x, lane_shift), lane);
+         nir_def *x_rel = nir_isub(&b, dx, dx0);
+         nir_def *sx_f = nir_fadd(&b, u0, nir_fmul(&b, nir_fadd_imm(&b, nir_i2f32(&b, x_rel), 0.5f), du));
+         nir_def *sx = nir_imin(&b, nir_imax(&b, nir_f2i32(&b, nir_ffloor(&b, sx_f)), nir_imm_int(&b, 0)), sw_m1);
+
+         nir_def *src_word_x = nir_ushr_imm(&b, sx, lane_shift);
+         nir_def *src_off = nir_ishl_imm(&b, nir_iadd(&b, nir_imul(&b, sy, spitch_dw), src_word_x), 2);
+         nir_def *sw = nir_load_ssbo(&b, 1, 32, nir_imm_int(&b, 0), src_off, .align_mul = 4);
+
+         if (lanes == 1) {
+            dst_val = sw;
+         } else {
+            uint32_t bits = cpp * 8u;
+            uint32_t dshift = lane * bits;
+            nir_def *src_lane = nir_iand_imm(&b, sx, lanes - 1u);
+            nir_def *sw_sh = nir_ushr(&b, sw, nir_ishl_imm(&b, src_lane, bit_shift));
+            nir_def *sval = nir_ushr_imm(&b, nir_ishl_imm(&b, sw_sh, 32u - bits), 32u - bits);
+            nir_def *in_bounds = nir_iand(&b, nir_ige(&b, dx, dx0), nir_ilt(&b, dx, dw_lim));
+            nir_def *old_sh = nir_ushr_imm(&b, dst_old, dshift);
+            nir_def *old_lane = nir_ushr_imm(&b, nir_ishl_imm(&b, old_sh, 32u - bits), 32u - bits);
+            lane_vals[lane] = nir_bcsel(&b, in_bounds, sval, old_lane);
+         }
+      }
+      if (lanes == 2) {
+         dst_val = nir_ior(&b, lane_vals[0], nir_ishl_imm(&b, lane_vals[1], 16));
+      } else if (lanes == 4) {
+         dst_val = nir_ior(&b,
+                           nir_ior(&b, lane_vals[0], nir_ishl_imm(&b, lane_vals[1], 8)),
+                           nir_ior(&b, nir_ishl_imm(&b, lane_vals[2], 16), nir_ishl_imm(&b, lane_vals[3], 24)));
+      }
+      nir_store_ssbo(&b, dst_val, nir_imm_int(&b, 1), dst_off, .write_mask = 1, .align_mul = 4);
+
+      NIR_PASS(_, b.shader, nir_lower_system_values);
+      NIR_PASS(_, b.shader, nir_lower_compute_system_values, NULL);
+
+      struct ir3_shader_options opts = {};
+      opts.push_consts_type = IR3_PUSH_CONSTS_PER_STAGE;
+      opts.push_consts_dwords = 16;
+      ir3_const_alloc(&opts.const_allocs, IR3_CONST_ALLOC_PUSH_CONSTS, 4, 4);
+      struct ir3_shader *sh = ir3_shader_from_nir(device->compiler, b.shader, &opts);
+      if (!sh)
+         return false;
+      struct ir3_shader_key key = {};
+      struct ir3_shader_variant *v = ir3_shader_create_variant(sh, &key, false);
+      if (!v) {
+         ir3_shader_destroy(sh);
+         return false;
+      }
+      uint32_t bin_bytes = v->info.sizedwords * 4;
+      VkResult res = tu_suballoc_bo_alloc(&cs->bo[v_idx], &device->pipeline_suballoc,
+                                          MAX2(bin_bytes, v->info.size), 128);
+      if (res != VK_SUCCESS) {
+         ir3_shader_destroy(sh);
+         return false;
+      }
+      memcpy(tu_suballoc_bo_map(&cs->bo[v_idx]), v->bin, bin_bytes);
+      memset(&cs->prog[v_idx], 0, sizeof(cs->prog[v_idx]));
+      cs->prog[v_idx].shader_iova = cs->bo[v_idx].iova;
+      cs->prog[v_idx].instrlen = v->instrlen;
+      cs->prog[v_idx].constlen = ALIGN_POT(v->constlen, 4);
+      cs->prog[v_idx].max_reg = v->info.max_reg;
+      cs->prog[v_idx].max_half_reg = v->info.max_half_reg;
+      cs->prog[v_idx].branchstack = ir3_shader_branchstack_hw(v);
+      cs->prog[v_idx].wgid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_WORKGROUP_ID);
+      cs->prog[v_idx].localid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_LOCAL_INVOCATION_ID);
+      cs->prog[v_idx].local_size[0] = 1;
+      cs->prog[v_idx].local_size[1] = 1;
+      cs->prog[v_idx].local_size[2] = 1;
+      cs->prog[v_idx].double_threadsize = v->info.double_threadsize;
+      cs->prog[v_idx].has_ssbo = true;
+      cs->pc_reg[v_idx] =
+         ir3_const_state(v)->allocs.consts[IR3_CONST_ALLOC_PUSH_CONSTS].offset_vec4 * 4;
+      ir3_shader_destroy(sh);
+   }
+
+   cs->ready = true;
+   return true;
+}
+
+static void
+tu_a5xx_emit_ds_blit_plane(struct tu_cmd_buffer *cmd,
+                           uint64_t siova, uint32_t spitch, uint32_t ssize,
+                           uint32_t sw_full, uint32_t sh_full,
+                           uint64_t diova, uint32_t dpitch, uint32_t dsize,
+                           uint32_t cpp,
+                           int32_t sx0, int32_t sy0, int32_t sx1, int32_t sy1,
+                           int32_t dx0, int32_t dy0, uint32_t dw, uint32_t dh)
+{
+   int v_idx = (cpp == 1) ? 0 : (cpp == 2 ? 1 : 2);
+   uint32_t lanes = 4u / cpp;
+   if (!tu_a5xx_ensure_ds_blit_cs(cmd->device))
+      return;
+   struct tu_a5xx_ds_blit_cs_set *cs = &tu_a5xx_ds_blit_cs;
+   uint32_t tmp[64];
+   unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   ndw = tu_a5xx_hw_emit_cs_program(tmp, &cs->prog[v_idx]);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+
+   float pc_f[4] = {
+      (float)sx0, (float)sy0,
+      (float)(sx1 - sx0) / (float)dw,
+      (float)(sy1 - sy0) / (float)dh,
+   };
+   uint32_t pc_all[12] = {
+      0, 0, 0, 0,
+      spitch / 4u, dpitch / 4u, sw_full - 1u, sh_full - 1u,
+      (uint32_t)dx0, (uint32_t)dy0, dw, 0u,
+   };
+   memcpy(pc_all, pc_f, sizeof(pc_f));
+   ndw = tu_a5xx_hw_emit_cs_consts(tmp, cs->pc_reg[v_idx], 12, pc_all);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+
+   uint64_t saddrs[2] = { siova, diova };
+   uint32_t ssizes[2] = { ssize, dsize };
+   ndw = tu_a5xx_hw_emit_cs_ssbos(tmp, 2, saddrs, ssizes);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+
+   uint32_t w_words = ((uint32_t)dx0 + dw + lanes - 1u) / lanes - ((uint32_t)dx0 / lanes);
+   ndw = tu_a5xx_hw_emit_cs_dispatch(tmp, cs->prog[v_idx].local_size, w_words, dh, 1);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   ndw = tu_a5xx_hw_emit_cache_flush_ts(tmp, cmd->device->global_bo->iova, 0);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+}
+
+static void
+tu_a5xx_emit_ds_blit_region(struct tu_cmd_buffer *cmd,
+                            struct tu_a5xx_image *src,
+                            struct tu_a5xx_image *dst,
+                            const VkImageBlit2 *rg)
+{
+   int32_t sx0 = rg->srcOffsets[0].x, sy0 = rg->srcOffsets[0].y;
+   int32_t sx1 = rg->srcOffsets[1].x, sy1 = rg->srcOffsets[1].y;
+   int32_t dx0 = rg->dstOffsets[0].x, dy0 = rg->dstOffsets[0].y;
+   int32_t dx1 = rg->dstOffsets[1].x, dy1 = rg->dstOffsets[1].y;
+   if (dx0 > dx1) { int32_t t = dx0; dx0 = dx1; dx1 = t; t = sx0; sx0 = sx1; sx1 = t; }
+   if (dy0 > dy1) { int32_t t = dy0; dy0 = dy1; dy1 = t; t = sy0; sy0 = sy1; sy1 = t; }
+   uint32_t dw = (uint32_t)(dx1 - dx0);
+   uint32_t dh = (uint32_t)(dy1 - dy0);
+   if (dw == 0 || dh == 0)
+      return;
+
+   bool do_depth = (rg->srcSubresource.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) != 0;
+   bool do_stencil = (rg->srcSubresource.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0;
+   if (src->format == VK_FORMAT_S8_UINT) {
+      do_depth = false;
+      do_stencil = true;
+   }
+
+   if (do_depth || (do_stencil && !src->has_separate_stencil)) {
+      tu_a5xx_emit_ds_blit_plane(cmd,
+                                 src->iova, src->pitch, src->size,
+                                 src->width, src->height,
+                                 dst->iova, dst->pitch, dst->size,
+                                 src->cpp, sx0, sy0, sx1, sy1, dx0, dy0, dw, dh);
+   }
+   if (do_stencil && src->has_separate_stencil && dst->has_separate_stencil) {
+      tu_a5xx_emit_ds_blit_plane(cmd,
+                                 src->stencil_iova, src->stencil_pitch, src->stencil_size,
+                                 src->width, src->height,
+                                 dst->stencil_iova, dst->stencil_pitch, dst->stencil_size,
+                                 1u, sx0, sy0, sx1, sy1, dx0, dy0, dw, dh);
+   }
+}
+
 static struct tu_device *tu_a5xx_s8_merge_cs_dev = NULL;
 static struct tu_suballoc_bo tu_a5xx_s8_merge_cs_bo;
 static struct tu_a5xx_cs_prog tu_a5xx_s8_merge_cs_prog;
@@ -5153,6 +5530,8 @@ tu_a5xx_copy_buf_to_d24s8_stencil(struct tu_cmd_buffer *cmd,
                                         num_dw, 1, 1);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    }
+   ndw = tu_a5xx_hw_emit_cache_flush_ts(tmp, cmd->device->global_bo->iova, 0);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
@@ -5735,6 +6114,8 @@ tu_a5xx_CmdClearDepthStencilImage(VkCommandBuffer commandBuffer,
    uint32_t val = tu_a5xx_pack_clear_depth_dword(
       img->format, pDepthStencil->depth, pDepthStencil->stencil);
    tu_a5xx_clear_image_rect_cpu_dw(&cmd->cs, img, 0, 0, img->width, img->height, val);
+   ndw = tu_a5xx_hw_emit_cache_flush_ts(tmp, cmd->device->global_bo->iova, 0);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
