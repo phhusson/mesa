@@ -256,6 +256,7 @@ struct tu_a5xx_pipeline {
    } vtx_attrs[TU_A5XX_MAX_VTX_ATTRS];
    /* Rasterization */
    uint32_t cull_mode;
+   uint32_t polygon_mode;
    bool front_cw;
    float line_width;
    bool depth_bias_enable;
@@ -2352,6 +2353,8 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
          : (uint32_t)VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
       pipe->cull_mode = ci->pRasterizationState
          ? (uint32_t)ci->pRasterizationState->cullMode : 0u;
+      pipe->polygon_mode = ci->pRasterizationState
+         ? (uint32_t)ci->pRasterizationState->polygonMode : 0u;
       pipe->front_cw = ci->pRasterizationState
          ? (ci->pRasterizationState->frontFace == VK_FRONT_FACE_CLOCKWISE) : false;
       pipe->line_width = ci->pRasterizationState
@@ -4017,7 +4020,8 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
       unsigned ndw = tu_a5xx_hw_emit_gfx_program(tmp, &pipe->gfx_hw_prog);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_raster(tmp, pipe->cull_mode, pipe->front_cw,
-                                   pipe->line_width, pipe->depth_bias_enable);
+                                   pipe->line_width, pipe->depth_bias_enable,
+                                   pipe->polygon_mode);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_depth_bias(
          tmp,
@@ -4869,7 +4873,8 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
       unsigned ndw = tu_a5xx_hw_emit_gfx_program(tmp, &pipe->gfx_hw_prog);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_raster(tmp, pipe->cull_mode, pipe->front_cw,
-                                   pipe->line_width, pipe->depth_bias_enable);
+                                   pipe->line_width, pipe->depth_bias_enable,
+                                   pipe->polygon_mode);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_depth_bias(
          tmp,
@@ -4936,7 +4941,8 @@ tu_a5xx_CmdDrawIndirect(VkCommandBuffer commandBuffer,
       unsigned ndw = tu_a5xx_hw_emit_gfx_program(tmp, &pipe->gfx_hw_prog);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_raster(tmp, pipe->cull_mode, pipe->front_cw,
-                                   pipe->line_width, pipe->depth_bias_enable);
+                                   pipe->line_width, pipe->depth_bias_enable,
+                                   pipe->polygon_mode);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_depth_bias(
          tmp,
@@ -5018,7 +5024,8 @@ tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
       unsigned ndw = tu_a5xx_hw_emit_gfx_program(tmp, &pipe->gfx_hw_prog);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_raster(tmp, pipe->cull_mode, pipe->front_cw,
-                                   pipe->line_width, pipe->depth_bias_enable);
+                                   pipe->line_width, pipe->depth_bias_enable,
+                                   pipe->polygon_mode);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_depth_bias(
          tmp,

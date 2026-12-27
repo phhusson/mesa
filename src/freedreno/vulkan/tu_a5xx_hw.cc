@@ -1154,7 +1154,8 @@ vk_blend_op(uint32_t op)
 extern "C" unsigned
 tu_a5xx_hw_emit_raster(uint32_t *out, uint32_t cull_mode,
                        bool front_cw, float line_width,
-                       bool depth_bias_enable)
+                       bool depth_bias_enable,
+                       uint32_t polygon_mode)
 {
    uint32_t *p = out;
    uint32_t val = A5XX_GRAS_SU_CNTL_LINEHALFWIDTH(line_width * 0.5f);
@@ -1168,6 +1169,18 @@ tu_a5xx_hw_emit_raster(uint32_t *out, uint32_t cull_mode,
       val |= A5XX_GRAS_SU_CNTL_POLY_OFFSET;
    emit_pkt4(&p, REG_A5XX_GRAS_SU_CNTL, 1);
    *p++ = val;
+
+   enum adreno_pa_su_sc_draw pmode = PC_DRAW_TRIANGLES;
+   if (polygon_mode == 1u) /* VK_POLYGON_MODE_LINE */
+      pmode = PC_DRAW_LINES;
+   else if (polygon_mode == 2u) /* VK_POLYGON_MODE_POINT */
+      pmode = PC_DRAW_POINTS;
+   uint32_t rcntl = A5XX_PC_RASTER_CNTL_POLYMODE_FRONT_PTYPE(pmode) |
+                    A5XX_PC_RASTER_CNTL_POLYMODE_BACK_PTYPE(pmode);
+   if (pmode != PC_DRAW_TRIANGLES)
+      rcntl |= A5XX_PC_RASTER_CNTL_POLYMODE_ENABLE;
+   emit_pkt4(&p, REG_A5XX_PC_RASTER_CNTL, 1);
+   *p++ = rcntl;
    return (unsigned)(p - out);
 }
 

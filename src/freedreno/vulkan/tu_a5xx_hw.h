@@ -199,10 +199,12 @@ unsigned tu_a5xx_hw_emit_clear_mrt0_rect(uint32_t *out, uint32_t x, uint32_t y,
                                          uint32_t w, uint32_t h,
                                          uint32_t rgba_packed, uint64_t ts_addr);
 
-/* Emit GRAS_SU_CNTL culling / winding / line width / poly offset enable. */
+/* Emit GRAS_SU_CNTL culling / winding / line width / poly offset enable and
+ * PC_RASTER_CNTL polygon mode. */
 unsigned tu_a5xx_hw_emit_raster(uint32_t *out, uint32_t cull_mode,
                                 bool front_cw, float line_width,
-                                bool depth_bias_enable);
+                                bool depth_bias_enable,
+                                uint32_t polygon_mode);
 
 /* Emit GRAS_SU_POLY_OFFSET_SCALE / OFFSET / CLAMP. */
 unsigned tu_a5xx_hw_emit_depth_bias(uint32_t *out, float constant_factor,
