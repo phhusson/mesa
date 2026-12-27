@@ -4835,6 +4835,66 @@ tu_a5xx_CmdBlitImage(VkCommandBuffer commandBuffer,
    }
 }
 
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdResolveImage2(VkCommandBuffer commandBuffer,
+                         const VkResolveImageInfo2 *pResolveImageInfo)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_a5xx_image, src, pResolveImageInfo->srcImage);
+   VK_FROM_HANDLE(tu_a5xx_image, dst, pResolveImageInfo->dstImage);
+   if (!src || !dst)
+      return;
+
+   for (uint32_t r = 0; r < pResolveImageInfo->regionCount; r++) {
+      const VkImageResolve2 *rg = &pResolveImageInfo->pRegions[r];
+      VkImageCopy2 crg = {
+         .sType = VK_STRUCTURE_TYPE_IMAGE_COPY_2,
+         .srcSubresource = rg->srcSubresource,
+         .srcOffset = rg->srcOffset,
+         .dstSubresource = rg->dstSubresource,
+         .dstOffset = rg->dstOffset,
+         .extent = rg->extent,
+      };
+      tu_a5xx_copy_image_region(cmd, src, dst, &crg);
+   }
+   uint32_t tmp[8];
+   unsigned ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdResolveImage(VkCommandBuffer commandBuffer,
+                        VkImage srcImage, VkImageLayout srcImageLayout,
+                        VkImage dstImage, VkImageLayout dstImageLayout,
+                        uint32_t regionCount, const VkImageResolve *pRegions)
+{
+   VkImageResolve2 r2[16];
+   uint32_t n = 0;
+   while (n < regionCount) {
+      uint32_t batch = MIN2(regionCount - n, 16u);
+      for (uint32_t i = 0; i < batch; i++) {
+         r2[i].sType = VK_STRUCTURE_TYPE_IMAGE_RESOLVE_2;
+         r2[i].pNext = NULL;
+         r2[i].srcSubresource = pRegions[n + i].srcSubresource;
+         r2[i].srcOffset = pRegions[n + i].srcOffset;
+         r2[i].dstSubresource = pRegions[n + i].dstSubresource;
+         r2[i].dstOffset = pRegions[n + i].dstOffset;
+         r2[i].extent = pRegions[n + i].extent;
+      }
+      VkResolveImageInfo2 info = {
+         .sType = VK_STRUCTURE_TYPE_RESOLVE_IMAGE_INFO_2,
+         .srcImage = srcImage,
+         .srcImageLayout = srcImageLayout,
+         .dstImage = dstImage,
+         .dstImageLayout = dstImageLayout,
+         .regionCount = batch,
+         .pRegions = r2,
+      };
+      tu_a5xx_CmdResolveImage2(commandBuffer, &info);
+      n += batch;
+   }
+}
+
 static void
 tu_a5xx_emit_ds_blit_plane(struct tu_cmd_buffer *cmd,
                            uint64_t siova, uint32_t spitch, uint32_t ssize,
@@ -6429,6 +6489,8 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->CmdCopyImage2 = tu_a5xx_CmdCopyImage2;
    dispatch_table->CmdBlitImage = tu_a5xx_CmdBlitImage;
    dispatch_table->CmdBlitImage2 = tu_a5xx_CmdBlitImage2;
+   dispatch_table->CmdResolveImage = tu_a5xx_CmdResolveImage;
+   dispatch_table->CmdResolveImage2 = tu_a5xx_CmdResolveImage2;
    dispatch_table->CmdCopyBufferToImage = tu_a5xx_CmdCopyBufferToImage;
    dispatch_table->CmdCopyBufferToImage2 = tu_a5xx_CmdCopyBufferToImage2;
    dispatch_table->CmdCopyImageToBuffer = tu_a5xx_CmdCopyImageToBuffer;
