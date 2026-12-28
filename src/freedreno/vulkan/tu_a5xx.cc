@@ -193,6 +193,7 @@ VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_image, base,
 struct tu_a5xx_image_view {
    struct vk_object_base base;
    struct tu_a5xx_image *image;
+   VkFormat format;
    VkImageViewType view_type;
    VkComponentMapping components;
    VkImageAspectFlags aspect_mask;
@@ -1804,7 +1805,7 @@ tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
             iova += (uint64_t)base_layer * img->layer_size;
             break;
          }
-         uint32_t sfmt = (uint32_t)img->format;
+         uint32_t sfmt = (uint32_t)iv->format;
          uint32_t spitch = img->mip_pitch[lvl];
          uint32_t spa = img->pitch_align;
          bool sis_depth = img->is_depth && !img->depth_linear;
@@ -1891,17 +1892,23 @@ tu_a5xx_emit_storage_images(struct tu_cs *cs,
          if (m->image_to_tex[idx] != UAV_INVALID)
             tex_slot = m->image_to_tex[idx] + m->tex_base;
          uint32_t ssbo_slot = v->num_ssbos + idx;
+         uint32_t st_w = MAX2(1u, img->width >> iv->base_mip_level);
+         uint32_t st_h = MAX2(1u, img->height >> iv->base_mip_level);
          uint32_t st_depth = img->is_3d ? MAX2(1u, img->depth >> iv->base_mip_level)
                                         : MAX2(1u, iv->layer_count);
          uint32_t st_arr_pitch = img->is_3d ? img->mip_slice_size[iv->base_mip_level]
                                             : (img->layer_size ? img->layer_size : img->size);
          uint32_t st_pitch = img->mip_pitch[iv->base_mip_level]
                                 ? img->mip_pitch[iv->base_mip_level] : img->pitch;
+         if (iv->view_type == VK_IMAGE_VIEW_TYPE_1D_ARRAY) {
+            st_h = MAX2(1u, iv->layer_count);
+            st_depth = 1u;
+            st_pitch = st_arr_pitch;
+         }
          uint64_t st_iova = img->iova + img->mip_offset[iv->base_mip_level];
          unsigned ndw = tu_a5xx_hw_emit_storage_image(
-            tmp, ssbo_slot, tex_slot, is_fs, (uint32_t)img->format,
-            MAX2(1u, img->width >> iv->base_mip_level),
-            MAX2(1u, img->height >> iv->base_mip_level),
+            tmp, ssbo_slot, tex_slot, is_fs, (uint32_t)iv->format,
+            st_w, st_h,
             st_depth, st_pitch, st_arr_pitch,
             img->cpp, st_iova, img->is_3d);
          tu_a5xx_emit_dwords(cs, tmp, ndw);
@@ -2726,6 +2733,7 @@ tu_a5xx_CreateImageView(VkDevice _device,
       return VK_ERROR_OUT_OF_HOST_MEMORY;
    vk_object_base_init(&device->vk, &view->base, VK_OBJECT_TYPE_IMAGE_VIEW);
    view->image = img;
+   view->format = pCreateInfo->format ? pCreateInfo->format : img->format;
    view->view_type = pCreateInfo->viewType;
    view->components = pCreateInfo->components;
    view->aspect_mask = pCreateInfo->subresourceRange.aspectMask;
