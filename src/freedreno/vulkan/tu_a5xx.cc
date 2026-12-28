@@ -2543,7 +2543,7 @@ tu_a5xx_CreateImage(VkDevice _device,
       uint32_t pitch_align = img->is_depth ? 128u : 64u;
       img->pitch_align = 0;
       img->pitch = ALIGN_POT(img->width * eff_cpp, pitch_align);
-      uint32_t h_align = img->is_depth ? ALIGN_POT(img->height, 16u) : img->height;
+      uint32_t h_align = ALIGN_POT(img->height, 32u);
       img->size = img->pitch * h_align;
       img->layer_size = ALIGN_POT(img->size, 4096u);
       img->mip_offset[0] = 0;
