@@ -3211,6 +3211,27 @@ tu_a5xx_bind_subpass_mrts(struct tu_cmd_buffer *cmd,
    st->gfx_dirty = true;
 }
 
+static inline uint64_t
+tu_a5xx_iv_iova(const struct tu_a5xx_image_view *iv)
+{
+   if (!iv || !iv->image)
+      return 0;
+   const struct tu_a5xx_image *img = iv->image;
+   uint32_t lvl = iv->base_mip_level < img->mip_levels ? iv->base_mip_level : 0u;
+   return img->iova + img->mip_offset[lvl] +
+          (uint64_t)iv->base_array_layer * img->layer_size;
+}
+
+static inline uint32_t
+tu_a5xx_iv_pitch(const struct tu_a5xx_image_view *iv)
+{
+   if (!iv || !iv->image)
+      return 0;
+   const struct tu_a5xx_image *img = iv->image;
+   uint32_t lvl = iv->base_mip_level < img->mip_levels ? iv->base_mip_level : 0u;
+   return img->mip_pitch[lvl] ? img->mip_pitch[lvl] : img->pitch;
+}
+
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
                            const VkRenderPassBeginInfo *pRenderPassBegin,
@@ -3280,7 +3301,11 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
       (!rp || rp->subpass_count <= 1u) &&
       fb->width >= 256u && fb->height >= 256u &&
       color_count == 1u && cimg && cimg->cpp == 4u && cimg->samples == 1u &&
-      (!dimg || dimg->samples == 1u) &&
+      fb->attachments[color_idx]->base_array_layer == 0u &&
+      fb->attachments[color_idx]->base_mip_level == 0u &&
+      (!dimg || (dimg->samples == 1u &&
+                 fb->attachments[depth_idx]->base_array_layer == 0u &&
+                 fb->attachments[depth_idx]->base_mip_level == 0u)) &&
       !cimg->is_snorm && !tu_a5xx_vk_fmt_is_srgb(cimg->format) &&
       !vk_format_is_int(cimg->format) &&
       (!dimg || (!dimg->has_separate_stencil &&
@@ -3353,10 +3378,13 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
       return;
    }
 
+   const struct tu_a5xx_image_view *civ = color_idx >= 0 ? fb->attachments[color_idx] : NULL;
+   uint64_t c_iova = tu_a5xx_iv_iova(civ);
+   uint32_t c_pitch = tu_a5xx_iv_pitch(civ);
    unsigned ndw = tu_a5xx_hw_emit_sysmem_prep(
       tmp, cmd->device->physical_device->info->num_sp_cores,
       fb->width, fb->height,
-      cimg ? cimg->iova : 0, cimg ? cimg->pitch : 0,
+      c_iova, c_pitch,
       cimg ? cimg->size : 0, cimg ? cimg->is_bgra : false);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
@@ -3365,7 +3393,7 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
       tu_a5xx_hw_vk_to_rb_fmt((uint32_t)cimg->format, &rb_fmt, &swap);
       ndw = tu_a5xx_hw_emit_color_rt0(tmp, rb_fmt, swap,
                                       tu_a5xx_vk_fmt_is_srgb(cimg->format),
-                                      cimg->iova, cimg->pitch, cimg->size);
+                                      c_iova, c_pitch, cimg->size);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    } else {
       ndw = tu_a5xx_hw_emit_color_rt0(tmp, 0xff, 0, false, 0, 0, 0);
@@ -3374,12 +3402,13 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
 
    if (color_count > 1u) {
       for (uint32_t m = 1; m < color_count; m++) {
-         struct tu_a5xx_image *mi = fb->attachments[color_idxs[m]]->image;
+         const struct tu_a5xx_image_view *miv = fb->attachments[color_idxs[m]];
+         struct tu_a5xx_image *mi = miv->image;
          uint32_t mfmt = 0, mswap = 0;
          tu_a5xx_hw_vk_to_rb_fmt((uint32_t)mi->format, &mfmt, &mswap);
          ndw = tu_a5xx_hw_emit_mrt_slot(tmp, m, mfmt, mswap,
                                         tu_a5xx_vk_fmt_is_srgb(mi->format),
-                                        mi->iova, mi->pitch, mi->size);
+                                        tu_a5xx_iv_iova(miv), tu_a5xx_iv_pitch(miv), mi->size);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       }
       ndw = tu_a5xx_hw_emit_mrt_count(tmp, color_count);
@@ -6500,18 +6529,49 @@ tu_a5xx_CmdClearColorImage(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(tu_a5xx_image, img, image);
+   if (!img || !pColor)
+      return;
    uint32_t tmp[256];
-   unsigned ndw = tu_a5xx_hw_emit_sysmem_prep(
-      tmp, cmd->device->physical_device->info->num_sp_cores,
-      img->width, img->height, img->iova, img->pitch, img->size, img->is_bgra);
-   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    uint32_t rgba = tu_a5xx_vk_fmt_is_srgb(img->format)
       ? tu_a5xx_pack_clear_rgba_srgb(pColor)
       : tu_a5xx_pack_clear_rgba(pColor);
-   ndw = tu_a5xx_hw_emit_clear_mrt0(tmp, img->width, img->height, rgba,
-                                    cmd->device->global_bo->iova);
-   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-   ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
+
+   for (uint32_t r = 0; r < rangeCount; r++) {
+      const VkImageSubresourceRange *rg = &pRanges[r];
+      if (rg->baseMipLevel >= img->mip_levels)
+         continue;
+      uint32_t max_lvls = img->mip_levels - rg->baseMipLevel;
+      uint32_t lvls = rg->levelCount == VK_REMAINING_MIP_LEVELS
+         ? max_lvls : MIN2(rg->levelCount, max_lvls);
+      if (rg->baseArrayLayer >= img->array_layers)
+         continue;
+      uint32_t max_layers = img->array_layers - rg->baseArrayLayer;
+      uint32_t layers = rg->layerCount == VK_REMAINING_ARRAY_LAYERS
+         ? max_layers : MIN2(rg->layerCount, max_layers);
+      for (uint32_t l = 0; l < lvls; l++) {
+         uint32_t lvl = rg->baseMipLevel + l;
+         uint32_t mw = MAX2(1u, img->width >> lvl);
+         uint32_t mh = MAX2(1u, img->height >> lvl);
+         uint32_t mp = img->mip_pitch[lvl] ? img->mip_pitch[lvl] : img->pitch;
+         uint32_t msz = img->layer_size ? img->layer_size : img->size;
+         uint32_t slices = img->is_3d ? MAX2(1u, img->depth >> lvl) : layers;
+         for (uint32_t s = 0; s < slices; s++) {
+            uint64_t iova = img->iova + img->mip_offset[lvl] +
+               (img->is_3d ? (uint64_t)s * img->mip_slice_size[lvl]
+                           : (uint64_t)(rg->baseArrayLayer + s) * img->layer_size);
+            unsigned ndw = tu_a5xx_hw_emit_sysmem_prep(
+               tmp, cmd->device->physical_device->info->num_sp_cores,
+               mw, mh, iova, mp, msz, img->is_bgra);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+            ndw = tu_a5xx_hw_emit_msaa(tmp, img->samples);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+            ndw = tu_a5xx_hw_emit_clear_mrt0(tmp, mw, mh, rgba,
+                                             cmd->device->global_bo->iova);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         }
+      }
+   }
+   unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
 
