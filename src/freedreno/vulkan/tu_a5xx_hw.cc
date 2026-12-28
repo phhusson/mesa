@@ -1087,6 +1087,55 @@ tu_a5xx_hw_emit_clear_mrt0_rect(uint32_t *out, uint32_t x, uint32_t y,
 }
 
 extern "C" unsigned
+tu_a5xx_hw_emit_clear_zs_rect(uint32_t *out, uint32_t x, uint32_t y,
+                              uint32_t w, uint32_t h,
+                              uint32_t zs_packed, uint32_t zs_mask,
+                              uint64_t ts_addr)
+{
+   uint32_t *p = out;
+   if (w == 0 || h == 0 || zs_mask == 0)
+      return 0;
+
+   emit_pkt4(&p, REG_A5XX_RB_RESOLVE_CNTL_1, 2);
+   *p++ = A5XX_RB_RESOLVE_CNTL_1_X(x) | A5XX_RB_RESOLVE_CNTL_1_Y(y);
+   *p++ = A5XX_RB_RESOLVE_CNTL_2_X(x + w - 1) |
+          A5XX_RB_RESOLVE_CNTL_2_Y(y + h - 1);
+
+   emit_pkt4(&p, REG_A5XX_RB_RENDER_CNTL, 1);
+   *p++ = 0x00000000;
+
+   emit_pkt4(&p, REG_A5XX_RB_BLIT_CNTL, 1);
+   *p++ = A5XX_RB_BLIT_CNTL_BUF(BLIT_ZS);
+
+   emit_pkt4(&p, REG_A5XX_RB_CLEAR_CNTL, 1);
+   *p++ = A5XX_RB_CLEAR_CNTL_FAST_CLEAR | A5XX_RB_CLEAR_CNTL_MASK(zs_mask);
+
+   emit_pkt4(&p, REG_A5XX_RB_CLEAR_COLOR_DW0, 1);
+   *p++ = zs_packed;
+
+   emit_pkt4(&p, REG_A5XX_VSC_RESOLVE_CNTL, 2);
+   *p++ = A5XX_VSC_RESOLVE_CNTL_X(w) | A5XX_VSC_RESOLVE_CNTL_Y(h);
+   *p++ = 0x00000000;
+
+   emit_pkt7(&p, CP_EVENT_WRITE, 4);
+   *p++ = CCU_RESOLVE;
+   *p++ = (uint32_t)(ts_addr & 0xffffffffu);
+   *p++ = (uint32_t)(ts_addr >> 32);
+   *p++ = 0;
+
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+
+   emit_pkt4(&p, REG_A5XX_RB_CLEAR_CNTL, 1);
+   *p++ = 0;
+   emit_pkt4(&p, REG_A5XX_RB_BLIT_CNTL, 1);
+   *p++ = 0;
+   emit_pkt4(&p, REG_A5XX_RB_RENDER_CNTL, 1);
+   *p++ = 0x00000008;
+
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
 tu_a5xx_hw_emit_clear_mrt0(uint32_t *out, uint32_t width, uint32_t height,
                            uint32_t rgba_packed, uint64_t ts_addr)
 {
