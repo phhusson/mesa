@@ -1943,7 +1943,8 @@ tu_a5xx_emit_storage_images(struct tu_cs *cs,
             st_depth = 1u;
             st_pitch = st_arr_pitch;
          }
-         uint64_t st_iova = img->iova + img->mip_offset[iv->base_mip_level];
+         uint64_t st_iova = img->iova + img->mip_offset[iv->base_mip_level] +
+                            (img->is_3d ? 0ULL : (uint64_t)iv->base_array_layer * img->layer_size);
          unsigned ndw = tu_a5xx_hw_emit_storage_image(
             tmp, ssbo_slot, tex_slot, is_fs, (uint32_t)iv->format,
             st_w, st_h,
