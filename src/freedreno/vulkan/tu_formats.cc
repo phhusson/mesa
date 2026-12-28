@@ -404,10 +404,13 @@ end:
          const VkFormatFeatureFlags2 mask =
             ~(VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT |
               VK_FORMAT_FEATURE_2_STORAGE_IMAGE_ATOMIC_BIT |
+              VK_FORMAT_FEATURE_2_STORAGE_TEXEL_BUFFER_BIT |
+              VK_FORMAT_FEATURE_2_STORAGE_TEXEL_BUFFER_ATOMIC_BIT |
               VK_FORMAT_FEATURE_2_STORAGE_READ_WITHOUT_FORMAT_BIT |
               VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT);
          linear &= mask;
          optimal &= mask;
+         buffer &= mask;
          break;
       }
       default:
