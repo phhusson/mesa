@@ -1839,6 +1839,12 @@ tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
          uint32_t cg = (uint32_t)iv->components.g;
          uint32_t cb = (uint32_t)iv->components.b;
          uint32_t ca = (uint32_t)iv->components.a;
+         if ((img->block_w > 1u || img->block_h > 1u) &&
+             vk_format_get_blockwidth(iv->format) == 1u &&
+             vk_format_get_blockheight(iv->format) == 1u) {
+            w = DIV_ROUND_UP(w, img->block_w);
+            h = DIV_ROUND_UP(h, img->block_h);
+         }
          if (iv->aspect_mask == VK_IMAGE_ASPECT_STENCIL_BIT) {
             if (img->format == VK_FORMAT_S8_UINT) {
                sfmt = (uint32_t)VK_FORMAT_R8_UINT;
@@ -1920,6 +1926,12 @@ tu_a5xx_emit_storage_images(struct tu_cs *cs,
          uint32_t ssbo_slot = v->num_ssbos + idx;
          uint32_t st_w = MAX2(1u, img->width >> iv->base_mip_level);
          uint32_t st_h = img->height ? MAX2(1u, img->height >> iv->base_mip_level) : 0u;
+         if ((img->block_w > 1u || img->block_h > 1u) &&
+             vk_format_get_blockwidth(iv->format) == 1u &&
+             vk_format_get_blockheight(iv->format) == 1u) {
+            st_w = DIV_ROUND_UP(st_w, img->block_w);
+            st_h = DIV_ROUND_UP(st_h, img->block_h);
+         }
          uint32_t st_depth = img->is_3d ? MAX2(1u, img->depth >> iv->base_mip_level)
                                         : (img->height ? MAX2(1u, iv->layer_count) : 0u);
          uint32_t st_arr_pitch = img->is_3d ? img->mip_slice_size[iv->base_mip_level]
