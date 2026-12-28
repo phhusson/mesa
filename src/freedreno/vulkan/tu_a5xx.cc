@@ -271,6 +271,11 @@ struct tu_a5xx_pipeline {
    bool alpha_to_coverage;
    bool alpha_to_one;
    uint32_t sample_mask;
+   bool force_late_z;
+   bool fs_writes_pos;
+   uint32_t fs_posz_regid;
+   bool fs_writes_smask;
+   uint32_t fs_smask_regid;
    uint32_t blend_src_c, blend_dst_c, blend_op_c;
    uint32_t blend_src_a, blend_dst_a, blend_op_a;
    uint32_t color_write_mask;
@@ -2590,6 +2595,14 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
          } else {
             pipe->fs_shader = sh;
             pipe->fs_variant = v;
+            pipe->force_late_z = !v->fs.early_fragment_tests &&
+                                 (v->no_earlyz || v->has_kill || v->writes_pos || v->writes_smask);
+            pipe->fs_writes_pos = v->writes_pos;
+            pipe->fs_posz_regid = v->writes_pos
+               ? ir3_find_output_regid(v, FRAG_RESULT_DEPTH) : (63u << 2);
+            pipe->fs_writes_smask = v->writes_smask;
+            pipe->fs_smask_regid = v->writes_smask
+               ? ir3_find_output_regid(v, FRAG_RESULT_SAMPLE_MASK) : (63u << 2);
          }
       }
 
@@ -4244,7 +4257,11 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
                                        pipe->logic_op_enable, pipe->logic_op,
                                        st->mrt_count,
                                        pipe->alpha_to_coverage, pipe->alpha_to_one,
-                                       pipe->sample_mask);
+                                       pipe->sample_mask, pipe->force_late_z);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_fs_output_cntl(tmp, st->mrt_count,
+                                           pipe->fs_writes_pos, pipe->fs_posz_regid,
+                                           pipe->fs_writes_smask, pipe->fs_smask_regid);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       tu_a5xx_emit_pipe_vp_sc(&cmd->cs, st, pipe);
       if (pipe->vs_variant)
@@ -4823,7 +4840,7 @@ tu_a5xx_CmdBlitImage2(VkCommandBuffer commandBuffer,
             float zero_bc[4] = {};
             ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, false, 0, 0, 0, 0, 0, 0, 0xf,
                                              zero_bc, false, 0, 1,
-                                             false, false, 0xffffu);
+                                             false, false, 0xffffu, false);
             tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
             ndw = tu_a5xx_hw_emit_viewport_scissor(
                tmp, (float)dx0, (float)dy0, (float)dw, (float)dh, 0.0f, 1.0f,
@@ -6560,7 +6577,11 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
                                        pipe->logic_op_enable, pipe->logic_op,
                                        st->mrt_count,
                                        pipe->alpha_to_coverage, pipe->alpha_to_one,
-                                       pipe->sample_mask);
+                                       pipe->sample_mask, pipe->force_late_z);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_fs_output_cntl(tmp, st->mrt_count,
+                                           pipe->fs_writes_pos, pipe->fs_posz_regid,
+                                           pipe->fs_writes_smask, pipe->fs_smask_regid);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       tu_a5xx_emit_pipe_vp_sc(&cmd->cs, st, pipe);
       if (pipe->vs_variant)
@@ -6631,7 +6652,11 @@ tu_a5xx_CmdDrawIndirect(VkCommandBuffer commandBuffer,
                                        pipe->logic_op_enable, pipe->logic_op,
                                        st->mrt_count,
                                        pipe->alpha_to_coverage, pipe->alpha_to_one,
-                                       pipe->sample_mask);
+                                       pipe->sample_mask, pipe->force_late_z);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_fs_output_cntl(tmp, st->mrt_count,
+                                           pipe->fs_writes_pos, pipe->fs_posz_regid,
+                                           pipe->fs_writes_smask, pipe->fs_smask_regid);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       if (pipe->vs_variant)
          tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->vs_variant, false);
@@ -6717,7 +6742,11 @@ tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
                                        pipe->logic_op_enable, pipe->logic_op,
                                        st->mrt_count,
                                        pipe->alpha_to_coverage, pipe->alpha_to_one,
-                                       pipe->sample_mask);
+                                       pipe->sample_mask, pipe->force_late_z);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_fs_output_cntl(tmp, st->mrt_count,
+                                           pipe->fs_writes_pos, pipe->fs_posz_regid,
+                                           pipe->fs_writes_smask, pipe->fs_smask_regid);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       if (pipe->vs_variant)
          tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->vs_variant, false);

@@ -1246,7 +1246,7 @@ tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
                            bool logic_op_enable, uint32_t logic_op,
                            uint32_t mrt_count,
                            bool alpha_to_coverage, bool alpha_to_one,
-                           uint32_t sample_mask)
+                           uint32_t sample_mask, bool force_late_z)
 {
    uint32_t *p = out;
    bool do_blend = enable && !logic_op_enable;
@@ -1315,12 +1315,30 @@ tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
           (alpha_to_coverage ? A5XX_SP_BLEND_CNTL_ALPHA_TO_COVERAGE : 0u) |
           A5XX_SP_BLEND_CNTL_UNK8;
 
-   enum a5xx_ztest_mode zmode = alpha_to_coverage ? A5XX_LATE_Z : A5XX_EARLY_Z;
+   enum a5xx_ztest_mode zmode = (alpha_to_coverage || force_late_z) ? A5XX_LATE_Z : A5XX_EARLY_Z;
    emit_pkt4(&p, REG_A5XX_RB_DEPTH_PLANE_CNTL, 1);
    *p++ = A5XX_RB_DEPTH_PLANE_CNTL_Z_MODE(zmode);
    emit_pkt4(&p, REG_A5XX_GRAS_SU_DEPTH_PLANE_CNTL, 1);
    *p++ = A5XX_GRAS_SU_DEPTH_PLANE_CNTL_Z_MODE(zmode);
 
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_fs_output_cntl(uint32_t *out, uint32_t mrt_count,
+                               bool writes_pos, uint32_t posz_regid,
+                               bool writes_smask, uint32_t smask_regid)
+{
+   uint32_t *p = out;
+   emit_pkt4(&p, REG_A5XX_RB_FS_OUTPUT_CNTL, 1);
+   *p++ = A5XX_RB_FS_OUTPUT_CNTL_MRT(mrt_count) |
+          (writes_pos ? A5XX_RB_FS_OUTPUT_CNTL_FRAG_WRITES_Z : 0u) |
+          (writes_smask ? A5XX_RB_FS_OUTPUT_CNTL_FRAG_WRITES_SAMPMASK : 0u);
+
+   emit_pkt4(&p, REG_A5XX_SP_FS_OUTPUT_CNTL, 1);
+   *p++ = A5XX_SP_FS_OUTPUT_CNTL_MRT(mrt_count) |
+          A5XX_SP_FS_OUTPUT_CNTL_DEPTH_REGID(writes_pos ? posz_regid : (63u << 2)) |
+          A5XX_SP_FS_OUTPUT_CNTL_SAMPLEMASK_REGID(writes_smask ? smask_regid : (63u << 2));
    return (unsigned)(p - out);
 }
 

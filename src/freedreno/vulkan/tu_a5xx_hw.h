@@ -218,13 +218,18 @@ unsigned tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
                                     bool logic_op_enable, uint32_t logic_op,
                                     uint32_t mrt_count,
                                     bool alpha_to_coverage, bool alpha_to_one,
-                                    uint32_t sample_mask);
+                                    uint32_t sample_mask, bool force_late_z);
 
 /* Emit sysmem (bypass) renderpass end flush. */
 unsigned tu_a5xx_hw_emit_sysmem_fini(uint32_t *out, uint64_t ts_addr);
 
 /* Emit MSAA sample count control registers (TPL1, RB, GRAS). */
 unsigned tu_a5xx_hw_emit_msaa(uint32_t *out, uint32_t samples);
+
+/* Emit RB_FS_OUTPUT_CNTL + SP_FS_OUTPUT_CNTL (including FragDepth / SampleMask). */
+unsigned tu_a5xx_hw_emit_fs_output_cntl(uint32_t *out, uint32_t mrt_count,
+                                        bool writes_pos, uint32_t posz_regid,
+                                        bool writes_smask, uint32_t smask_regid);
 
 /* Emit graphics VS+FS program & linkage state. Max 256 dwords. */
 unsigned tu_a5xx_hw_emit_gfx_program(uint32_t *out,
