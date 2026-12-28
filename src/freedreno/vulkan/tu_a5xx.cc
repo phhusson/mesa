@@ -199,6 +199,7 @@ struct tu_a5xx_render_pass {
    uint32_t attachment_count;
    VkFormat formats[8];
    VkAttachmentLoadOp load_ops[8];
+   VkAttachmentLoadOp stencil_load_ops[8];
    uint32_t subpass_count;
    struct {
       uint32_t color_count;
@@ -2342,6 +2343,7 @@ tu_a5xx_CreateRenderPass(VkDevice _device,
    for (uint32_t i = 0; i < rp->attachment_count; i++) {
       rp->formats[i] = pCreateInfo->pAttachments[i].format;
       rp->load_ops[i] = pCreateInfo->pAttachments[i].loadOp;
+      rp->stencil_load_ops[i] = pCreateInfo->pAttachments[i].stencilLoadOp;
    }
    rp->subpass_count = MIN2(pCreateInfo->subpassCount, 8u);
    for (uint32_t s = 0; s < rp->subpass_count; s++) {
@@ -3616,7 +3618,7 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
          uint32_t a_pitch = tu_a5xx_iv_pitch(aiv);
          uint32_t a_lvl = aiv->base_mip_level < aimg->mip_levels ? aiv->base_mip_level : 0u;
          uint32_t a_stride = aimg->is_3d ? aimg->mip_slice_size[a_lvl] : aimg->layer_size;
-         if (aimg->is_snorm || aimg->cpp != 4u ||
+         if (!full_ra || aimg->is_snorm || aimg->cpp != 4u ||
              vk_format_is_int(aimg->format) ||
              aimg->format == VK_FORMAT_R32_SFLOAT ||
              aimg->format == VK_FORMAT_R16G16_SFLOAT ||
@@ -3680,22 +3682,26 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
    }
 
    if (dimg && rp && (uint32_t)depth_idx < rp->attachment_count &&
-       rp->load_ops[depth_idx] == VK_ATTACHMENT_LOAD_OP_CLEAR &&
        (uint32_t)depth_idx < pRenderPassBegin->clearValueCount &&
        pRenderPassBegin->pClearValues) {
+      bool clr_d = (rp->load_ops[depth_idx] == VK_ATTACHMENT_LOAD_OP_CLEAR);
+      bool clr_s = (rp->stencil_load_ops[depth_idx] == VK_ATTACHMENT_LOAD_OP_CLEAR);
       const VkClearDepthStencilValue *ds = &pRenderPassBegin->pClearValues[depth_idx].depthStencil;
-      if (dimg->format != VK_FORMAT_S8_UINT) {
+      if ((clr_d || (clr_s && dimg->format == VK_FORMAT_D24_UNORM_S8_UINT)) &&
+          dimg->format != VK_FORMAT_S8_UINT) {
          uint32_t val = tu_a5xx_pack_clear_depth_dword(dimg->format, ds->depth, ds->stencil);
          if (dimg->depth_linear) {
             tu_a5xx_clear_image_rect_cpu_dw_cmd(cmd, &cmd->cs, dimg, ra_x, ra_y, ra_w, ra_h, val);
          } else {
-            uint32_t zs_mask = (dimg->format == VK_FORMAT_D24_UNORM_S8_UINT) ? 0x3u : 0x1u;
+            uint32_t zs_mask = 0;
+            if (clr_d) zs_mask |= 0x1u;
+            if (clr_s && dimg->format == VK_FORMAT_D24_UNORM_S8_UINT) zs_mask |= 0x2u;
             ndw = tu_a5xx_hw_emit_clear_zs_rect(tmp, ra_x, ra_y, ra_w, ra_h,
                                                 val, zs_mask, cmd->device->global_bo->iova);
             tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
          }
       }
-      if (dimg->has_separate_stencil) {
+      if (clr_s && dimg->has_separate_stencil) {
          uint32_t sb = ds->stencil & 0xffu;
          uint32_t sval = sb | (sb << 8) | (sb << 16) | (sb << 24);
          uint32_t dwords = dimg->stencil_size / 4u;
@@ -3709,8 +3715,10 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
             dwords -= chunk;
          }
       }
-      ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      if (clr_d || clr_s) {
+         ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      }
    }
 
    if (!st->has_vp) {
@@ -3803,6 +3811,7 @@ tu_a5xx_CreateRenderPass2(VkDevice _device,
    for (uint32_t i = 0; i < rp->attachment_count; i++) {
       rp->formats[i] = pCreateInfo->pAttachments[i].format;
       rp->load_ops[i] = pCreateInfo->pAttachments[i].loadOp;
+      rp->stencil_load_ops[i] = pCreateInfo->pAttachments[i].stencilLoadOp;
    }
    rp->subpass_count = MIN2(pCreateInfo->subpassCount, 8u);
    for (uint32_t s = 0; s < rp->subpass_count; s++) {
