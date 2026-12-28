@@ -2245,12 +2245,13 @@ tu_a5xx_CreateImageView(VkDevice _device,
       cnt = img->mip_levels - base;
    view->base_mip_level = base;
    view->level_count = cnt ? cnt : 1u;
+   uint32_t max_layers = img->is_3d ? MAX2(1u, img->depth >> base) : img->array_layers;
    uint32_t bl = pCreateInfo->subresourceRange.baseArrayLayer;
-   if (bl >= img->array_layers)
+   if (bl >= max_layers)
       bl = 0;
    uint32_t lc = pCreateInfo->subresourceRange.layerCount;
-   if (lc == VK_REMAINING_ARRAY_LAYERS || bl + lc > img->array_layers)
-      lc = img->array_layers - bl;
+   if (lc == VK_REMAINING_ARRAY_LAYERS || bl + lc > max_layers)
+      lc = max_layers - bl;
    view->base_array_layer = bl;
    view->layer_count = lc ? lc : 1u;
    *pView = tu_a5xx_image_view_to_handle(view);
@@ -3165,8 +3166,9 @@ tu_a5xx_iv_iova(const struct tu_a5xx_image_view *iv)
       return 0;
    const struct tu_a5xx_image *img = iv->image;
    uint32_t lvl = iv->base_mip_level < img->mip_levels ? iv->base_mip_level : 0u;
+   uint32_t stride = img->is_3d ? img->mip_slice_size[lvl] : img->layer_size;
    return img->iova + img->mip_offset[lvl] +
-          (uint64_t)iv->base_array_layer * img->layer_size;
+          (uint64_t)iv->base_array_layer * stride;
 }
 
 static inline uint32_t
@@ -3470,6 +3472,8 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
          struct tu_a5xx_image *aimg = aiv->image;
          uint64_t a_iova = tu_a5xx_iv_iova(aiv);
          uint32_t a_pitch = tu_a5xx_iv_pitch(aiv);
+         uint32_t a_lvl = aiv->base_mip_level < aimg->mip_levels ? aiv->base_mip_level : 0u;
+         uint32_t a_stride = aimg->is_3d ? aimg->mip_slice_size[a_lvl] : aimg->layer_size;
          if (aimg->is_snorm || aimg->cpp != 4u ||
              vk_format_is_int(aimg->format) ||
              aimg->format == VK_FORMAT_R32_SFLOAT ||
@@ -3487,7 +3491,7 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
             aimg->width = fb->width;
             aimg->height = fb->height;
             for (uint32_t fl = 0; fl < fb->layers; fl++) {
-               aimg->iova = a_iova + (uint64_t)fl * aimg->layer_size;
+               aimg->iova = a_iova + (uint64_t)fl * a_stride;
                tu_a5xx_clear_image_fmt(&cmd->cs, aimg, fb->width, fb->height,
                                        &pRenderPassBegin->pClearValues[a].color);
             }
@@ -3504,7 +3508,7 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
             uint32_t rb_fmt_clr = 0, swap_clr = 0;
             tu_a5xx_hw_vk_to_rb_fmt((uint32_t)aimg->format, &rb_fmt_clr, &swap_clr);
             for (uint32_t fl = 0; fl < fb->layers; fl++) {
-               uint64_t liova = a_iova + (uint64_t)fl * aimg->layer_size;
+               uint64_t liova = a_iova + (uint64_t)fl * a_stride;
                if ((int)a != color_idx || fl > 0) {
                   ndw = tu_a5xx_hw_emit_color_rt0(tmp, rb_fmt_clr, swap_clr,
                                                   tu_a5xx_vk_fmt_is_srgb(aimg->format),
