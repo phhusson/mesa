@@ -6,6 +6,7 @@
 #include "tu_a5xx.h"
 #include "tu_wsi.h"
 #include "util/format_rgb9e5.h"
+#include "tu_event.h"
 #include "tu_a5xx_hw.h"
 
 #include "tu_buffer.h"
@@ -708,17 +709,37 @@ tu_a5xx_EndCommandBuffer(VkCommandBuffer commandBuffer)
 }
 
 static VKAPI_ATTR void VKAPI_CALL
-tu_a5xx_CmdSetEvent(VkCommandBuffer commandBuffer, VkEvent event,
+tu_a5xx_CmdSetEvent(VkCommandBuffer commandBuffer, VkEvent _event,
                     VkPipelineStageFlags stageMask)
 {
-   (void)commandBuffer; (void)event; (void)stageMask;
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_event, event, _event);
+   (void)stageMask;
+   if (!event)
+      return;
+   uint32_t tmp[16];
+   unsigned ndw = tu_a5xx_hw_emit_cache_flush_ts(
+      tmp, cmd->device->global_bo->iova, 0);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   ndw = tu_a5xx_hw_emit_mem_write(tmp, event->bo.iova, 1u, 1u);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
 
 static VKAPI_ATTR void VKAPI_CALL
-tu_a5xx_CmdResetEvent(VkCommandBuffer commandBuffer, VkEvent event,
+tu_a5xx_CmdResetEvent(VkCommandBuffer commandBuffer, VkEvent _event,
                       VkPipelineStageFlags stageMask)
 {
-   (void)commandBuffer; (void)event; (void)stageMask;
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_event, event, _event);
+   (void)stageMask;
+   if (!event)
+      return;
+   uint32_t tmp[16];
+   unsigned ndw = tu_a5xx_hw_emit_cache_flush_ts(
+      tmp, cmd->device->global_bo->iova, 0);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   ndw = tu_a5xx_hw_emit_mem_write(tmp, event->bo.iova, 0u, 1u);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
 
 static VKAPI_ATTR void VKAPI_CALL
