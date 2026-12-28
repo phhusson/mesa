@@ -361,6 +361,16 @@ unsigned tu_a5xx_hw_emit_sampler(uint32_t *out, uint32_t stage, uint32_t slot,
 unsigned tu_a5xx_hw_emit_border_color_base(uint32_t *out, bool is_cs,
                                            uint64_t base_iova);
 
+/* Emit A5xx GPU timestamp write (GPMU_ALWAYS_ON_COUNTER) + availability=1. */
+unsigned tu_a5xx_hw_emit_write_timestamp(uint32_t *out, uint64_t result_iova,
+                                         uint64_t avail_iova, uint64_t ts_addr);
+
+/* Emit A5xx ZPASS_DONE occlusion query begin/end. */
+unsigned tu_a5xx_hw_emit_occlusion_begin(uint32_t *out, uint64_t begin_iova);
+unsigned tu_a5xx_hw_emit_occlusion_end(uint32_t *out, uint64_t begin_iova,
+                                       uint64_t end_iova, uint64_t result_iova,
+                                       uint64_t avail_iova);
+
 /* Emit a sampled texture descriptor (stage: 0=VS, 1=FS, 2=CS). */
 unsigned tu_a5xx_hw_emit_sampled_image(uint32_t *out, uint32_t stage, uint32_t slot,
                                        uint32_t vk_format,

@@ -8,6 +8,7 @@
 #include "util/format_rgb9e5.h"
 #include "tu_event.h"
 #include "tu_buffer_view.h"
+#include "tu_query_pool.h"
 #include "tu_a5xx_hw.h"
 
 #include "tu_buffer.h"
@@ -789,39 +790,134 @@ tu_a5xx_CmdWaitEvents2(VkCommandBuffer commandBuffer,
    (void)commandBuffer; (void)eventCount; (void)pEvents; (void)pDependencyInfos;
 }
 
+static inline uint64_t
+tu_a5xx_query_avail_iova(struct tu_query_pool *pool, uint32_t query)
+{
+   return pool->bo->iova + (uint64_t)query * pool->query_stride;
+}
+
+static inline uint64_t
+tu_a5xx_query_result_iova(struct tu_query_pool *pool, uint32_t query)
+{
+   return pool->bo->iova + (uint64_t)query * pool->query_stride +
+          (pool->vk.query_type == VK_QUERY_TYPE_OCCLUSION ? 24u : 8u);
+}
+
+static inline uint64_t
+tu_a5xx_query_occ_begin_iova(struct tu_query_pool *pool, uint32_t query)
+{
+   return pool->bo->iova + (uint64_t)query * pool->query_stride + 16u;
+}
+
+static inline uint64_t
+tu_a5xx_query_occ_end_iova(struct tu_query_pool *pool, uint32_t query)
+{
+   return pool->bo->iova + (uint64_t)query * pool->query_stride + 32u;
+}
+
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdBeginQuery(VkCommandBuffer commandBuffer,
                       VkQueryPool queryPool, uint32_t query,
                       VkQueryControlFlags flags)
 {
-   (void)commandBuffer; (void)queryPool; (void)query; (void)flags;
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_query_pool, pool, queryPool);
+   (void)flags;
+   if (!pool || !pool->bo || pool->vk.query_type != VK_QUERY_TYPE_OCCLUSION)
+      return;
+   uint32_t tmp[16];
+   unsigned ndw = tu_a5xx_hw_emit_occlusion_begin(
+      tmp, tu_a5xx_query_occ_begin_iova(pool, query));
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
 
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdEndQuery(VkCommandBuffer commandBuffer,
                     VkQueryPool queryPool, uint32_t query)
 {
-   (void)commandBuffer; (void)queryPool; (void)query;
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_query_pool, pool, queryPool);
+   if (!pool || !pool->bo || pool->vk.query_type != VK_QUERY_TYPE_OCCLUSION)
+      return;
+   uint32_t tmp[32];
+   unsigned ndw = tu_a5xx_hw_emit_occlusion_end(
+      tmp, tu_a5xx_query_occ_begin_iova(pool, query),
+      tu_a5xx_query_occ_end_iova(pool, query),
+      tu_a5xx_query_result_iova(pool, query),
+      tu_a5xx_query_avail_iova(pool, query));
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL
-tu_a5xx_GetQueryPoolResults(VkDevice device, VkQueryPool queryPool,
+tu_a5xx_GetQueryPoolResults(VkDevice _device, VkQueryPool queryPool,
                             uint32_t firstQuery, uint32_t queryCount,
                             size_t dataSize, void *pData,
                             VkDeviceSize stride, VkQueryResultFlags flags)
 {
-   (void)device; (void)queryPool; (void)firstQuery; (void)queryCount;
-   (void)stride; (void)flags;
-   if (pData && dataSize)
-      memset(pData, 0, dataSize);
-   return VK_SUCCESS;
+   VK_FROM_HANDLE(tu_device, device, _device);
+   VK_FROM_HANDLE(tu_query_pool, pool, queryPool);
+   if (!pool || !pool->bo || !pool->bo->map || !pData)
+      return VK_SUCCESS;
+   (void)dataSize;
+   VkResult res = VK_SUCCESS;
+   uint8_t *dst = (uint8_t *)pData;
+   bool is64 = (flags & VK_QUERY_RESULT_64_BIT) != 0;
+   bool with_avail = (flags & VK_QUERY_RESULT_WITH_AVAILABILITY_BIT) != 0;
+   bool wait = (flags & VK_QUERY_RESULT_WAIT_BIT) != 0;
+   bool partial = (flags & VK_QUERY_RESULT_PARTIAL_BIT) != 0;
+   uint32_t res_off = pool->vk.query_type == VK_QUERY_TYPE_OCCLUSION ? 24u : 8u;
+
+   for (uint32_t i = 0; i < queryCount; i++) {
+      uint32_t q = firstQuery + i;
+      uint8_t *slot = (uint8_t *)pool->bo->map + (uint64_t)q * pool->query_stride;
+      volatile uint64_t *avail_p = (volatile uint64_t *)slot;
+      volatile uint64_t *val_p = (volatile uint64_t *)(slot + res_off);
+      uint64_t avail = *avail_p;
+      if (wait && !avail) {
+         uint64_t deadline = os_time_get_absolute_timeout(5000000000ull);
+         while (!avail && os_time_get_nano() < deadline)
+            avail = *avail_p;
+         if (!avail)
+            return vk_error(device, VK_TIMEOUT);
+      }
+      uint8_t *out = dst + (uint64_t)i * stride;
+      if (avail || partial) {
+         uint64_t v = avail ? *val_p : 0u;
+         if (is64)
+            *(uint64_t *)out = v;
+         else
+            *(uint32_t *)out = (uint32_t)v;
+      } else {
+         res = VK_NOT_READY;
+      }
+      if (with_avail) {
+         if (is64)
+            *(uint64_t *)(out + 8u) = avail ? 1u : 0u;
+         else
+            *(uint32_t *)(out + 4u) = avail ? 1u : 0u;
+      }
+   }
+   return res;
 }
 
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdResetQueryPool(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
                           uint32_t firstQuery, uint32_t queryCount)
 {
-   (void)commandBuffer; (void)queryPool; (void)firstQuery; (void)queryCount;
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_query_pool, pool, queryPool);
+   if (!pool || !pool->bo || queryCount == 0)
+      return;
+   uint32_t tmp[2 + 65];
+   uint64_t dst = pool->bo->iova + (uint64_t)firstQuery * pool->query_stride;
+   uint32_t total_dw = (queryCount * pool->query_stride) / 4u;
+   while (total_dw > 0) {
+      uint32_t chunk = MIN2(total_dw, 64u);
+      unsigned ndw = tu_a5xx_hw_emit_mem_write(tmp, dst, 0u, chunk);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      dst += (uint64_t)chunk * 4u;
+      total_dw -= chunk;
+   }
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -829,7 +925,8 @@ tu_a5xx_CmdBeginQueryIndexedEXT(VkCommandBuffer commandBuffer,
                                 VkQueryPool queryPool, uint32_t query,
                                 VkQueryControlFlags flags, uint32_t index)
 {
-   (void)commandBuffer; (void)queryPool; (void)query; (void)flags; (void)index;
+   (void)index;
+   tu_a5xx_CmdBeginQuery(commandBuffer, queryPool, query, flags);
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -837,7 +934,8 @@ tu_a5xx_CmdEndQueryIndexedEXT(VkCommandBuffer commandBuffer,
                               VkQueryPool queryPool, uint32_t query,
                               uint32_t index)
 {
-   (void)commandBuffer; (void)queryPool; (void)query; (void)index;
+   (void)index;
+   tu_a5xx_CmdEndQuery(commandBuffer, queryPool, query);
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -847,15 +945,47 @@ tu_a5xx_CmdCopyQueryPoolResults(VkCommandBuffer commandBuffer,
                                 VkDeviceSize dstOffset, VkDeviceSize stride,
                                 VkQueryResultFlags flags)
 {
-   (void)commandBuffer; (void)queryPool; (void)firstQuery; (void)queryCount;
-   (void)dstBuffer; (void)dstOffset; (void)stride; (void)flags;
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_query_pool, pool, queryPool);
+   VK_FROM_HANDLE(tu_buffer, buf, dstBuffer);
+   if (!pool || !pool->bo || !buf || queryCount == 0)
+      return;
+   bool is64 = (flags & VK_QUERY_RESULT_64_BIT) != 0;
+   bool with_avail = (flags & VK_QUERY_RESULT_WITH_AVAILABILITY_BIT) != 0;
+   uint32_t tmp[16];
+   for (uint32_t i = 0; i < queryCount; i++) {
+      uint32_t q = firstQuery + i;
+      uint64_t src_val = tu_a5xx_query_result_iova(pool, q);
+      uint64_t src_avail = tu_a5xx_query_avail_iova(pool, q);
+      uint64_t dst_addr = buf->vk.device_address + dstOffset + (uint64_t)i * stride;
+      unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, dst_addr, src_val);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      if (is64) {
+         ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, dst_addr + 4u, src_val + 4u);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      }
+      if (with_avail) {
+         uint64_t adst = dst_addr + (is64 ? 8u : 4u);
+         ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, adst, src_avail);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         if (is64) {
+            ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, adst + 4u, src_avail + 4u);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         }
+      }
+   }
 }
 
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_ResetQueryPool(VkDevice device, VkQueryPool queryPool,
                        uint32_t firstQuery, uint32_t queryCount)
 {
-   (void)device; (void)queryPool; (void)firstQuery; (void)queryCount;
+   (void)device;
+   VK_FROM_HANDLE(tu_query_pool, pool, queryPool);
+   if (!pool || !pool->bo || !pool->bo->map || queryCount == 0)
+      return;
+   memset((uint8_t *)pool->bo->map + (uint64_t)firstQuery * pool->query_stride,
+          0, (size_t)queryCount * pool->query_stride);
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -863,7 +993,17 @@ tu_a5xx_CmdWriteTimestamp(VkCommandBuffer commandBuffer,
                           VkPipelineStageFlagBits pipelineStage,
                           VkQueryPool queryPool, uint32_t query)
 {
-   (void)commandBuffer; (void)pipelineStage; (void)queryPool; (void)query;
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_query_pool, pool, queryPool);
+   (void)pipelineStage;
+   if (!pool || !pool->bo)
+      return;
+   uint32_t tmp[32];
+   unsigned ndw = tu_a5xx_hw_emit_write_timestamp(
+      tmp, tu_a5xx_query_result_iova(pool, query),
+      tu_a5xx_query_avail_iova(pool, query),
+      cmd->device->global_bo->iova);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -871,7 +1011,9 @@ tu_a5xx_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
                            VkPipelineStageFlags2 stage,
                            VkQueryPool queryPool, uint32_t query)
 {
-   (void)commandBuffer; (void)stage; (void)queryPool; (void)query;
+   (void)stage;
+   tu_a5xx_CmdWriteTimestamp(commandBuffer, (VkPipelineStageFlagBits)0,
+                             queryPool, query);
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -7150,22 +7292,29 @@ tu_a5xx_CmdClearDepthStencilImage(VkCommandBuffer commandBuffer,
          uint32_t mw = MAX2(1u, img->width >> lvl);
          uint32_t mh = MAX2(1u, img->height >> lvl);
          uint32_t mp = img->mip_pitch[lvl] ? img->mip_pitch[lvl] : img->pitch;
-         uint32_t msz = (img->format == VK_FORMAT_D32_SFLOAT_S8_UINT)
-                           ? img->stencil_offset
-                           : (img->mip_slice_size[lvl] ? img->mip_slice_size[lvl] : img->size);
+         uint32_t msz = img->mip_slice_size[lvl] ? img->mip_slice_size[lvl]
+                           : ((img->format == VK_FORMAT_D32_SFLOAT_S8_UINT)
+                                 ? img->stencil_offset : img->size);
          for (uint32_t s = 0; s < layers; s++) {
             uint64_t layer_off = (uint64_t)(rg->baseArrayLayer + s) * img->layer_size;
-            if (clr_d) {
+            if ((clr_d || (clr_s && img->format == VK_FORMAT_D24_UNORM_S8_UINT)) &&
+                img->format != VK_FORMAT_S8_UINT) {
                uint64_t dst = img->iova + img->mip_offset[lvl] + layer_off;
-               uint32_t dwords = msz / 4u;
-               if (lvl == 0 && layers == img->array_layers && img->array_layers == 1) {
+               if (img->format == VK_FORMAT_D24_UNORM_S8_UINT && !img->depth_linear &&
+                   (clr_d != clr_s)) {
+                  uint32_t zs_mask = (clr_d ? 0x1u : 0u) | (clr_s ? 0x2u : 0u);
+                  unsigned zndw = tu_a5xx_hw_emit_depth_buf(
+                     tmp, tu_a5xx_hw_vk_to_depth_fmt((uint32_t)img->format),
+                     dst, mp, msz);
+                  tu_a5xx_emit_dwords(&cmd->cs, tmp, zndw);
+                  zndw = tu_a5xx_hw_emit_clear_zs_rect(
+                     tmp, 0, 0, mw, mh, val, zs_mask, cmd->device->global_bo->iova);
+                  tu_a5xx_emit_dwords(&cmd->cs, tmp, zndw);
+               } else if (lvl == 0 && layers == img->array_layers && img->array_layers == 1) {
                   tu_a5xx_clear_image_rect_cpu_dw(&cmd->cs, img, 0, 0, img->width, img->height, val);
                } else {
+                  uint32_t dwords = msz / 4u;
                   uint32_t ctmp[2 + 64];
-                  if (img->format == VK_FORMAT_D24_UNORM_S8_UINT && !clr_s) {
-                     /* Preserve stencil byte? Fast path writes val */
-                  }
-                  (void)mw; (void)mh; (void)mp;
                   while (dwords > 0) {
                      uint32_t chunk = MIN2(dwords, 64u);
                      unsigned cndw = tu_a5xx_hw_emit_mem_write(ctmp, dst, val, chunk);
@@ -7176,8 +7325,11 @@ tu_a5xx_CmdClearDepthStencilImage(VkCommandBuffer commandBuffer,
                }
             }
             if (clr_s && img->has_separate_stencil) {
-               uint32_t dwords = img->stencil_size / 4u;
-               uint64_t dst = img->stencil_iova + layer_off;
+               uint32_t s_layer_stride = img->array_layers > 1u
+                  ? (img->stencil_size / img->array_layers) : 0u;
+               uint32_t dwords = (s_layer_stride ? s_layer_stride : img->stencil_size) / 4u;
+               uint64_t dst = img->stencil_iova +
+                  (uint64_t)(rg->baseArrayLayer + s) * s_layer_stride;
                uint32_t ctmp[2 + 64];
                while (dwords > 0) {
                   uint32_t chunk = MIN2(dwords, 64u);

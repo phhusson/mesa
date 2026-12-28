@@ -2741,6 +2741,100 @@ tu_a5xx_hw_emit_border_color_base(uint32_t *out, bool is_cs,
    return (unsigned)(p - out);
 }
 
+extern "C" unsigned
+tu_a5xx_hw_emit_write_timestamp(uint32_t *out, uint64_t result_iova,
+                                uint64_t avail_iova, uint64_t ts_addr)
+{
+   uint32_t *p = out;
+   emit_pkt7(&p, CP_EVENT_WRITE, 4);
+   *p++ = CACHE_FLUSH_TS;
+   *p++ = (uint32_t)(ts_addr & 0xffffffffu);
+   *p++ = (uint32_t)(ts_addr >> 32);
+   *p++ = 0;
+
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+
+   emit_pkt7(&p, CP_REG_TO_MEM, 3);
+   *p++ = CP_REG_TO_MEM_0_REG(REG_A5XX_RBBM_ALWAYSON_COUNTER_LO) |
+          CP_REG_TO_MEM_0_CNT(2) |
+          CP_REG_TO_MEM_0_IS_64B;
+   *p++ = (uint32_t)(result_iova & 0xffffffffu);
+   *p++ = (uint32_t)(result_iova >> 32);
+
+   emit_pkt7(&p, CP_MEM_WRITE, 4);
+   *p++ = (uint32_t)(avail_iova & 0xffffffffu);
+   *p++ = (uint32_t)(avail_iova >> 32);
+   *p++ = 1u;
+   *p++ = 0u;
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_occlusion_begin(uint32_t *out, uint64_t begin_iova)
+{
+   uint32_t *p = out;
+   emit_pkt4(&p, REG_A5XX_RB_SAMPLE_COUNT_CONTROL, 1);
+   *p++ = A5XX_RB_SAMPLE_COUNT_CONTROL_COPY;
+   emit_pkt4(&p, REG_A5XX_RB_SAMPLE_COUNT_ADDR, 2);
+   *p++ = (uint32_t)(begin_iova & 0xffffffffu);
+   *p++ = (uint32_t)(begin_iova >> 32);
+   emit_pkt7(&p, CP_EVENT_WRITE, 1);
+   *p++ = ZPASS_DONE;
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_occlusion_end(uint32_t *out, uint64_t begin_iova,
+                              uint64_t end_iova, uint64_t result_iova,
+                              uint64_t avail_iova)
+{
+   uint32_t *p = out;
+   emit_pkt7(&p, CP_MEM_WRITE, 4);
+   *p++ = (uint32_t)(end_iova & 0xffffffffu);
+   *p++ = (uint32_t)(end_iova >> 32);
+   *p++ = 0xffffffffu;
+   *p++ = 0xffffffffu;
+
+   emit_pkt7(&p, CP_WAIT_MEM_WRITES, 0);
+
+   emit_pkt4(&p, REG_A5XX_RB_SAMPLE_COUNT_CONTROL, 1);
+   *p++ = A5XX_RB_SAMPLE_COUNT_CONTROL_COPY;
+   emit_pkt4(&p, REG_A5XX_RB_SAMPLE_COUNT_ADDR, 2);
+   *p++ = (uint32_t)(end_iova & 0xffffffffu);
+   *p++ = (uint32_t)(end_iova >> 32);
+   emit_pkt7(&p, CP_EVENT_WRITE, 1);
+   *p++ = ZPASS_DONE;
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+
+   emit_pkt7(&p, CP_WAIT_REG_MEM, 6);
+   *p++ = 0x00000014u;
+   *p++ = (uint32_t)(end_iova & 0xffffffffu);
+   *p++ = (uint32_t)(end_iova >> 32);
+   *p++ = 0xffffffffu;
+   *p++ = 0xffffffffu;
+   *p++ = 0x00000010u;
+
+   /* result += end - begin */
+   emit_pkt7(&p, CP_MEM_TO_MEM, 9);
+   *p++ = CP_MEM_TO_MEM_0_DOUBLE | CP_MEM_TO_MEM_0_NEG_C;
+   *p++ = (uint32_t)(result_iova & 0xffffffffu);
+   *p++ = (uint32_t)(result_iova >> 32);
+   *p++ = (uint32_t)(result_iova & 0xffffffffu);
+   *p++ = (uint32_t)(result_iova >> 32);
+   *p++ = (uint32_t)(end_iova & 0xffffffffu);
+   *p++ = (uint32_t)(end_iova >> 32);
+   *p++ = (uint32_t)(begin_iova & 0xffffffffu);
+   *p++ = (uint32_t)(begin_iova >> 32);
+
+   emit_pkt7(&p, CP_MEM_WRITE, 4);
+   *p++ = (uint32_t)(avail_iova & 0xffffffffu);
+   *p++ = (uint32_t)(avail_iova >> 32);
+   *p++ = 1u;
+   *p++ = 0u;
+   return (unsigned)(p - out);
+}
+
 static uint32_t
 a5xx_compose_swiz(uint32_t base_swiz,
                   uint32_t r, uint32_t g, uint32_t b, uint32_t a)

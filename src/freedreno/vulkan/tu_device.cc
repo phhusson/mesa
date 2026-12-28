@@ -580,7 +580,7 @@ tu_get_features(struct tu_physical_device *pdevice,
    features->vulkanMemoryModelDeviceScope        = true;
    features->vulkanMemoryModelAvailabilityVisibilityChains = true;
    features->shaderOutputViewportIndex           = pdevice->info->props.has_hw_multiview;
-   features->shaderOutputLayer                   = true;
+   features->shaderOutputLayer                   = pdevice->info->chip != A5XX;
    features->subgroupBroadcastDynamicId          = true;
 
    /* Vulkan 1.3 */
