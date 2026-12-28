@@ -172,6 +172,7 @@ struct tu_a5xx_image {
    uint32_t stencil_offset;
    uint32_t stencil_pitch;
    uint32_t stencil_size;
+   VkExternalMemoryHandleTypeFlags external_handle_types;
    bool has_separate_stencil;
    bool is_bgra;
    bool is_depth;
@@ -188,6 +189,7 @@ struct tu_a5xx_image_view {
    struct tu_a5xx_image *image;
    VkImageViewType view_type;
    VkComponentMapping components;
+   VkImageAspectFlags aspect_mask;
    uint32_t base_mip_level;
    uint32_t level_count;
    uint32_t base_array_layer;
@@ -1653,14 +1655,37 @@ tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
             iova += (uint64_t)base_layer * img->layer_size;
             break;
          }
+         uint32_t sfmt = (uint32_t)img->format;
+         uint32_t spitch = img->mip_pitch[lvl];
+         uint32_t spa = img->pitch_align;
+         bool sis_depth = img->is_depth && !img->depth_linear;
+         uint32_t cr = (uint32_t)iv->components.r;
+         uint32_t cg = (uint32_t)iv->components.g;
+         uint32_t cb = (uint32_t)iv->components.b;
+         uint32_t ca = (uint32_t)iv->components.a;
+         if (iv->aspect_mask == VK_IMAGE_ASPECT_STENCIL_BIT) {
+            if (img->has_separate_stencil) {
+               sfmt = (uint32_t)VK_FORMAT_R8_UINT;
+               iova = img->stencil_iova + (uint64_t)base_layer * img->stencil_size;
+               spitch = img->stencil_pitch;
+               arr_pitch = img->stencil_size;
+               spa = 0;
+               sis_depth = false;
+            } else if (img->format == VK_FORMAT_D24_UNORM_S8_UINT) {
+               sfmt = (uint32_t)VK_FORMAT_R8G8B8A8_UINT;
+               cr = VK_COMPONENT_SWIZZLE_A;
+               cg = VK_COMPONENT_SWIZZLE_ZERO;
+               cb = VK_COMPONENT_SWIZZLE_ZERO;
+               ca = VK_COMPONENT_SWIZZLE_ONE;
+            }
+         }
          unsigned ndw = tu_a5xx_hw_emit_sampled_image(
-            tmp, stage, tbase + b, (uint32_t)img->format,
+            tmp, stage, tbase + b, sfmt,
             tex_type,
-            w, h, tex_depth, img->mip_pitch[lvl], arr_pitch, min_layersz,
-            cnt, img->pitch_align, img->samples,
-            (uint32_t)iv->components.r, (uint32_t)iv->components.g,
-            (uint32_t)iv->components.b, (uint32_t)iv->components.a,
-            iova, img->is_depth && !img->depth_linear);
+            w, h, tex_depth, spitch, arr_pitch, min_layersz,
+            cnt, spa, img->samples,
+            cr, cg, cb, ca,
+            iova, sis_depth);
          tu_a5xx_emit_dwords(cs, tmp, ndw);
       }
       for (uint32_t b = 0; b < ds->samp_count; b++) {
@@ -2289,6 +2314,9 @@ tu_a5xx_CreateImage(VkDevice _device,
       return VK_ERROR_OUT_OF_HOST_MEMORY;
    vk_object_base_init(&device->vk, &img->base, VK_OBJECT_TYPE_IMAGE);
    img->format = pCreateInfo->format;
+   const VkExternalMemoryImageCreateInfo *ext_mem =
+      vk_find_struct_const(pCreateInfo->pNext, EXTERNAL_MEMORY_IMAGE_CREATE_INFO);
+   img->external_handle_types = ext_mem ? ext_mem->handleTypes : 0;
    img->width = pCreateInfo->extent.width;
    img->height = pCreateInfo->extent.height;
    img->depth = pCreateInfo->extent.depth ? pCreateInfo->extent.depth : 1u;
@@ -2442,8 +2470,17 @@ tu_a5xx_GetImageMemoryRequirements2(VkDevice _device,
                                     const VkImageMemoryRequirementsInfo2 *pInfo,
                                     VkMemoryRequirements2 *pMemoryRequirements)
 {
+   VK_FROM_HANDLE(tu_a5xx_image, img, pInfo->image);
    tu_a5xx_GetImageMemoryRequirements(_device, pInfo->image,
                                       &pMemoryRequirements->memoryRequirements);
+   vk_foreach_struct(sType, ext, pMemoryRequirements->pNext) {
+      if (sType == VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS) {
+         VkMemoryDedicatedRequirements *req =
+            static_cast<VkMemoryDedicatedRequirements *>(ext);
+         req->requiresDedicatedAllocation = img->external_handle_types != 0;
+         req->prefersDedicatedAllocation = req->requiresDedicatedAllocation;
+      }
+   }
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL
@@ -2491,6 +2528,7 @@ tu_a5xx_CreateImageView(VkDevice _device,
    view->image = img;
    view->view_type = pCreateInfo->viewType;
    view->components = pCreateInfo->components;
+   view->aspect_mask = pCreateInfo->subresourceRange.aspectMask;
    uint32_t base = pCreateInfo->subresourceRange.baseMipLevel;
    if (base >= img->mip_levels)
       base = 0;
