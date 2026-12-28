@@ -206,6 +206,12 @@ VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_image_view, base,
                                VkImageView,
                                VK_OBJECT_TYPE_IMAGE_VIEW)
 
+struct tu_a5xx_buffer_view {
+   struct vk_buffer_view vk;
+   struct tu_a5xx_image fake_img;
+   struct tu_a5xx_image_view fake_view;
+};
+
 struct tu_a5xx_render_pass {
    struct vk_object_base base;
    uint32_t attachment_count;
@@ -1182,12 +1188,14 @@ tu_a5xx_CreateDescriptorSetLayout(VkDevice _device,
       } else if (b->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
                  b->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) {
          ubo_off += b->descriptorCount;
-      } else if (b->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
+      } else if (b->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
+                 b->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER) {
          img_off += b->descriptorCount;
       } else if (b->descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
          tex_off += b->descriptorCount;
          samp_off += b->descriptorCount;
       } else if (b->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
+                 b->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER ||
                  b->descriptorType == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT) {
          tex_off += b->descriptorCount;
       } else if (b->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER) {
@@ -1250,9 +1258,11 @@ tu_a5xx_CreatePipelineLayout(VkDevice _device,
             VkDescriptorType dt = dsl->bindings[b].type;
             bool is_ubo = (dt == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
                            dt == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC);
-            bool is_image = (dt == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
+            bool is_image = (dt == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
+                             dt == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER);
             bool is_tex = (dt == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ||
                            dt == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
+                           dt == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER ||
                            dt == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT);
             bool is_samp = (dt == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ||
                             dt == VK_DESCRIPTOR_TYPE_SAMPLER);
@@ -1451,11 +1461,15 @@ tu_a5xx_UpdateDescriptorSets(VkDevice _device,
                       wr->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC);
       bool is_ubo = (wr->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
                      wr->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC);
-      bool is_img = (wr->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
+      bool is_img = (wr->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
+                     wr->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER);
       bool is_comb = (wr->descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
       bool is_tex = is_comb ||
                     (wr->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) ||
+                    (wr->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER) ||
                     (wr->descriptorType == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT);
+      bool is_texel_buf = (wr->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER ||
+                           wr->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER);
       bool is_samp = is_comb || (wr->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER);
       if (!is_ssbo && !is_ubo && !is_img && !is_tex && !is_samp)
          continue;
@@ -1481,8 +1495,14 @@ tu_a5xx_UpdateDescriptorSets(VkDevice _device,
             if (is_tex) {
                uint32_t slot = base_slot + wr->dstArrayElement + i;
                if (slot < TU_A5XX_MAX_TEXTURES) {
-                  VK_FROM_HANDLE(tu_a5xx_image_view, iv, wr->pImageInfo[i].imageView);
-                  set->tex_views[slot] = iv;
+                  if (is_texel_buf) {
+                     struct tu_a5xx_buffer_view *bv =
+                        (struct tu_a5xx_buffer_view *)tu_buffer_view_from_handle(wr->pTexelBufferView[i]);
+                     set->tex_views[slot] = bv ? &bv->fake_view : NULL;
+                  } else {
+                     VK_FROM_HANDLE(tu_a5xx_image_view, iv, wr->pImageInfo[i].imageView);
+                     set->tex_views[slot] = iv;
+                  }
                }
             }
             if (is_samp) {
@@ -1501,8 +1521,14 @@ tu_a5xx_UpdateDescriptorSets(VkDevice _device,
             uint32_t slot = base_slot + wr->dstArrayElement + i;
             if (slot >= TU_A5XX_MAX_IMAGES)
                break;
-            VK_FROM_HANDLE(tu_a5xx_image_view, iv, wr->pImageInfo[i].imageView);
-            set->image_views[slot] = iv;
+            if (is_texel_buf) {
+               struct tu_a5xx_buffer_view *bv =
+                  (struct tu_a5xx_buffer_view *)tu_buffer_view_from_handle(wr->pTexelBufferView[i]);
+               set->image_views[slot] = bv ? &bv->fake_view : NULL;
+            } else {
+               VK_FROM_HANDLE(tu_a5xx_image_view, iv, wr->pImageInfo[i].imageView);
+               set->image_views[slot] = iv;
+            }
          }
          continue;
       }
@@ -1893,9 +1919,9 @@ tu_a5xx_emit_storage_images(struct tu_cs *cs,
             tex_slot = m->image_to_tex[idx] + m->tex_base;
          uint32_t ssbo_slot = v->num_ssbos + idx;
          uint32_t st_w = MAX2(1u, img->width >> iv->base_mip_level);
-         uint32_t st_h = MAX2(1u, img->height >> iv->base_mip_level);
+         uint32_t st_h = img->height ? MAX2(1u, img->height >> iv->base_mip_level) : 0u;
          uint32_t st_depth = img->is_3d ? MAX2(1u, img->depth >> iv->base_mip_level)
-                                        : MAX2(1u, iv->layer_count);
+                                        : (img->height ? MAX2(1u, iv->layer_count) : 0u);
          uint32_t st_arr_pitch = img->is_3d ? img->mip_slice_size[iv->base_mip_level]
                                             : (img->layer_size ? img->layer_size : img->size);
          uint32_t st_pitch = img->mip_pitch[iv->base_mip_level]
@@ -2709,11 +2735,43 @@ tu_a5xx_CreateBufferView(VkDevice _device,
                          VkBufferView *pView)
 {
    VK_FROM_HANDLE(tu_device, device, _device);
-   struct tu_buffer_view *view = static_cast<struct tu_buffer_view *>(
-      vk_buffer_view_create(&device->vk, pCreateInfo, pAllocator, sizeof(*view)));
-   if (!view)
+   VK_FROM_HANDLE(tu_buffer, buf, pCreateInfo->buffer);
+   struct tu_a5xx_buffer_view *bv = static_cast<struct tu_a5xx_buffer_view *>(
+      vk_buffer_view_create(&device->vk, pCreateInfo, pAllocator, sizeof(*bv)));
+   if (!bv)
       return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
-   *pView = tu_buffer_view_to_handle(view);
+   uint32_t cpp = tu_a5xx_vk_format_cpp(pCreateInfo->format);
+   if (!cpp) cpp = 4u;
+   uint64_t range = pCreateInfo->range == VK_WHOLE_SIZE
+      ? (buf->vk.size - pCreateInfo->offset) : pCreateInfo->range;
+   uint32_t width = (uint32_t)(range / cpp);
+   bv->fake_img.format = pCreateInfo->format;
+   bv->fake_img.width = width;
+   bv->fake_img.height = 0u;
+   bv->fake_img.depth = 0u;
+   bv->fake_img.array_layers = 1u;
+   bv->fake_img.mip_levels = 1u;
+   bv->fake_img.samples = 1u;
+   bv->fake_img.cpp = cpp;
+   bv->fake_img.block_w = 1u;
+   bv->fake_img.block_h = 1u;
+   bv->fake_img.pitch = ALIGN_POT(width * cpp, 64u);
+   bv->fake_img.mip_pitch[0] = bv->fake_img.pitch;
+   bv->fake_img.size = (uint32_t)ALIGN_POT(range, 64u);
+   bv->fake_img.layer_size = bv->fake_img.size;
+   bv->fake_img.mip_slice_size[0] = bv->fake_img.size;
+   bv->fake_img.iova = buf->vk.device_address + pCreateInfo->offset;
+   bv->fake_view.image = &bv->fake_img;
+   bv->fake_view.format = pCreateInfo->format;
+   bv->fake_view.view_type = VK_IMAGE_VIEW_TYPE_1D;
+   bv->fake_view.components = { VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
+                                VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY };
+   bv->fake_view.aspect_mask = VK_IMAGE_ASPECT_COLOR_BIT;
+   bv->fake_view.base_mip_level = 0u;
+   bv->fake_view.level_count = 1u;
+   bv->fake_view.base_array_layer = 0u;
+   bv->fake_view.layer_count = 1u;
+   *pView = tu_buffer_view_to_handle((struct tu_buffer_view *)bv);
    return VK_SUCCESS;
 }
 

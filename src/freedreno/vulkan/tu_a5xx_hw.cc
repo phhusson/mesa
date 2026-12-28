@@ -2419,8 +2419,11 @@ tu_a5xx_hw_emit_storage_image(uint32_t *out,
    uint32_t ibo_fmt = fmt;
    switch (ibo_fmt) {
    case TFMT5_8_8_UNORM:   ibo_fmt = TFMT5_8_8_8_8_UNORM; break;
+   case TFMT5_8_8_SNORM:   ibo_fmt = TFMT5_8_8_8_8_SNORM; break;
    case TFMT5_8_8_UINT:    ibo_fmt = TFMT5_8_8_8_8_UINT; break;
    case TFMT5_8_8_SINT:    ibo_fmt = TFMT5_8_8_8_8_SINT; break;
+   case TFMT5_16_16_UNORM: ibo_fmt = TFMT5_16_16_16_16_UNORM; break;
+   case TFMT5_16_16_SNORM: ibo_fmt = TFMT5_16_16_16_16_SNORM; break;
    case TFMT5_16_16_FLOAT: ibo_fmt = TFMT5_16_16_16_16_FLOAT; break;
    case TFMT5_16_16_SINT:  ibo_fmt = TFMT5_16_16_16_16_SINT; break;
    case TFMT5_16_16_UINT:  ibo_fmt = TFMT5_16_16_16_16_UINT; break;
