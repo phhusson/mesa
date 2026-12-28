@@ -2279,10 +2279,11 @@ tu_a5xx_emit_cs_common(struct tu_cmd_buffer *cmd,
             uint32_t dp_dwords = ALIGN_POT(const_state->num_driver_params, 4u);
             if (dp_dwords > 4u) {
                struct ir3_driver_params_cs dp = {};
-               dp.subgroup_size = 32;
+               dp.subgroup_size = pipe->cs_variant->info.subgroup_size;
                dp.local_group_size_x = pipe->cs_hw_prog.local_size[0];
                dp.local_group_size_y = pipe->cs_hw_prog.local_size[1];
                dp.local_group_size_z = pipe->cs_hw_prog.local_size[2];
+               dp.subgroup_id_shift = util_logbase2(dp.subgroup_size);
                uint32_t dp_vals[16] = {};
                memcpy(dp_vals, &dp, sizeof(dp));
                uint32_t rem_buf[3 + 12];
@@ -2299,10 +2300,11 @@ tu_a5xx_emit_cs_common(struct tu_cmd_buffer *cmd,
             dp.base_group_x = baseGroupX;
             dp.base_group_y = baseGroupY;
             dp.base_group_z = baseGroupZ;
-            dp.subgroup_size = 32;
+            dp.subgroup_size = pipe->cs_variant->info.subgroup_size;
             dp.local_group_size_x = pipe->cs_hw_prog.local_size[0];
             dp.local_group_size_y = pipe->cs_hw_prog.local_size[1];
             dp.local_group_size_z = pipe->cs_hw_prog.local_size[2];
+            dp.subgroup_id_shift = util_logbase2(dp.subgroup_size);
             uint32_t dp_dwords = ALIGN_POT(const_state->num_driver_params, 4u);
             uint32_t dp_buf[3 + 16];
             uint32_t dp_vals[16] = {};
