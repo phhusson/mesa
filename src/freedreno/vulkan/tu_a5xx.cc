@@ -615,6 +615,60 @@ tu_a5xx_clear_cmd_state(VkCommandBuffer commandBuffer)
    simple_mtx_unlock(&tu_a5xx_state_mtx);
 }
 
+static PFN_vkBeginCommandBuffer tu_a5xx_orig_BeginCommandBuffer = NULL;
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+tu_a5xx_BeginCommandBuffer(VkCommandBuffer commandBuffer,
+                           const VkCommandBufferBeginInfo *pBeginInfo)
+{
+   VkResult res = tu_a5xx_orig_BeginCommandBuffer(commandBuffer, pBeginInfo);
+   if (res != VK_SUCCESS)
+      return res;
+   if (pBeginInfo &&
+       (pBeginInfo->flags & VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT) &&
+       pBeginInfo->pInheritanceInfo) {
+      const VkCommandBufferInheritanceInfo *inh = pBeginInfo->pInheritanceInfo;
+      struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+      if (inh->renderPass) {
+         VK_FROM_HANDLE(tu_a5xx_render_pass, rp, inh->renderPass);
+         st->rp = rp;
+         st->cur_subpass = inh->subpass;
+      }
+      if (inh->framebuffer) {
+         VK_FROM_HANDLE(tu_a5xx_framebuffer, fb, inh->framebuffer);
+         st->fb = fb;
+         if (st->rp && st->cur_subpass < st->rp->subpass_count) {
+            const auto *sp = &st->rp->subpasses[st->cur_subpass];
+            st->mrt_count = sp->color_count;
+            if (sp->depth_att >= 0 && (uint32_t)sp->depth_att < fb->attachment_count &&
+                fb->attachments[sp->depth_att] && fb->attachments[sp->depth_att]->image) {
+               struct tu_a5xx_image *di = fb->attachments[sp->depth_att]->image;
+               st->has_stencil = (di->format == VK_FORMAT_D24_UNORM_S8_UINT ||
+                                  di->format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+                                  di->format == VK_FORMAT_S8_UINT);
+            }
+         } else {
+            uint32_t mc = 0;
+            for (uint32_t i = 0; i < fb->attachment_count; i++) {
+               if (!fb->attachments[i] || !fb->attachments[i]->image)
+                  continue;
+               if (fb->attachments[i]->image->is_depth) {
+                  struct tu_a5xx_image *di = fb->attachments[i]->image;
+                  if (di->format == VK_FORMAT_D24_UNORM_S8_UINT ||
+                      di->format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+                      di->format == VK_FORMAT_S8_UINT)
+                     st->has_stencil = true;
+               } else {
+                  mc++;
+               }
+            }
+            st->mrt_count = mc;
+         }
+      }
+   }
+   return res;
+}
+
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdExecuteCommands(VkCommandBuffer commandBuffer,
                            uint32_t commandBufferCount,
@@ -2134,7 +2188,7 @@ tu_a5xx_CreateImage(VkDevice _device,
    }
    img->is_bgra = (img->format == VK_FORMAT_B8G8R8A8_UNORM ||
                    img->format == VK_FORMAT_B8G8R8A8_SRGB);
-   img->is_snorm = (img->format == VK_FORMAT_R8G8B8A8_SNORM);
+   img->is_snorm = vk_format_is_snorm(img->format);
    if (img->format == VK_FORMAT_D32_SFLOAT_S8_UINT) {
       img->stencil_offset = ALIGN_POT(img->size, 4096u);
       img->stencil_pitch = ALIGN_POT(img->width, 128u);
@@ -6620,24 +6674,20 @@ tu_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
    for (uint32_t a = 0; a < attachmentCount; a++) {
       if ((pAttachments[a].aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) && cimg &&
           pAttachments[a].colorAttachment == 0) {
-         uint32_t rgba;
-         if (cimg->is_snorm) {
-            rgba = tu_a5xx_pack_clear_snorm(&pAttachments[a].clearValue.color);
-         } else {
-            rgba = tu_a5xx_vk_fmt_is_srgb(cimg->format)
-               ? tu_a5xx_pack_clear_rgba_srgb(&pAttachments[a].clearValue.color)
-               : tu_a5xx_pack_clear_rgba(&pAttachments[a].clearValue.color);
-            if (cimg->is_bgra) {
-               uint32_t r = rgba & 0xffu;
-               uint32_t b = (rgba >> 16) & 0xffu;
-               rgba = (rgba & 0xff00ff00u) | b | (r << 16);
-            }
-         }
          for (uint32_t r = 0; r < rectCount; r++) {
-            tu_a5xx_clear_image_rect_cpu_dw_cmd(cmd, &cmd->cs, cimg,
-               pRects[r].rect.offset.x, pRects[r].rect.offset.y,
-               (int32_t)pRects[r].rect.extent.width,
-               (int32_t)pRects[r].rect.extent.height, rgba);
+            int32_t rx = pRects[r].rect.offset.x;
+            int32_t ry = pRects[r].rect.offset.y;
+            int32_t rw = (int32_t)pRects[r].rect.extent.width;
+            int32_t rh = (int32_t)pRects[r].rect.extent.height;
+            if (rx < 0) { rw += rx; rx = 0; }
+            if (ry < 0) { rh += ry; ry = 0; }
+            if (rx + rw > (int32_t)cimg->width) rw = (int32_t)cimg->width - rx;
+            if (ry + rh > (int32_t)cimg->height) rh = (int32_t)cimg->height - ry;
+            if (rw <= 0 || rh <= 0)
+               continue;
+            tu_a5xx_clear_image_fmt_rect(cmd, &cmd->cs, cimg,
+               (uint32_t)rx, (uint32_t)ry, (uint32_t)rw, (uint32_t)rh,
+               &pAttachments[a].clearValue.color);
          }
       }
       if ((pAttachments[a].aspectMask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) && dimg) {
@@ -7026,6 +7076,8 @@ tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
 void
 tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
 {
+   tu_a5xx_orig_BeginCommandBuffer = dispatch_table->BeginCommandBuffer;
+   dispatch_table->BeginCommandBuffer = tu_a5xx_BeginCommandBuffer;
    dispatch_table->EndCommandBuffer = tu_a5xx_EndCommandBuffer;
    dispatch_table->CmdExecuteCommands = tu_a5xx_CmdExecuteCommands;
    dispatch_table->CmdPipelineBarrier = tu_a5xx_CmdPipelineBarrier;
