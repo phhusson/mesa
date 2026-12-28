@@ -7,6 +7,7 @@
 #include "tu_wsi.h"
 #include "util/format_rgb9e5.h"
 #include "tu_event.h"
+#include "tu_buffer_view.h"
 #include "tu_a5xx_hw.h"
 
 #include "tu_buffer.h"
@@ -2345,6 +2346,21 @@ tu_a5xx_BindImageMemory2(VkDevice _device,
       tu_a5xx_BindImageMemory(_device, pBindInfos[i].image,
                               pBindInfos[i].memory, pBindInfos[i].memoryOffset);
    }
+   return VK_SUCCESS;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+tu_a5xx_CreateBufferView(VkDevice _device,
+                         const VkBufferViewCreateInfo *pCreateInfo,
+                         const VkAllocationCallbacks *pAllocator,
+                         VkBufferView *pView)
+{
+   VK_FROM_HANDLE(tu_device, device, _device);
+   struct tu_buffer_view *view = static_cast<struct tu_buffer_view *>(
+      vk_buffer_view_create(&device->vk, pCreateInfo, pAllocator, sizeof(*view)));
+   if (!view)
+      return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+   *pView = tu_buffer_view_to_handle(view);
    return VK_SUCCESS;
 }
 
@@ -7361,6 +7377,7 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->GetImageSubresourceLayout = tu_a5xx_GetImageSubresourceLayout;
    dispatch_table->BindImageMemory = tu_a5xx_BindImageMemory;
    dispatch_table->BindImageMemory2 = tu_a5xx_BindImageMemory2;
+   dispatch_table->CreateBufferView = tu_a5xx_CreateBufferView;
    dispatch_table->CreateImageView = tu_a5xx_CreateImageView;
    dispatch_table->DestroyImageView = tu_a5xx_DestroyImageView;
    dispatch_table->CreateSampler = tu_a5xx_CreateSampler;
