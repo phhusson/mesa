@@ -3209,12 +3209,10 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
 
    global->zero_64b = 0;
 
-   if (physical_device->info->chip != A5XX) {
-      for (int i = 0; i < TU_BORDER_COLOR_BUILTIN; i++) {
-         VkClearColorValue border_color = vk_border_color_value(static_cast<VkBorderColor>(i));
-         tu6_pack_border_color(&global->bcolor_builtin[i], &border_color,
-                               vk_border_color_is_int(static_cast<VkBorderColor>(i)));
-      }
+   for (int i = 0; i < TU_BORDER_COLOR_BUILTIN; i++) {
+      VkClearColorValue border_color = vk_border_color_value(static_cast<VkBorderColor>(i));
+      tu6_pack_border_color(&global->bcolor_builtin[i], &border_color,
+                            vk_border_color_is_int(static_cast<VkBorderColor>(i)));
    }
 
    /* initialize to ones so ffs can be used to find unused slots */

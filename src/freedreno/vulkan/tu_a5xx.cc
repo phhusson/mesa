@@ -123,6 +123,7 @@ struct tu_a5xx_sampler {
    bool unnorm_coords;
    bool aniso_enable;
    float max_aniso;
+   uint32_t border_color;
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_sampler, base,
                                VkSampler,
@@ -1270,6 +1271,7 @@ tu_a5xx_CreateSampler(VkDevice _device,
    s->unnorm_coords = pCreateInfo->unnormalizedCoordinates;
    s->aniso_enable = pCreateInfo->anisotropyEnable;
    s->max_aniso = pCreateInfo->maxAnisotropy;
+   s->border_color = (uint32_t)pCreateInfo->borderColor;
    *pSampler = tu_a5xx_sampler_to_handle(s);
    return VK_SUCCESS;
 }
@@ -1599,7 +1601,8 @@ tu_a5xx_lower_tex_derefs(nir_shader *nir,
 static void
 tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
                               struct tu_a5xx_cmd_state *st,
-                              uint32_t stage)
+                              uint32_t stage,
+                              uint64_t bcolor_base)
 {
    if (!st->layout || (st->layout->total_tex == 0 && st->layout->total_samp == 0))
       return;
@@ -1698,9 +1701,14 @@ tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
             sp->addr_u, sp->addr_v, sp->addr_w,
             sp->mip_lod_bias, sp->min_lod, sp->max_lod,
             sp->compare_enable, sp->compare_op, sp->unnorm_coords,
-            sp->aniso_enable, sp->max_aniso);
+            sp->aniso_enable, sp->max_aniso, sp->border_color);
          tu_a5xx_emit_dwords(cs, tmp, ndw);
       }
+   }
+   if (st->layout->total_tex > 0 && bcolor_base) {
+      unsigned bndw = tu_a5xx_hw_emit_border_color_base(
+         tmp, stage == 2, bcolor_base);
+      tu_a5xx_emit_dwords(cs, tmp, bndw);
    }
    unsigned cndw = tu_a5xx_hw_emit_tex_count(tmp, stage, st->layout->total_tex);
    tu_a5xx_emit_dwords(cs, tmp, cndw);
@@ -2062,7 +2070,9 @@ tu_a5xx_emit_cs_common(struct tu_cmd_buffer *cmd,
    }
 
    tu_a5xx_emit_storage_images(&cmd->cs, st, pipe->cs_variant, false);
-   tu_a5xx_emit_sampled_textures(&cmd->cs, st, 2);
+   tu_a5xx_emit_sampled_textures(
+      &cmd->cs, st, 2,
+      cmd->device->global_bo->iova + gb_offset(bcolor_builtin));
 
    /* Collect and emit CS UBOs */
    {
@@ -4691,8 +4701,10 @@ tu_a5xx_emit_gfx_ubos(struct tu_cs *cs, struct tu_a5xx_cmd_state *st)
                               st->gfx_pipeline->fs_binary_bo.iova, 1,
                               ubo_addrs, ubo_sizes, ubo_count);
       tu_a5xx_emit_storage_images(cs, st, st->gfx_pipeline->fs_variant, true);
-      tu_a5xx_emit_sampled_textures(cs, st, 0);
-      tu_a5xx_emit_sampled_textures(cs, st, 1);
+      uint64_t bcolor_base =
+         st->gfx_pipeline->device->global_bo->iova + gb_offset(bcolor_builtin);
+      tu_a5xx_emit_sampled_textures(cs, st, 0, bcolor_base);
+      tu_a5xx_emit_sampled_textures(cs, st, 1, bcolor_base);
    }
 }
 
@@ -5398,7 +5410,7 @@ tu_a5xx_CmdBlitImage2(VkCommandBuffer commandBuffer,
                VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-               0.0f, 0.0f, 0.0f, false, 0, false, false, 1.0f);
+               0.0f, 0.0f, 0.0f, false, 0, false, false, 1.0f, 0u);
             tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
             ndw = tu_a5xx_hw_emit_tex_count(tmp, 1, 1);
             tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);

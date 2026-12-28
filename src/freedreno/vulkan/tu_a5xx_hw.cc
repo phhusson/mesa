@@ -2674,7 +2674,8 @@ tu_a5xx_hw_emit_sampler(uint32_t *out, uint32_t stage, uint32_t slot,
                         float mip_lod_bias, float min_lod, float max_lod,
                         bool compare_enable, uint32_t compare_op,
                         bool unnorm_coords,
-                        bool aniso_enable, float max_aniso)
+                        bool aniso_enable, float max_aniso,
+                        uint32_t bcolor_offset)
 {
    uint32_t *p = out;
    enum a4xx_state_block sb = stage_to_tex_sb(stage);
@@ -2722,8 +2723,21 @@ tu_a5xx_hw_emit_sampler(uint32_t *out, uint32_t stage, uint32_t slot,
    *p++ = CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0);
    *p++ = samp0;
    *p++ = samp1;
+   *p++ = A5XX_TEX_SAMP_2_BCOLOR_OFFSET(bcolor_offset);
    *p++ = 0;
-   *p++ = 0;
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_border_color_base(uint32_t *out, bool is_cs,
+                                  uint64_t base_iova)
+{
+   uint32_t *p = out;
+   uint32_t reg = is_cs ? REG_A5XX_TPL1_CS_BORDER_COLOR_BASE
+                        : REG_A5XX_TPL1_GFX_BORDER_COLOR_BASE;
+   emit_pkt4(&p, reg, 2);
+   *p++ = (uint32_t)(base_iova & 0xffffffffu);
+   *p++ = (uint32_t)(base_iova >> 32);
    return (unsigned)(p - out);
 }
 

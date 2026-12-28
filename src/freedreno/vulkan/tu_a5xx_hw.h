@@ -354,7 +354,12 @@ unsigned tu_a5xx_hw_emit_sampler(uint32_t *out, uint32_t stage, uint32_t slot,
                                  float mip_lod_bias, float min_lod, float max_lod,
                                  bool compare_enable, uint32_t compare_op,
                                  bool unnorm_coords,
-                                 bool aniso_enable, float max_aniso);
+                                 bool aniso_enable, float max_aniso,
+                                 uint32_t bcolor_offset);
+
+/* Emit TPL1_{GFX,CS}_BORDER_COLOR_BASE address. */
+unsigned tu_a5xx_hw_emit_border_color_base(uint32_t *out, bool is_cs,
+                                           uint64_t base_iova);
 
 /* Emit a sampled texture descriptor (stage: 0=VS, 1=FS, 2=CS). */
 unsigned tu_a5xx_hw_emit_sampled_image(uint32_t *out, uint32_t stage, uint32_t slot,
