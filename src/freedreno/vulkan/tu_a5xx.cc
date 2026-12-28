@@ -763,6 +763,115 @@ tu_a5xx_CmdWaitEvents(VkCommandBuffer commandBuffer,
 }
 
 static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetEvent2(VkCommandBuffer commandBuffer, VkEvent _event,
+                     const VkDependencyInfo *pDependencyInfo)
+{
+   (void)pDependencyInfo;
+   tu_a5xx_CmdSetEvent(commandBuffer, _event, 0);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdResetEvent2(VkCommandBuffer commandBuffer, VkEvent _event,
+                       VkPipelineStageFlags2 stageMask)
+{
+   (void)stageMask;
+   tu_a5xx_CmdResetEvent(commandBuffer, _event, 0);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdWaitEvents2(VkCommandBuffer commandBuffer,
+                       uint32_t eventCount, const VkEvent *pEvents,
+                       const VkDependencyInfo *pDependencyInfos)
+{
+   (void)commandBuffer; (void)eventCount; (void)pEvents; (void)pDependencyInfos;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdBeginQuery(VkCommandBuffer commandBuffer,
+                      VkQueryPool queryPool, uint32_t query,
+                      VkQueryControlFlags flags)
+{
+   (void)commandBuffer; (void)queryPool; (void)query; (void)flags;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdEndQuery(VkCommandBuffer commandBuffer,
+                    VkQueryPool queryPool, uint32_t query)
+{
+   (void)commandBuffer; (void)queryPool; (void)query;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+tu_a5xx_GetQueryPoolResults(VkDevice device, VkQueryPool queryPool,
+                            uint32_t firstQuery, uint32_t queryCount,
+                            size_t dataSize, void *pData,
+                            VkDeviceSize stride, VkQueryResultFlags flags)
+{
+   (void)device; (void)queryPool; (void)firstQuery; (void)queryCount;
+   (void)stride; (void)flags;
+   if (pData && dataSize)
+      memset(pData, 0, dataSize);
+   return VK_SUCCESS;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdResetQueryPool(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
+                          uint32_t firstQuery, uint32_t queryCount)
+{
+   (void)commandBuffer; (void)queryPool; (void)firstQuery; (void)queryCount;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdBeginQueryIndexedEXT(VkCommandBuffer commandBuffer,
+                                VkQueryPool queryPool, uint32_t query,
+                                VkQueryControlFlags flags, uint32_t index)
+{
+   (void)commandBuffer; (void)queryPool; (void)query; (void)flags; (void)index;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdEndQueryIndexedEXT(VkCommandBuffer commandBuffer,
+                              VkQueryPool queryPool, uint32_t query,
+                              uint32_t index)
+{
+   (void)commandBuffer; (void)queryPool; (void)query; (void)index;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdCopyQueryPoolResults(VkCommandBuffer commandBuffer,
+                                VkQueryPool queryPool, uint32_t firstQuery,
+                                uint32_t queryCount, VkBuffer dstBuffer,
+                                VkDeviceSize dstOffset, VkDeviceSize stride,
+                                VkQueryResultFlags flags)
+{
+   (void)commandBuffer; (void)queryPool; (void)firstQuery; (void)queryCount;
+   (void)dstBuffer; (void)dstOffset; (void)stride; (void)flags;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_ResetQueryPool(VkDevice device, VkQueryPool queryPool,
+                       uint32_t firstQuery, uint32_t queryCount)
+{
+   (void)device; (void)queryPool; (void)firstQuery; (void)queryCount;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdWriteTimestamp(VkCommandBuffer commandBuffer,
+                          VkPipelineStageFlagBits pipelineStage,
+                          VkQueryPool queryPool, uint32_t query)
+{
+   (void)commandBuffer; (void)pipelineStage; (void)queryPool; (void)query;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
+                           VkPipelineStageFlags2 stage,
+                           VkQueryPool queryPool, uint32_t query)
+{
+   (void)commandBuffer; (void)stage; (void)queryPool; (void)query;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
                             const VkDependencyInfo *pDependencyInfo)
 {
@@ -7338,8 +7447,21 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->CmdPipelineBarrier = tu_a5xx_CmdPipelineBarrier;
    dispatch_table->CmdPipelineBarrier2 = tu_a5xx_CmdPipelineBarrier2;
    dispatch_table->CmdSetEvent = tu_a5xx_CmdSetEvent;
+   dispatch_table->CmdSetEvent2 = tu_a5xx_CmdSetEvent2;
    dispatch_table->CmdResetEvent = tu_a5xx_CmdResetEvent;
+   dispatch_table->CmdResetEvent2 = tu_a5xx_CmdResetEvent2;
    dispatch_table->CmdWaitEvents = tu_a5xx_CmdWaitEvents;
+   dispatch_table->CmdWaitEvents2 = tu_a5xx_CmdWaitEvents2;
+   dispatch_table->CmdResetQueryPool = tu_a5xx_CmdResetQueryPool;
+   dispatch_table->CmdBeginQuery = tu_a5xx_CmdBeginQuery;
+   dispatch_table->CmdEndQuery = tu_a5xx_CmdEndQuery;
+   dispatch_table->GetQueryPoolResults = tu_a5xx_GetQueryPoolResults;
+   dispatch_table->ResetQueryPool = tu_a5xx_ResetQueryPool;
+   dispatch_table->CmdWriteTimestamp = tu_a5xx_CmdWriteTimestamp;
+   dispatch_table->CmdBeginQueryIndexedEXT = tu_a5xx_CmdBeginQueryIndexedEXT;
+   dispatch_table->CmdEndQueryIndexedEXT = tu_a5xx_CmdEndQueryIndexedEXT;
+   dispatch_table->CmdCopyQueryPoolResults = tu_a5xx_CmdCopyQueryPoolResults;
+   dispatch_table->CmdWriteTimestamp2 = tu_a5xx_CmdWriteTimestamp2;
    dispatch_table->CmdFillBuffer = tu_a5xx_CmdFillBuffer;
    dispatch_table->CmdUpdateBuffer = tu_a5xx_CmdUpdateBuffer;
    dispatch_table->CmdCopyBuffer = tu_a5xx_CmdCopyBuffer;
