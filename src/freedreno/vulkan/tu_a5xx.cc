@@ -4186,6 +4186,50 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
       tu_a5xx_bind_subpass_mrts(cmd, st, rp, fb, 0);
 }
 
+static bool
+tu_a5xx_emit_msaa_resolve_region(struct tu_cmd_buffer *cmd,
+                                 const struct tu_a5xx_image *src,
+                                 const struct tu_a5xx_image *dst,
+                                 const VkImageResolve2 *rg);
+
+static void
+tu_a5xx_resolve_subpass(struct tu_cmd_buffer *cmd,
+                        struct tu_a5xx_cmd_state *st)
+{
+   if (!st || !st->rp || !st->fb || st->cur_subpass >= st->rp->subpass_count)
+      return;
+   const auto *sp = &st->rp->subpasses[st->cur_subpass];
+   bool any = false;
+   for (uint32_t c = 0; c < sp->color_count; c++) {
+      int8_t ca = sp->color_att[c];
+      int8_t ra = sp->resolve_att[c];
+      if (ca < 0 || ra < 0 || (uint32_t)ca >= st->fb->attachment_count ||
+          (uint32_t)ra >= st->fb->attachment_count)
+         continue;
+      if (!st->fb->attachments[ca] || !st->fb->attachments[ra])
+         continue;
+      struct tu_a5xx_image *src = st->fb->attachments[ca]->image;
+      struct tu_a5xx_image *dst = st->fb->attachments[ra]->image;
+      if (!src || !dst)
+         continue;
+      VkImageResolve2 rg = {
+         .sType = VK_STRUCTURE_TYPE_IMAGE_RESOLVE_2,
+         .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+         .srcOffset = { st->rp_area.offset.x, st->rp_area.offset.y, 0 },
+         .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+         .dstOffset = { st->rp_area.offset.x, st->rp_area.offset.y, 0 },
+         .extent = { st->rp_area.extent.width, st->rp_area.extent.height, 1 },
+      };
+      tu_a5xx_emit_msaa_resolve_region(cmd, src, dst, &rg);
+      any = true;
+   }
+   if (any) {
+      uint32_t tmp[16];
+      unsigned ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   }
+}
+
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdNextSubpass(VkCommandBuffer commandBuffer,
                        VkSubpassContents contents)
@@ -4196,6 +4240,7 @@ tu_a5xx_CmdNextSubpass(VkCommandBuffer commandBuffer,
    unsigned ndw = tu_a5xx_hw_emit_cache_flush_ts(tmp, cmd->device->global_bo->iova, 0);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    if (st) {
+      tu_a5xx_resolve_subpass(cmd, st);
       st->cur_subpass++;
       if (st->rp && st->fb)
          tu_a5xx_bind_subpass_mrts(cmd, st, st->rp, st->fb, st->cur_subpass);
@@ -4294,12 +4339,6 @@ tu_a5xx_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
    tu_a5xx_CmdBeginRenderPass(commandBuffer, pRenderPassBegin,
                               pSubpassBeginInfo ? pSubpassBeginInfo->contents : VK_SUBPASS_CONTENTS_INLINE);
 }
-
-static bool
-tu_a5xx_emit_msaa_resolve_region(struct tu_cmd_buffer *cmd,
-                                 const struct tu_a5xx_image *src,
-                                 const struct tu_a5xx_image *dst,
-                                 const VkImageResolve2 *rg);
 
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdEndRenderPass(VkCommandBuffer commandBuffer);
@@ -4471,33 +4510,7 @@ tu_a5xx_CmdEndRenderPass(VkCommandBuffer commandBuffer)
    unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
-   if (st && st->rp && st->fb && st->cur_subpass < st->rp->subpass_count) {
-      const auto *sp = &st->rp->subpasses[st->cur_subpass];
-      for (uint32_t c = 0; c < sp->color_count; c++) {
-         int8_t ca = sp->color_att[c];
-         int8_t ra = sp->resolve_att[c];
-         if (ca < 0 || ra < 0 || (uint32_t)ca >= st->fb->attachment_count ||
-             (uint32_t)ra >= st->fb->attachment_count)
-            continue;
-         if (!st->fb->attachments[ca] || !st->fb->attachments[ra])
-            continue;
-         struct tu_a5xx_image *src = st->fb->attachments[ca]->image;
-         struct tu_a5xx_image *dst = st->fb->attachments[ra]->image;
-         if (!src || !dst)
-            continue;
-         VkImageResolve2 rg = {
-            .sType = VK_STRUCTURE_TYPE_IMAGE_RESOLVE_2,
-            .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
-            .srcOffset = { st->rp_area.offset.x, st->rp_area.offset.y, 0 },
-            .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
-            .dstOffset = { st->rp_area.offset.x, st->rp_area.offset.y, 0 },
-            .extent = { st->rp_area.extent.width, st->rp_area.extent.height, 1 },
-         };
-         tu_a5xx_emit_msaa_resolve_region(cmd, src, dst, &rg);
-      }
-      ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-   }
+   tu_a5xx_resolve_subpass(cmd, st);
 }
 
 static void
@@ -7391,11 +7404,12 @@ tu_a5xx_CmdClearDepthStencilImage(VkCommandBuffer commandBuffer,
                }
             }
             if (clr_s && img->has_separate_stencil) {
-               uint32_t s_layer_stride = img->array_layers > 1u
-                  ? (img->stencil_size / img->array_layers) : 0u;
-               uint32_t dwords = (s_layer_stride ? s_layer_stride : img->stencil_size) / 4u;
-               uint64_t dst = img->stencil_iova +
-                  (uint64_t)(rg->baseArrayLayer + s) * s_layer_stride;
+               uint32_t sp = img->stencil_mip_pitch[lvl] ? img->stencil_mip_pitch[lvl] : img->stencil_pitch;
+               uint32_t sh = (lvl == img->mip_levels - 1u) ? ALIGN_POT(mh, 32u) : mh;
+               uint32_t ssz = sp * sh;
+               uint32_t dwords = ssz / 4u;
+               uint64_t dst = img->stencil_iova + img->stencil_mip_offset[lvl] +
+                  (uint64_t)(rg->baseArrayLayer + s) * img->stencil_layer_size;
                uint32_t ctmp[2 + 64];
                while (dwords > 0) {
                   uint32_t chunk = MIN2(dwords, 64u);
