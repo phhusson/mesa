@@ -3381,14 +3381,17 @@ fail_perfcntrs_pass_entries_alloc:
    tu_cs_finish(&device->sub_cs);
    vk_pipeline_cache_destroy(device->mem_cache, &device->vk.alloc);
 fail_pipeline_cache:
-   tu_destroy_dynamic_rendering(device);
+   if (physical_device->info->chip != A5XX)
+      tu_destroy_dynamic_rendering(device);
 fail_dynamic_rendering:
-   tu_destroy_empty_shaders(device);
+   if (physical_device->info->chip != A5XX)
+      tu_destroy_empty_shaders(device);
 fail_empty_shaders:
    if (device->null_accel_struct_bo)
       tu_bo_finish(device, device->null_accel_struct_bo);
 fail_null_accel_struct:
-   tu_destroy_clear_blit_shaders(device);
+   if (physical_device->info->chip != A5XX)
+      tu_destroy_clear_blit_shaders(device);
 fail_global_bo_map:
    TU_RMV(resource_destroy, device, device->global_bo);
    tu_bo_finish(device, device->global_bo);
