@@ -2858,8 +2858,16 @@ tu_a5xx_pack_snorm16(float v)
 }
 
 static void
-tu_a5xx_clear_image_fmt(struct tu_cs *cs, struct tu_a5xx_image *img,
-                        uint32_t w, uint32_t h, const VkClearColorValue *c)
+tu_a5xx_clear_image_rect_cpu_dw_cmd(struct tu_cmd_buffer *cmd,
+                                    struct tu_cs *cs, struct tu_a5xx_image *img,
+                                    int32_t x, int32_t y, int32_t w, int32_t h,
+                                    uint32_t dword_val);
+
+static void
+tu_a5xx_clear_image_fmt_rect(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+                             struct tu_a5xx_image *img,
+                             uint32_t rx, uint32_t ry,
+                             uint32_t w, uint32_t h, const VkClearColorValue *c)
 {
    float r = c->float32[0], g = c->float32[1], b = c->float32[2], a = c->float32[3];
    uint32_t dw[4] = {};
@@ -3079,14 +3087,15 @@ tu_a5xx_clear_image_fmt(struct tu_cs *cs, struct tu_a5xx_image *img,
    }
 
    if (ndw_px == 1) {
-      tu_a5xx_clear_image_rect_cpu_dw(cs, img, 0, 0, (int32_t)w, (int32_t)h, dw[0]);
+      tu_a5xx_clear_image_rect_cpu_dw_cmd(cmd, cs, img, (int32_t)rx, (int32_t)ry,
+                                          (int32_t)w, (int32_t)h, dw[0]);
       return;
    }
    uint32_t nsamp = img->samples > 1u ? img->samples : 1u;
    uint32_t tmp[4];
-   for (uint32_t y = 0; y < h; y++) {
+   for (uint32_t y = ry; y < ry + h; y++) {
       uint64_t row = img->iova + (uint64_t)y * img->pitch;
-      for (uint32_t x = 0; x < w * nsamp; x++) {
+      for (uint32_t x = rx * nsamp; x < (rx + w) * nsamp; x++) {
          uint64_t px = row + (uint64_t)x * (ndw_px * 4u);
          for (uint32_t k = 0; k < ndw_px; k++) {
             unsigned ndw = tu_a5xx_hw_emit_mem_write(tmp, px + k * 4u, dw[k], 1);
@@ -3097,9 +3106,22 @@ tu_a5xx_clear_image_fmt(struct tu_cs *cs, struct tu_a5xx_image *img,
 }
 
 static void
-tu_a5xx_clear_image_rect_cpu_dw(struct tu_cs *cs, struct tu_a5xx_image *img,
-                                int32_t x, int32_t y, int32_t w, int32_t h,
-                                uint32_t dword_val)
+tu_a5xx_clear_image_fmt(struct tu_cs *cs, struct tu_a5xx_image *img,
+                        uint32_t w, uint32_t h, const VkClearColorValue *c)
+{
+   tu_a5xx_clear_image_fmt_rect(NULL, cs, img, 0, 0, w, h, c);
+}
+
+static uint64_t tu_a5xx_get_staging_iova(struct tu_device *device, uint64_t need);
+static void tu_a5xx_emit_byte_copy_row(struct tu_cmd_buffer *cmd,
+                                       uint64_t sa, uint64_t da,
+                                       uint32_t row_bytes);
+
+static void
+tu_a5xx_clear_image_rect_cpu_dw_cmd(struct tu_cmd_buffer *cmd,
+                                    struct tu_cs *cs, struct tu_a5xx_image *img,
+                                    int32_t x, int32_t y, int32_t w, int32_t h,
+                                    uint32_t dword_val)
 {
    uint32_t tmp[2 + 65];
    if (x < 0) { w += x; x = 0; }
@@ -3124,20 +3146,63 @@ tu_a5xx_clear_image_rect_cpu_dw(struct tu_cs *cs, struct tu_a5xx_image *img,
       return;
    }
    uint32_t eff_cpp = img->cpp * (img->samples > 1u ? img->samples : 1u);
+   uint32_t byte_off = (uint32_t)x * eff_cpp;
+   uint32_t byte_len = (uint32_t)w * eff_cpp;
+   bool unaligned = ((byte_off & 3u) != 0 || (byte_len & 3u) != 0);
+   uint64_t fill_iova = 0;
+   if (unaligned && cmd) {
+      fill_iova = tu_a5xx_get_staging_iova(cmd->device, 4u);
+      unsigned ndw = tu_a5xx_hw_emit_mem_write(tmp, fill_iova, dword_val, 1u);
+      tu_a5xx_emit_dwords(cs, tmp, ndw);
+      unsigned fndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+      tu_a5xx_emit_dwords(cs, tmp, fndw);
+   }
    for (int32_t row = y; row < y + h; row++) {
-      uint32_t byte_off = (uint32_t)x * eff_cpp;
-      uint32_t byte_len = (uint32_t)w * eff_cpp;
-      /* Align start/len to 4 bytes */
-      uint32_t dwords = (byte_len + 3u) / 4u;
-      uint64_t dst = img->iova + (uint64_t)row * img->pitch + (byte_off & ~3u);
-      while (dwords > 0) {
-         uint32_t chunk = MIN2(dwords, 64u);
-         unsigned ndw = tu_a5xx_hw_emit_mem_write(tmp, dst, dword_val, chunk);
-         tu_a5xx_emit_dwords(cs, tmp, ndw);
-         dst += (uint64_t)chunk * 4u;
-         dwords -= chunk;
+      uint64_t row_base = img->iova + (uint64_t)row * img->pitch;
+      if (unaligned && cmd) {
+         uint32_t head = (4u - (byte_off & 3u)) & 3u;
+         if (head > byte_len) head = byte_len;
+         if (head > 0) {
+            tu_a5xx_emit_byte_copy_row(cmd, fill_iova + (byte_off & 3u),
+                                       row_base + byte_off, head);
+         }
+         uint32_t mid_off = byte_off + head;
+         uint32_t mid_len = byte_len - head;
+         uint32_t dwords = mid_len / 4u;
+         uint64_t dst = row_base + mid_off;
+         while (dwords > 0) {
+            uint32_t chunk = MIN2(dwords, 64u);
+            unsigned ndw = tu_a5xx_hw_emit_mem_write(tmp, dst, dword_val, chunk);
+            tu_a5xx_emit_dwords(cs, tmp, ndw);
+            dst += (uint64_t)chunk * 4u;
+            dwords -= chunk;
+         }
+         uint32_t tail = mid_len & 3u;
+         if (tail > 0) {
+            tu_a5xx_emit_byte_copy_row(cmd, fill_iova,
+                                       row_base + mid_off + (mid_len & ~3u), tail);
+         }
+      } else {
+         /* Align start/len to 4 bytes */
+         uint32_t dwords = (byte_len + 3u) / 4u;
+         uint64_t dst = row_base + (byte_off & ~3u);
+         while (dwords > 0) {
+            uint32_t chunk = MIN2(dwords, 64u);
+            unsigned ndw = tu_a5xx_hw_emit_mem_write(tmp, dst, dword_val, chunk);
+            tu_a5xx_emit_dwords(cs, tmp, ndw);
+            dst += (uint64_t)chunk * 4u;
+            dwords -= chunk;
+         }
       }
    }
+}
+
+static void
+tu_a5xx_clear_image_rect_cpu_dw(struct tu_cs *cs, struct tu_a5xx_image *img,
+                                int32_t x, int32_t y, int32_t w, int32_t h,
+                                uint32_t dword_val)
+{
+   tu_a5xx_clear_image_rect_cpu_dw_cmd(NULL, cs, img, x, y, w, h, dword_val);
 }
 
 static bool
@@ -3459,6 +3524,14 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
       }
    }
 
+   uint32_t ra_x = MAX2(0, pRenderPassBegin->renderArea.offset.x);
+   uint32_t ra_y = MAX2(0, pRenderPassBegin->renderArea.offset.y);
+   uint32_t ra_w = pRenderPassBegin->renderArea.extent.width;
+   uint32_t ra_h = pRenderPassBegin->renderArea.extent.height;
+   if (ra_x < fb->width && ra_x + ra_w > fb->width) ra_w = fb->width - ra_x;
+   if (ra_y < fb->height && ra_y + ra_h > fb->height) ra_h = fb->height - ra_y;
+   bool full_ra = (ra_x == 0 && ra_y == 0 && ra_w == fb->width && ra_h == fb->height);
+
    if (rp && pRenderPassBegin->pClearValues) {
       bool rt0_dirty = false;
       for (uint32_t a = 0; a < rp->attachment_count &&
@@ -3492,8 +3565,8 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
             aimg->height = fb->height;
             for (uint32_t fl = 0; fl < fb->layers; fl++) {
                aimg->iova = a_iova + (uint64_t)fl * a_stride;
-               tu_a5xx_clear_image_fmt(&cmd->cs, aimg, fb->width, fb->height,
-                                       &pRenderPassBegin->pClearValues[a].color);
+               tu_a5xx_clear_image_fmt_rect(cmd, &cmd->cs, aimg, ra_x, ra_y, ra_w, ra_h,
+                                            &pRenderPassBegin->pClearValues[a].color);
             }
             aimg->iova = saved_iova;
             aimg->pitch = saved_pitch;
@@ -3516,8 +3589,13 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
                   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
                   rt0_dirty = true;
                }
-               ndw = tu_a5xx_hw_emit_clear_mrt0(tmp, fb->width, fb->height, rgba,
-                                                cmd->device->global_bo->iova);
+               if (full_ra) {
+                  ndw = tu_a5xx_hw_emit_clear_mrt0(tmp, fb->width, fb->height, rgba,
+                                                   cmd->device->global_bo->iova);
+               } else {
+                  ndw = tu_a5xx_hw_emit_clear_mrt0_rect(tmp, ra_x, ra_y, ra_w, ra_h,
+                                                        rgba, cmd->device->global_bo->iova);
+               }
                tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
             }
          }
@@ -3539,7 +3617,7 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
       const VkClearDepthStencilValue *ds = &pRenderPassBegin->pClearValues[depth_idx].depthStencil;
       if (dimg->format != VK_FORMAT_S8_UINT) {
          uint32_t val = tu_a5xx_pack_clear_depth_dword(dimg->format, ds->depth, ds->stencil);
-         tu_a5xx_clear_image_rect_cpu_dw(&cmd->cs, dimg, 0, 0, fb->width, fb->height, val);
+         tu_a5xx_clear_image_rect_cpu_dw_cmd(cmd, &cmd->cs, dimg, ra_x, ra_y, ra_w, ra_h, val);
       }
       if (dimg->has_separate_stencil) {
          uint32_t sb = ds->stencil & 0xffu;
@@ -6556,7 +6634,7 @@ tu_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
             }
          }
          for (uint32_t r = 0; r < rectCount; r++) {
-            tu_a5xx_clear_image_rect_cpu_dw(&cmd->cs, cimg,
+            tu_a5xx_clear_image_rect_cpu_dw_cmd(cmd, &cmd->cs, cimg,
                pRects[r].rect.offset.x, pRects[r].rect.offset.y,
                (int32_t)pRects[r].rect.extent.width,
                (int32_t)pRects[r].rect.extent.height, rgba);
@@ -6566,7 +6644,7 @@ tu_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
          const VkClearDepthStencilValue *ds = &pAttachments[a].clearValue.depthStencil;
          uint32_t val = tu_a5xx_pack_clear_depth_dword(dimg->format, ds->depth, ds->stencil);
          for (uint32_t r = 0; r < rectCount; r++) {
-            tu_a5xx_clear_image_rect_cpu_dw(&cmd->cs, dimg,
+            tu_a5xx_clear_image_rect_cpu_dw_cmd(cmd, &cmd->cs, dimg,
                pRects[r].rect.offset.x, pRects[r].rect.offset.y,
                (int32_t)pRects[r].rect.extent.width,
                (int32_t)pRects[r].rect.extent.height, val);
@@ -6590,6 +6668,15 @@ tu_a5xx_CmdClearColorImage(VkCommandBuffer commandBuffer,
    if (!img || !pColor)
       return;
    uint32_t tmp[256];
+   bool use_cpu_clear = (img->is_snorm || img->cpp != 4u ||
+                         vk_format_is_int(img->format) ||
+                         img->format == VK_FORMAT_R32_SFLOAT ||
+                         img->format == VK_FORMAT_R16G16_SFLOAT ||
+                         img->format == VK_FORMAT_R16G16_UNORM ||
+                         img->format == VK_FORMAT_R16G16_SNORM ||
+                         img->format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ||
+                         img->format == VK_FORMAT_A2R10G10B10_UNORM_PACK32 ||
+                         img->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32);
    uint32_t rgba = tu_a5xx_vk_fmt_is_srgb(img->format)
       ? tu_a5xx_pack_clear_rgba_srgb(pColor)
       : tu_a5xx_pack_clear_rgba(pColor);
@@ -6617,6 +6704,24 @@ tu_a5xx_CmdClearColorImage(VkCommandBuffer commandBuffer,
             uint64_t iova = img->iova + img->mip_offset[lvl] +
                (img->is_3d ? (uint64_t)s * img->mip_slice_size[lvl]
                            : (uint64_t)(rg->baseArrayLayer + s) * img->layer_size);
+            if (use_cpu_clear) {
+               uint64_t saved_iova = img->iova;
+               uint32_t saved_pitch = img->pitch;
+               uint32_t saved_w = img->width;
+               uint32_t saved_h = img->height;
+               img->iova = iova;
+               img->pitch = mp;
+               img->width = mw;
+               img->height = mh;
+               tu_a5xx_clear_image_fmt_rect(cmd, &cmd->cs, img, 0, 0, mw, mh, pColor);
+               img->iova = saved_iova;
+               img->pitch = saved_pitch;
+               img->width = saved_w;
+               img->height = saved_h;
+               unsigned cndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+               tu_a5xx_emit_dwords(&cmd->cs, tmp, cndw);
+               continue;
+            }
             unsigned ndw = tu_a5xx_hw_emit_sysmem_prep(
                tmp, cmd->device->physical_device->info->num_sp_cores,
                mw, mh, iova, mp, msz, img->is_bgra);
