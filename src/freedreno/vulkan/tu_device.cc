@@ -4584,7 +4584,7 @@ tu_GetMemoryFdKHR(VkDevice _device,
 
    *pFd = prime_fd;
 
-   if (memory->image) {
+   if (memory->image && device->physical_device->info->chip != A5XX) {
       struct fdl_layout *l = &memory->image->layout[0];
       uint64_t modifier;
       if (l->ubwc) {
@@ -4599,6 +4599,11 @@ tu_GetMemoryFdKHR(VkDevice _device,
       }
       struct fdl_metadata metadata = {
          .modifier = modifier,
+      };
+      tu_bo_set_metadata(device, memory->bo, &metadata, sizeof(metadata));
+   } else if (memory->image) {
+      struct fdl_metadata metadata = {
+         .modifier = DRM_FORMAT_MOD_LINEAR,
       };
       tu_bo_set_metadata(device, memory->bo, &metadata, sizeof(metadata));
    }
