@@ -1793,7 +1793,7 @@ tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
             tex_depth = img->depth >> lvl;
             if (!tex_depth) tex_depth = 1u;
             arr_pitch = img->mip_slice_size[lvl];
-            min_layersz = img->mip_slice_size[img->mip_levels - 1u];
+            min_layersz = MIN2(arr_pitch, img->mip_slice_size[img->mip_levels - 1u]);
             break;
          default:
             tex_type = 1; /* A5XX_TEX_2D */
