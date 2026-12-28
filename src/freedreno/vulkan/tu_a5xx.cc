@@ -1607,8 +1607,10 @@ tu_a5xx_emit_storage_images(struct tu_cs *cs,
    }
 }
 
-static VKAPI_ATTR VkResult VKAPI_CALL
-tu_a5xx_CreateComputePipelines(VkDevice _device,
+static simple_mtx_t tu_a5xx_compile_mtx = SIMPLE_MTX_INITIALIZER;
+
+static VkResult
+tu_a5xx_CreateComputePipelines_locked(VkDevice _device,
                                VkPipelineCache pipelineCache,
                                uint32_t count,
                                const VkComputePipelineCreateInfo *pCreateInfos,
@@ -2491,8 +2493,8 @@ tu_a5xx_DestroyFramebuffer(VkDevice _device, VkFramebuffer _fb,
    vk_free2(&device->vk.alloc, pAllocator, fb);
 }
 
-static VKAPI_ATTR VkResult VKAPI_CALL
-tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
+static VkResult
+tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
                                 VkPipelineCache pipelineCache,
                                 uint32_t count,
                                 const VkGraphicsPipelineCreateInfo *pCreateInfos,
@@ -7279,6 +7281,36 @@ tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
 /* -------------------------------------------------------------------------
  * Dispatch & device lifecycle
  * ------------------------------------------------------------------------- */
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+tu_a5xx_CreateComputePipelines(VkDevice _device,
+                               VkPipelineCache pipelineCache,
+                               uint32_t count,
+                               const VkComputePipelineCreateInfo *pCreateInfos,
+                               const VkAllocationCallbacks *pAllocator,
+                               VkPipeline *pPipelines)
+{
+   simple_mtx_lock(&tu_a5xx_compile_mtx);
+   VkResult res = tu_a5xx_CreateComputePipelines_locked(
+      _device, pipelineCache, count, pCreateInfos, pAllocator, pPipelines);
+   simple_mtx_unlock(&tu_a5xx_compile_mtx);
+   return res;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
+                                VkPipelineCache pipelineCache,
+                                uint32_t count,
+                                const VkGraphicsPipelineCreateInfo *pCreateInfos,
+                                const VkAllocationCallbacks *pAllocator,
+                                VkPipeline *pPipelines)
+{
+   simple_mtx_lock(&tu_a5xx_compile_mtx);
+   VkResult res = tu_a5xx_CreateGraphicsPipelines_locked(
+      _device, pipelineCache, count, pCreateInfos, pAllocator, pPipelines);
+   simple_mtx_unlock(&tu_a5xx_compile_mtx);
+   return res;
+}
 
 void
 tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
