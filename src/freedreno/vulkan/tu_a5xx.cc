@@ -215,6 +215,7 @@ struct tu_a5xx_framebuffer {
    struct vk_object_base base;
    uint32_t width;
    uint32_t height;
+   uint32_t layers;
    uint32_t attachment_count;
    struct tu_a5xx_image_view *attachments[8];
 };
@@ -2339,6 +2340,7 @@ tu_a5xx_CreateFramebuffer(VkDevice _device,
    vk_object_base_init(&device->vk, &fb->base, VK_OBJECT_TYPE_FRAMEBUFFER);
    fb->width = pCreateInfo->width;
    fb->height = pCreateInfo->height;
+   fb->layers = pCreateInfo->layers ? pCreateInfo->layers : 1u;
    fb->attachment_count = MIN2(pCreateInfo->attachmentCount, 8u);
    for (uint32_t i = 0; i < fb->attachment_count; i++) {
       VK_FROM_HANDLE(tu_a5xx_image_view, iv, pCreateInfo->pAttachments[i]);
@@ -3079,10 +3081,11 @@ tu_a5xx_clear_image_fmt(struct tu_cs *cs, struct tu_a5xx_image *img,
       tu_a5xx_clear_image_rect_cpu_dw(cs, img, 0, 0, (int32_t)w, (int32_t)h, dw[0]);
       return;
    }
+   uint32_t nsamp = img->samples > 1u ? img->samples : 1u;
    uint32_t tmp[4];
    for (uint32_t y = 0; y < h; y++) {
       uint64_t row = img->iova + (uint64_t)y * img->pitch;
-      for (uint32_t x = 0; x < w; x++) {
+      for (uint32_t x = 0; x < w * nsamp; x++) {
          uint64_t px = row + (uint64_t)x * (ndw_px * 4u);
          for (uint32_t k = 0; k < ndw_px; k++) {
             unsigned ndw = tu_a5xx_hw_emit_mem_write(tmp, px + k * 4u, dw[k], 1);
@@ -3119,9 +3122,10 @@ tu_a5xx_clear_image_rect_cpu_dw(struct tu_cs *cs, struct tu_a5xx_image *img,
       }
       return;
    }
+   uint32_t eff_cpp = img->cpp * (img->samples > 1u ? img->samples : 1u);
    for (int32_t row = y; row < y + h; row++) {
-      uint32_t byte_off = (uint32_t)x * img->cpp;
-      uint32_t byte_len = (uint32_t)w * img->cpp;
+      uint32_t byte_off = (uint32_t)x * eff_cpp;
+      uint32_t byte_len = (uint32_t)w * eff_cpp;
       /* Align start/len to 4 bytes */
       uint32_t dwords = (byte_len + 3u) / 4u;
       uint64_t dst = img->iova + (uint64_t)row * img->pitch + (byte_off & ~3u);
@@ -3460,17 +3464,48 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
           cimg->format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ||
           cimg->format == VK_FORMAT_A2R10G10B10_UNORM_PACK32 ||
           cimg->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32) {
-         tu_a5xx_clear_image_fmt(&cmd->cs, cimg, fb->width, fb->height,
-                                 &pRenderPassBegin->pClearValues[color_idx].color);
+         uint64_t saved_iova = cimg->iova;
+         uint32_t saved_pitch = cimg->pitch;
+         uint32_t saved_w = cimg->width;
+         uint32_t saved_h = cimg->height;
+         cimg->pitch = c_pitch;
+         cimg->width = fb->width;
+         cimg->height = fb->height;
+         for (uint32_t fl = 0; fl < fb->layers; fl++) {
+            cimg->iova = c_iova + (uint64_t)fl * cimg->layer_size;
+            tu_a5xx_clear_image_fmt(&cmd->cs, cimg, fb->width, fb->height,
+                                    &pRenderPassBegin->pClearValues[color_idx].color);
+         }
+         cimg->iova = saved_iova;
+         cimg->pitch = saved_pitch;
+         cimg->width = saved_w;
+         cimg->height = saved_h;
          ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       } else {
          uint32_t rgba = tu_a5xx_vk_fmt_is_srgb(cimg->format)
             ? tu_a5xx_pack_clear_rgba_srgb(&pRenderPassBegin->pClearValues[color_idx].color)
             : tu_a5xx_pack_clear_rgba(&pRenderPassBegin->pClearValues[color_idx].color);
-         ndw = tu_a5xx_hw_emit_clear_mrt0(tmp, fb->width, fb->height, rgba,
-                                          cmd->device->global_bo->iova);
-         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         uint32_t rb_fmt_clr = 0, swap_clr = 0;
+         tu_a5xx_hw_vk_to_rb_fmt((uint32_t)cimg->format, &rb_fmt_clr, &swap_clr);
+         for (uint32_t fl = 0; fl < fb->layers; fl++) {
+            uint64_t liova = c_iova + (uint64_t)fl * cimg->layer_size;
+            if (fl > 0) {
+               ndw = tu_a5xx_hw_emit_color_rt0(tmp, rb_fmt_clr, swap_clr,
+                                               tu_a5xx_vk_fmt_is_srgb(cimg->format),
+                                               liova, c_pitch, cimg->size);
+               tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+            }
+            ndw = tu_a5xx_hw_emit_clear_mrt0(tmp, fb->width, fb->height, rgba,
+                                             cmd->device->global_bo->iova);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         }
+         if (fb->layers > 1u) {
+            ndw = tu_a5xx_hw_emit_color_rt0(tmp, rb_fmt_clr, swap_clr,
+                                            tu_a5xx_vk_fmt_is_srgb(cimg->format),
+                                            c_iova, c_pitch, cimg->size);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         }
       }
    }
 
