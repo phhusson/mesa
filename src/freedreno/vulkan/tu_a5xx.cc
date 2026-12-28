@@ -5,6 +5,7 @@
 
 #include "tu_a5xx.h"
 #include "tu_wsi.h"
+#include "util/format_rgb9e5.h"
 #include "tu_a5xx_hw.h"
 
 #include "tu_buffer.h"
@@ -625,7 +626,9 @@ tu_a5xx_BeginCommandBuffer(VkCommandBuffer commandBuffer,
    VkResult res = tu_a5xx_orig_BeginCommandBuffer(commandBuffer, pBeginInfo);
    if (res != VK_SUCCESS)
       return res;
-   if (pBeginInfo &&
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   if (cmd->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY &&
+       pBeginInfo &&
        (pBeginInfo->flags & VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT) &&
        pBeginInfo->pInheritanceInfo) {
       const VkCommandBufferInheritanceInfo *inh = pBeginInfo->pInheritanceInfo;
@@ -2966,6 +2969,8 @@ tu_a5xx_clear_image_fmt_rect(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
    }
    case VK_FORMAT_R8G8B8A8_UINT:
    case VK_FORMAT_R8G8B8A8_SINT:
+   case VK_FORMAT_A8B8G8R8_UINT_PACK32:
+   case VK_FORMAT_A8B8G8R8_SINT_PACK32:
       dw[0] = (c->uint32[0] & 0xffu) | ((c->uint32[1] & 0xffu) << 8) |
               ((c->uint32[2] & 0xffu) << 16) | ((c->uint32[3] & 0xffu) << 24);
       break;
@@ -3078,6 +3083,18 @@ tu_a5xx_clear_image_fmt_rect(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
               ((uint32_t)(CLAMP(r, 0.f, 1.f) * 1023.f + 0.5f) << 20) |
               ((uint32_t)(CLAMP(a, 0.f, 1.f) * 3.f + 0.5f) << 30);
       break;
+   case VK_FORMAT_B5G6R5_UNORM_PACK16: {
+      uint32_t p = (uint32_t)(CLAMP(r, 0.f, 1.f) * 31.f + 0.5f) |
+                   ((uint32_t)(CLAMP(g, 0.f, 1.f) * 63.f + 0.5f) << 5) |
+                   ((uint32_t)(CLAMP(b, 0.f, 1.f) * 31.f + 0.5f) << 11);
+      dw[0] = p | (p << 16);
+      break;
+   }
+   case VK_FORMAT_E5B9G9R9_UFLOAT_PACK32: {
+      float rgb[3] = { r, g, b };
+      dw[0] = float3_to_rgb9e5(rgb);
+      break;
+   }
    case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
       dw[0] = tu_a5xx_f32_to_uf11(r) |
               (tu_a5xx_f32_to_uf11(g) << 11) |
@@ -3161,15 +3178,18 @@ tu_a5xx_clear_image_fmt_rect(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
       return;
    }
    uint32_t nsamp = img->samples > 1u ? img->samples : 1u;
-   uint32_t tmp[4];
+   uint32_t tmp[3 + 64];
+   uint32_t max_px_pkt = 64u / ndw_px;
    for (uint32_t y = ry; y < ry + h; y++) {
       uint64_t row = img->iova + (uint64_t)y * img->pitch;
-      for (uint32_t x = rx * nsamp; x < (rx + w) * nsamp; x++) {
-         uint64_t px = row + (uint64_t)x * (ndw_px * 4u);
-         for (uint32_t k = 0; k < ndw_px; k++) {
-            unsigned ndw = tu_a5xx_hw_emit_mem_write(tmp, px + k * 4u, dw[k], 1);
-            tu_a5xx_emit_dwords(cs, tmp, ndw);
-         }
+      uint32_t rem = w * nsamp;
+      uint64_t px = row + (uint64_t)(rx * nsamp) * (ndw_px * 4u);
+      while (rem > 0) {
+         uint32_t cnt = MIN2(rem, max_px_pkt);
+         unsigned ndw = tu_a5xx_hw_emit_mem_write_pattern(tmp, px, dw, ndw_px, cnt);
+         tu_a5xx_emit_dwords(cs, tmp, ndw);
+         px += (uint64_t)cnt * (ndw_px * 4u);
+         rem -= cnt;
       }
    }
 }
@@ -6778,7 +6798,8 @@ tu_a5xx_CmdClearColorImage(VkCommandBuffer commandBuffer,
                          img->format == VK_FORMAT_R16G16_SNORM ||
                          img->format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ||
                          img->format == VK_FORMAT_A2R10G10B10_UNORM_PACK32 ||
-                         img->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32);
+                         img->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 ||
+                         img->format == VK_FORMAT_E5B9G9R9_UFLOAT_PACK32);
    uint32_t rgba = tu_a5xx_vk_fmt_is_srgb(img->format)
       ? tu_a5xx_pack_clear_rgba_srgb(pColor)
       : tu_a5xx_pack_clear_rgba(pColor);

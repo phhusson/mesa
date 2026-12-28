@@ -144,6 +144,22 @@ tu_a5xx_hw_emit_mem_write(uint32_t *out, uint64_t dst_addr,
 }
 
 extern "C" unsigned
+tu_a5xx_hw_emit_mem_write_pattern(uint32_t *out, uint64_t dst_addr,
+                                  const uint32_t *pat, uint32_t pat_dwords,
+                                  uint32_t repeat_count)
+{
+   uint32_t *p = out;
+   uint32_t total = pat_dwords * repeat_count;
+   emit_pkt7(&p, CP_MEM_WRITE, 2 + total);
+   *p++ = (uint32_t)(dst_addr & 0xffffffffu);
+   *p++ = (uint32_t)(dst_addr >> 32);
+   for (uint32_t r = 0; r < repeat_count; r++)
+      for (uint32_t k = 0; k < pat_dwords; k++)
+         *p++ = pat[k];
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
 tu_a5xx_hw_emit_mem_to_mem(uint32_t *out, uint64_t dst_addr,
                            uint64_t src_addr)
 {
