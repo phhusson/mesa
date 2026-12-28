@@ -1891,10 +1891,19 @@ tu_a5xx_emit_storage_images(struct tu_cs *cs,
          if (m->image_to_tex[idx] != UAV_INVALID)
             tex_slot = m->image_to_tex[idx] + m->tex_base;
          uint32_t ssbo_slot = v->num_ssbos + idx;
+         uint32_t st_depth = img->is_3d ? MAX2(1u, img->depth >> iv->base_mip_level)
+                                        : MAX2(1u, iv->layer_count);
+         uint32_t st_arr_pitch = img->is_3d ? img->mip_slice_size[iv->base_mip_level]
+                                            : (img->layer_size ? img->layer_size : img->size);
+         uint32_t st_pitch = img->mip_pitch[iv->base_mip_level]
+                                ? img->mip_pitch[iv->base_mip_level] : img->pitch;
+         uint64_t st_iova = img->iova + img->mip_offset[iv->base_mip_level];
          unsigned ndw = tu_a5xx_hw_emit_storage_image(
             tmp, ssbo_slot, tex_slot, is_fs, (uint32_t)img->format,
-            img->width, img->height, 1, img->pitch, img->size,
-            img->cpp, img->iova);
+            MAX2(1u, img->width >> iv->base_mip_level),
+            MAX2(1u, img->height >> iv->base_mip_level),
+            st_depth, st_pitch, st_arr_pitch,
+            img->cpp, st_iova, img->is_3d);
          tu_a5xx_emit_dwords(cs, tmp, ndw);
       }
    }
@@ -7214,6 +7223,55 @@ tu_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
       }
       if ((pAttachments[a].aspectMask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) && dimg) {
          const VkClearDepthStencilValue *ds = &pAttachments[a].clearValue.depthStencil;
+         if ((pAttachments[a].aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) &&
+             dimg->has_separate_stencil) {
+            uint32_t sb = ds->stencil & 0xffu;
+            uint32_t sval = sb | (sb << 8) | (sb << 16) | (sb << 24);
+            for (uint32_t r = 0; r < rectCount; r++) {
+               int32_t rx = pRects[r].rect.offset.x;
+               int32_t ry = pRects[r].rect.offset.y;
+               int32_t rw = (int32_t)pRects[r].rect.extent.width;
+               int32_t rh = (int32_t)pRects[r].rect.extent.height;
+               if (rx < 0) { rw += rx; rx = 0; }
+               if (ry < 0) { rh += ry; ry = 0; }
+               if (rx + rw > (int32_t)dimg->width) rw = (int32_t)dimg->width - rx;
+               if (ry + rh > (int32_t)dimg->height) rh = (int32_t)dimg->height - ry;
+               if (rw <= 0 || rh <= 0)
+                  continue;
+               uint32_t layers = pRects[r].layerCount ? pRects[r].layerCount : 1u;
+               for (uint32_t l = 0; l < layers; l++) {
+                  uint32_t al = pRects[r].baseArrayLayer + l;
+                  if (al >= dimg->array_layers)
+                     break;
+                  uint64_t sbase = dimg->stencil_iova +
+                                   (uint64_t)al * dimg->stencil_layer_size;
+                  for (int32_t y = ry; y < ry + rh; y++) {
+                     uint64_t row_addr = sbase + (uint64_t)y * dimg->stencil_pitch + (uint32_t)rx;
+                     uint32_t rem = (uint32_t)rw;
+                     while (rem >= 4u && (row_addr & 3u) == 0) {
+                        uint32_t chunk = MIN2(rem / 4u, 64u);
+                        uint32_t ctmp[2 + 64];
+                        unsigned cndw = tu_a5xx_hw_emit_mem_write(ctmp, row_addr, sval, chunk);
+                        tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
+                        row_addr += (uint64_t)chunk * 4u;
+                        rem -= chunk * 4u;
+                     }
+                     while (rem > 0) {
+                        uint64_t fill_iova = tu_a5xx_get_staging_iova(cmd->device, 4u);
+                        uint32_t ctmp[4];
+                        unsigned cndw = tu_a5xx_hw_emit_mem_write(ctmp, fill_iova, sval, 1u);
+                        tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
+                        tu_a5xx_emit_byte_copy_row(cmd, fill_iova, row_addr, 1u);
+                        row_addr++;
+                        rem--;
+                     }
+                  }
+               }
+            }
+            if (!(pAttachments[a].aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) ||
+                dimg->format == VK_FORMAT_S8_UINT)
+               continue;
+         }
          uint32_t val = tu_a5xx_pack_clear_depth_dword(dimg->format, ds->depth, ds->stencil);
          uint32_t zs_mask = 0;
          if (pAttachments[a].aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT)

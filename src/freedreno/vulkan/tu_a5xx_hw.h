@@ -323,7 +323,8 @@ unsigned tu_a5xx_hw_emit_storage_image(uint32_t *out,
                                        uint32_t pitch,
                                        uint32_t array_pitch,
                                        uint32_t cpp,
-                                       uint64_t iova);
+                                       uint64_t iova,
+                                       bool is_3d);
 
 /* Emit a 2D hardware blit (used to untile/tile A5xx depth buffers between
  * TILE5_3/TILE5_2 and TILE5_LINEAR). Restores preamble mode regs afterward.

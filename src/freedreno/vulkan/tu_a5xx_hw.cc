@@ -2402,7 +2402,8 @@ tu_a5xx_hw_emit_storage_image(uint32_t *out,
                               uint32_t pitch,
                               uint32_t array_pitch,
                               uint32_t cpp,
-                              uint64_t iova)
+                              uint64_t iova,
+                              bool is_3d)
 {
    uint32_t *p = out;
    uint32_t fmt = 0, swap = WZYX, swiz = 0;
@@ -2447,10 +2448,11 @@ tu_a5xx_hw_emit_storage_image(uint32_t *out,
              (srgb ? A5XX_TEX_CONST_0_SRGB : 0);
       *p++ = A5XX_TEX_CONST_1_WIDTH(width) |
              A5XX_TEX_CONST_1_HEIGHT(height);
-      *p++ = A5XX_TEX_CONST_2_TYPE(A5XX_TEX_2D) |
+      *p++ = A5XX_TEX_CONST_2_TYPE(is_3d ? A5XX_TEX_3D : A5XX_TEX_2D) |
              A5XX_TEX_CONST_2_PITCHALIGN(0) |
              A5XX_TEX_CONST_2_PITCH(pitch);
-      *p++ = A5XX_TEX_CONST_3_ARRAY_PITCH(aligned_array_pitch);
+      *p++ = A5XX_TEX_CONST_3_ARRAY_PITCH(aligned_array_pitch) |
+             (is_3d ? A5XX_TEX_CONST_3_MIN_LAYERSZ(aligned_array_pitch) : 0);
       *p++ = (uint32_t)(iova & 0xffffffffu);
       *p++ = (uint32_t)(iova >> 32) | A5XX_TEX_CONST_5_DEPTH(depth);
       *p++ = 0;
