@@ -2191,7 +2191,8 @@ tu_a5xx_CreateImage(VkDevice _device,
       img->mip_slice_size[0] = img->size;
    }
    img->is_bgra = (img->format == VK_FORMAT_B8G8R8A8_UNORM ||
-                   img->format == VK_FORMAT_B8G8R8A8_SRGB);
+                   img->format == VK_FORMAT_B8G8R8A8_SRGB ||
+                   img->format == VK_FORMAT_B8G8R8A8_SNORM);
    img->is_snorm = vk_format_is_snorm(img->format);
    if (img->format == VK_FORMAT_D32_SFLOAT_S8_UINT) {
       img->stencil_offset = ALIGN_POT(img->size, 4096u);
@@ -2994,6 +2995,10 @@ tu_a5xx_clear_image_fmt_rect(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
    case VK_FORMAT_A2B10G10R10_UINT_PACK32:
       dw[0] = (c->uint32[0] & 0x3ffu) | ((c->uint32[1] & 0x3ffu) << 10) |
               ((c->uint32[2] & 0x3ffu) << 20) | ((c->uint32[3] & 0x3u) << 30);
+      break;
+   case VK_FORMAT_A2R10G10B10_UINT_PACK32:
+      dw[0] = (c->uint32[2] & 0x3ffu) | ((c->uint32[1] & 0x3ffu) << 10) |
+              ((c->uint32[0] & 0x3ffu) << 20) | ((c->uint32[3] & 0x3u) << 30);
       break;
    case VK_FORMAT_R16G16B16A16_SFLOAT:
       dw[0] = (uint32_t)tu_a5xx_f32_to_f16(r) | ((uint32_t)tu_a5xx_f32_to_f16(g) << 16);
