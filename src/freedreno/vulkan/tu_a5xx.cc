@@ -174,6 +174,10 @@ struct tu_a5xx_image {
    uint32_t stencil_offset;
    uint32_t stencil_pitch;
    uint32_t stencil_size;
+   uint32_t stencil_layer_size;
+   uint32_t stencil_pitch_align;
+   uint32_t stencil_mip_offset[16];
+   uint32_t stencil_mip_pitch[16];
    VkExternalMemoryHandleTypeFlags external_handle_types;
    bool has_separate_stencil;
    bool is_bgra;
@@ -1809,12 +1813,16 @@ tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
          uint32_t cb = (uint32_t)iv->components.b;
          uint32_t ca = (uint32_t)iv->components.a;
          if (iv->aspect_mask == VK_IMAGE_ASPECT_STENCIL_BIT) {
-            if (img->has_separate_stencil) {
+            if (img->format == VK_FORMAT_S8_UINT) {
                sfmt = (uint32_t)VK_FORMAT_R8_UINT;
-               iova = img->stencil_iova + (uint64_t)base_layer * img->stencil_size;
-               spitch = img->stencil_pitch;
-               arr_pitch = img->stencil_size;
-               spa = 0;
+               sis_depth = false;
+            } else if (img->format == VK_FORMAT_D32_SFLOAT_S8_UINT) {
+               sfmt = (uint32_t)VK_FORMAT_R8_UINT;
+               iova = img->stencil_iova + img->stencil_mip_offset[lvl] +
+                      (uint64_t)base_layer * img->stencil_layer_size;
+               spitch = img->stencil_mip_pitch[lvl];
+               arr_pitch = img->stencil_layer_size;
+               spa = img->stencil_pitch_align;
                sis_depth = false;
             } else if (img->format == VK_FORMAT_D24_UNORM_S8_UINT) {
                sfmt = (uint32_t)VK_FORMAT_R8G8B8A8_UINT;
@@ -2558,13 +2566,42 @@ tu_a5xx_CreateImage(VkDevice _device,
    img->is_snorm = vk_format_is_snorm(img->format);
    if (img->format == VK_FORMAT_D32_SFLOAT_S8_UINT) {
       img->stencil_offset = ALIGN_POT(img->size, 4096u);
-      img->stencil_pitch = ALIGN_POT(img->width, 128u);
-      img->stencil_size = img->stencil_pitch * ALIGN_POT(img->height, 32u);
+      if (img->mip_levels > 1u || img->array_layers > 1u) {
+         uint32_t pa_bytes = 64u;
+         uint32_t pitch0 = ALIGN_POT(img->width, pa_bytes);
+         uint32_t running = 0;
+         img->stencil_pitch_align = 0;
+         for (uint32_t l = 0; l < img->mip_levels; l++) {
+            uint32_t lp = ALIGN_POT(MAX2(1u, pitch0 >> l), pa_bytes);
+            uint32_t lh = MAX2(1u, img->height >> l);
+            if (l == img->mip_levels - 1u)
+               lh = ALIGN_POT(lh, 32u);
+            img->stencil_mip_offset[l] = running;
+            img->stencil_mip_pitch[l] = lp;
+            running += lh * lp;
+         }
+         img->stencil_pitch = img->stencil_mip_pitch[0];
+         img->stencil_layer_size = ALIGN_POT(running, 4096u);
+         img->stencil_size = img->stencil_layer_size * img->array_layers;
+      } else {
+         img->stencil_pitch_align = 0;
+         img->stencil_pitch = ALIGN_POT(img->width, 128u);
+         img->stencil_size = img->stencil_pitch * ALIGN_POT(img->height, 32u);
+         img->stencil_layer_size = ALIGN_POT(img->stencil_size, 4096u);
+         img->stencil_mip_offset[0] = 0;
+         img->stencil_mip_pitch[0] = img->stencil_pitch;
+      }
       img->size = img->stencil_offset + img->stencil_size;
    } else if (img->format == VK_FORMAT_S8_UINT) {
       img->stencil_offset = 0;
       img->stencil_pitch = img->pitch;
-      img->stencil_size = img->size;
+      img->stencil_size = img->layer_size;
+      img->stencil_layer_size = img->layer_size;
+      img->stencil_pitch_align = img->pitch_align;
+      for (uint32_t l = 0; l < img->mip_levels; l++) {
+         img->stencil_mip_offset[l] = img->mip_offset[l];
+         img->stencil_mip_pitch[l] = img->mip_pitch[l];
+      }
    }
    *pImage = tu_a5xx_image_to_handle(img);
    return VK_SUCCESS;
@@ -5918,6 +5955,7 @@ static void
 tu_a5xx_copy_buf_to_d24s8_stencil(struct tu_cmd_buffer *cmd,
                                   uint64_t src_iova, uint32_t src_pitch,
                                   const struct tu_a5xx_image *dst,
+                                  uint32_t lvl, uint32_t layer,
                                   int32_t dx, int32_t dy, uint32_t w, uint32_t h);
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -5945,14 +5983,24 @@ tu_a5xx_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
       if (dst->format == VK_FORMAT_D24_UNORM_S8_UINT &&
           rg->imageSubresource.aspectMask == VK_IMAGE_ASPECT_STENCIL_BIT) {
          uint32_t row_len = rg->bufferRowLength ? rg->bufferRowLength : rg->imageExtent.width;
-         tu_a5xx_copy_buf_to_d24s8_stencil(
-            cmd, src->vk.device_address + rg->bufferOffset, row_len,
-            dst, rg->imageOffset.x, rg->imageOffset.y,
-            rg->imageExtent.width, rg->imageExtent.height);
+         uint32_t img_h = rg->bufferImageHeight ? rg->bufferImageHeight : rg->imageExtent.height;
+         uint32_t src_slice = row_len * img_h;
+         uint32_t max_layers = (dst->array_layers > rg->imageSubresource.baseArrayLayer)
+            ? dst->array_layers - rg->imageSubresource.baseArrayLayer : 0u;
+         uint32_t layers = rg->imageSubresource.layerCount == VK_REMAINING_ARRAY_LAYERS
+            ? max_layers
+            : MIN2(rg->imageSubresource.layerCount ? rg->imageSubresource.layerCount : 1u, max_layers);
+         for (uint32_t layer = 0; layer < layers; layer++) {
+            tu_a5xx_copy_buf_to_d24s8_stencil(
+               cmd, src->vk.device_address + rg->bufferOffset + (uint64_t)layer * src_slice,
+               row_len, dst, lvl, rg->imageSubresource.baseArrayLayer + layer,
+               rg->imageOffset.x, rg->imageOffset.y,
+               rg->imageExtent.width, rg->imageExtent.height);
+         }
          continue;
       }
       uint32_t dcpp = copy_stencil ? 1u : dst->cpp;
-      uint32_t dpitch = copy_stencil ? dst->stencil_pitch : dst->mip_pitch[lvl];
+      uint32_t dpitch = copy_stencil ? dst->stencil_mip_pitch[lvl] : dst->mip_pitch[lvl];
       uint32_t row_len = rg->bufferRowLength ? rg->bufferRowLength : rg->imageExtent.width;
       uint32_t img_h = rg->bufferImageHeight ? rg->bufferImageHeight : rg->imageExtent.height;
       uint32_t row_len_blks = DIV_ROUND_UP(row_len, dst->block_w);
@@ -5975,7 +6023,8 @@ tu_a5xx_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
             continue;
          for (uint32_t z = 0; z < depths; z++) {
             uint64_t da_base = copy_stencil
-               ? dst->stencil_iova
+               ? (dst->stencil_iova + dst->stencil_mip_offset[lvl] +
+                  (uint64_t)al * dst->stencil_layer_size)
                : (dst->iova + dst->mip_offset[lvl] +
                   (dst->is_3d ? (uint64_t)(rg->imageOffset.z + z) * dst->mip_slice_size[lvl]
                               : (uint64_t)al * dst->layer_size));
@@ -6590,6 +6639,7 @@ static void
 tu_a5xx_copy_buf_to_d24s8_stencil(struct tu_cmd_buffer *cmd,
                                   uint64_t src_iova, uint32_t src_pitch,
                                   const struct tu_a5xx_image *dst,
+                                  uint32_t lvl, uint32_t layer,
                                   int32_t dx, int32_t dy, uint32_t w, uint32_t h)
 {
    if (w == 0 || h == 0 || (w & 3u) != 0 || (src_iova & 3u) != 0)
@@ -6611,11 +6661,14 @@ tu_a5xx_copy_buf_to_d24s8_stencil(struct tu_cmd_buffer *cmd,
       tu_a5xx_emit_dwords(&cmd->cs, const_buf, cndw);
    }
 
+   uint64_t dst_base = dst->iova + dst->mip_offset[lvl] +
+                       (uint64_t)layer * dst->layer_size;
+   uint32_t dst_pitch = dst->mip_pitch[lvl];
    uint32_t num_dw = w / 4u;
    for (uint32_t y = 0; y < h; y++) {
       uint64_t saddrs[2] = {
          src_iova + (uint64_t)y * src_pitch,
-         dst->iova + (uint64_t)(dy + y) * dst->pitch + (uint64_t)dx * 4u,
+         dst_base + (uint64_t)(dy + y) * dst_pitch + (uint64_t)dx * 4u,
       };
       uint32_t ssizes[2] = { w, w * 4u };
       ndw = tu_a5xx_hw_emit_cs_ssbos(tmp, 2, saddrs, ssizes);
@@ -7004,14 +7057,24 @@ tu_a5xx_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
       if (dst->format == VK_FORMAT_D24_UNORM_S8_UINT &&
           rg->imageSubresource.aspectMask == VK_IMAGE_ASPECT_STENCIL_BIT) {
          uint32_t row_len = rg->bufferRowLength ? rg->bufferRowLength : rg->imageExtent.width;
-         tu_a5xx_copy_buf_to_d24s8_stencil(
-            cmd, src->vk.device_address + rg->bufferOffset, row_len,
-            dst, rg->imageOffset.x, rg->imageOffset.y,
-            rg->imageExtent.width, rg->imageExtent.height);
+         uint32_t img_h = rg->bufferImageHeight ? rg->bufferImageHeight : rg->imageExtent.height;
+         uint32_t src_slice = row_len * img_h;
+         uint32_t max_layers = (dst->array_layers > rg->imageSubresource.baseArrayLayer)
+            ? dst->array_layers - rg->imageSubresource.baseArrayLayer : 0u;
+         uint32_t layers = rg->imageSubresource.layerCount == VK_REMAINING_ARRAY_LAYERS
+            ? max_layers
+            : MIN2(rg->imageSubresource.layerCount ? rg->imageSubresource.layerCount : 1u, max_layers);
+         for (uint32_t layer = 0; layer < layers; layer++) {
+            tu_a5xx_copy_buf_to_d24s8_stencil(
+               cmd, src->vk.device_address + rg->bufferOffset + (uint64_t)layer * src_slice,
+               row_len, dst, lvl, rg->imageSubresource.baseArrayLayer + layer,
+               rg->imageOffset.x, rg->imageOffset.y,
+               rg->imageExtent.width, rg->imageExtent.height);
+         }
          continue;
       }
       uint32_t dcpp = copy_stencil ? 1u : dst->cpp;
-      uint32_t dpitch = copy_stencil ? dst->stencil_pitch : dst->mip_pitch[lvl];
+      uint32_t dpitch = copy_stencil ? dst->stencil_mip_pitch[lvl] : dst->mip_pitch[lvl];
       uint32_t row_len = rg->bufferRowLength ? rg->bufferRowLength : rg->imageExtent.width;
       uint32_t img_h = rg->bufferImageHeight ? rg->bufferImageHeight : rg->imageExtent.height;
       uint32_t row_len_blks = DIV_ROUND_UP(row_len, dst->block_w);
@@ -7034,7 +7097,8 @@ tu_a5xx_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
             continue;
          for (uint32_t z = 0; z < depths; z++) {
             uint64_t da_base = copy_stencil
-               ? dst->stencil_iova
+               ? (dst->stencil_iova + dst->stencil_mip_offset[lvl] +
+                  (uint64_t)al * dst->stencil_layer_size)
                : (dst->iova + dst->mip_offset[lvl] +
                   (dst->is_3d ? (uint64_t)(rg->imageOffset.z + z) * dst->mip_slice_size[lvl]
                               : (uint64_t)al * dst->layer_size));
