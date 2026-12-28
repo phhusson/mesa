@@ -357,7 +357,7 @@ get_device_extensions(const struct tu_physical_device *device,
       .EXT_graphics_pipeline_library = true,
       .EXT_hdr_metadata = true,
       .EXT_host_image_copy = true,
-      .EXT_host_query_reset = true,
+      .EXT_host_query_reset = device->info->chip != A5XX,
       .EXT_image_2d_view_of_3d = true,
       .EXT_image_compression_control = true,
 #ifdef TU_USE_WSI_PLATFORM
@@ -571,7 +571,7 @@ tu_get_features(struct tu_physical_device *pdevice,
    features->uniformBufferStandardLayout         = true;
    features->shaderSubgroupExtendedTypes         = true;
    features->separateDepthStencilLayouts         = true;
-   features->hostQueryReset                      = true;
+   features->hostQueryReset                      = pdevice->info->chip != A5XX;
    features->timelineSemaphore                   = true;
    features->bufferDeviceAddress                 = true;
    features->bufferDeviceAddressCaptureReplay    = pdevice->has_set_iova;
