@@ -708,6 +708,53 @@ tu_a5xx_EndCommandBuffer(VkCommandBuffer commandBuffer)
 }
 
 static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetEvent(VkCommandBuffer commandBuffer, VkEvent event,
+                    VkPipelineStageFlags stageMask)
+{
+   (void)commandBuffer; (void)event; (void)stageMask;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdResetEvent(VkCommandBuffer commandBuffer, VkEvent event,
+                      VkPipelineStageFlags stageMask)
+{
+   (void)commandBuffer; (void)event; (void)stageMask;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdWaitEvents(VkCommandBuffer commandBuffer,
+                      uint32_t eventCount, const VkEvent *pEvents,
+                      VkPipelineStageFlags srcStageMask,
+                      VkPipelineStageFlags dstStageMask,
+                      uint32_t memoryBarrierCount,
+                      const VkMemoryBarrier *pMemoryBarriers,
+                      uint32_t bufferMemoryBarrierCount,
+                      const VkBufferMemoryBarrier *pBufferMemoryBarriers,
+                      uint32_t imageMemoryBarrierCount,
+                      const VkImageMemoryBarrier *pImageMemoryBarriers)
+{
+   (void)commandBuffer; (void)eventCount; (void)pEvents;
+   (void)srcStageMask; (void)dstStageMask;
+   (void)memoryBarrierCount; (void)pMemoryBarriers;
+   (void)bufferMemoryBarrierCount; (void)pBufferMemoryBarriers;
+   (void)imageMemoryBarrierCount; (void)pImageMemoryBarriers;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
+                            const VkDependencyInfo *pDependencyInfo)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   (void)pDependencyInfo;
+   uint32_t tmp[16];
+   unsigned ndw = tu_a5xx_hw_emit_cache_flush_ts(
+      tmp, cmd->device->global_bo->iova, 0);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdPipelineBarrier(VkCommandBuffer commandBuffer,
                            VkPipelineStageFlags srcStageMask,
                            VkPipelineStageFlags dstStageMask,
@@ -7220,6 +7267,10 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->EndCommandBuffer = tu_a5xx_EndCommandBuffer;
    dispatch_table->CmdExecuteCommands = tu_a5xx_CmdExecuteCommands;
    dispatch_table->CmdPipelineBarrier = tu_a5xx_CmdPipelineBarrier;
+   dispatch_table->CmdPipelineBarrier2 = tu_a5xx_CmdPipelineBarrier2;
+   dispatch_table->CmdSetEvent = tu_a5xx_CmdSetEvent;
+   dispatch_table->CmdResetEvent = tu_a5xx_CmdResetEvent;
+   dispatch_table->CmdWaitEvents = tu_a5xx_CmdWaitEvents;
    dispatch_table->CmdFillBuffer = tu_a5xx_CmdFillBuffer;
    dispatch_table->CmdUpdateBuffer = tu_a5xx_CmdUpdateBuffer;
    dispatch_table->CmdCopyBuffer = tu_a5xx_CmdCopyBuffer;
