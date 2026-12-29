@@ -270,6 +270,34 @@ emit_intrinsic_load_image(struct ir3_context *ctx, nir_intrinsic_instr *intr,
     * TODO: Actually do the conversion. ES 3.1 only requires this for
     * single-component 32-bit types anyways.
     */
+   if (ctx->compiler->gen == 5 &&
+       nir_intrinsic_image_dim(intr) == GLSL_SAMPLER_DIM_BUF &&
+       ncomp == 1 &&
+       (nir_intrinsic_format(intr) == PIPE_FORMAT_R32_UINT ||
+        nir_intrinsic_format(intr) == PIPE_FORMAT_R32_SINT ||
+        nir_intrinsic_format(intr) == PIPE_FORMAT_R32_FLOAT)) {
+      /* On a5xx, ldib.typed.1d bounds-checks strictly against the 16-bit
+       * A5XX_SSBO_1_0_WIDTH and ignores A5XX_SSBO_1_1_HEIGHT, returning 0 for
+       * elements >= 65536 (or all but element 0 when width is a multiple of
+       * 65536). Use ldgb.untyped for single-component 32-bit buffer images.
+       */
+      struct ir3_instruction *src0 = byte_offset_to_address(ctx, &intr->src[0], offset);
+      ldib = ir3_LDGB(b, ibo, 0, src0, 0, coords[0], 0);
+      ldib->dsts[0]->wrmask = MASK(1);
+      ldib->cat6.iim_val = 1;
+      ldib->cat6.d = 4;
+      ldib->cat6.type = TYPE_U32;
+      ldib->barrier_class = IR3_BARRIER_IMAGE_R;
+      ldib->barrier_conflict = IR3_BARRIER_IMAGE_W;
+      struct ir3_instruction *zero = create_immed(b, 0);
+      struct ir3_instruction *one = create_immed(b,
+         nir_intrinsic_format(intr) == PIPE_FORMAT_R32_FLOAT ? fui(1.0f) : 1u);
+      dst[0] = ldib;
+      for (unsigned i = 1; i < intr->num_components; i++)
+         dst[i] = (i == 3) ? one : zero;
+      return;
+   }
+
    if (ctx->compiler->gen > 4) {
       ldib = ir3_LDIB(
             b, ibo, 0, offset, 0, ir3_create_collect(b, coords, ncoords), 0);
