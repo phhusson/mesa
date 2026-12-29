@@ -2389,13 +2389,18 @@ tu_a5xx_emit_cs_common(struct tu_cmd_buffer *cmd,
       if (sz_vec4 > 0) {
          uint32_t base_reg = base * 4;
          uint32_t sz_dw = ALIGN_POT((uint32_t)sz_vec4 * 4, 16);
-         uint32_t padded[64] = {};
-         memcpy(padded, v->imm_state.values,
-                MIN2(v->imm_state.count, 64u) * sizeof(uint32_t));
-         uint32_t const_buf[3 + 64];
-         unsigned cndw = tu_a5xx_hw_emit_cs_consts(
-            const_buf, base_reg, sz_dw, padded);
-         tu_a5xx_emit_dwords(&cmd->cs, const_buf, cndw);
+         for (uint32_t off = 0; off < sz_dw; off += 64u) {
+            uint32_t chunk = MIN2(sz_dw - off, 64u);
+            uint32_t padded[64] = {};
+            if (off < v->imm_state.count) {
+               uint32_t copy_dw = MIN2(v->imm_state.count - off, chunk);
+               memcpy(padded, v->imm_state.values + off, copy_dw * sizeof(uint32_t));
+            }
+            uint32_t const_buf[3 + 64];
+            unsigned cndw = tu_a5xx_hw_emit_cs_consts(
+               const_buf, base_reg + off, chunk, padded);
+            tu_a5xx_emit_dwords(&cmd->cs, const_buf, cndw);
+         }
       }
    }
 }
@@ -4807,13 +4812,18 @@ tu_a5xx_emit_gfx_immediates(struct tu_cs *cs,
       return;
    uint32_t base_reg = base * 4;
    uint32_t sz_dw = (uint32_t)sz_vec4 * 4;
-   uint32_t padded[64] = {};
-   memcpy(padded, v->imm_state.values,
-          MIN2(v->imm_state.count, 64u) * sizeof(uint32_t));
-   uint32_t const_buf[3 + 64];
-   unsigned cndw = tu_a5xx_hw_emit_gfx_consts(
-      const_buf, is_fs, base_reg, sz_dw, padded);
-   tu_a5xx_emit_dwords(cs, const_buf, cndw);
+   for (uint32_t off = 0; off < sz_dw; off += 64u) {
+      uint32_t chunk = MIN2(sz_dw - off, 64u);
+      uint32_t padded[64] = {};
+      if (off < v->imm_state.count) {
+         uint32_t copy_dw = MIN2(v->imm_state.count - off, chunk);
+         memcpy(padded, v->imm_state.values + off, copy_dw * sizeof(uint32_t));
+      }
+      uint32_t const_buf[3 + 64];
+      unsigned cndw = tu_a5xx_hw_emit_gfx_consts(
+         const_buf, is_fs, base_reg + off, chunk, padded);
+      tu_a5xx_emit_dwords(cs, const_buf, cndw);
+   }
 }
 
 static VKAPI_ATTR void VKAPI_CALL
