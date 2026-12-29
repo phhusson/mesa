@@ -4073,7 +4073,44 @@ tu_a5xx_bind_subpass_mrts(struct tu_cmd_buffer *cmd,
    }
    ndw = tu_a5xx_hw_emit_mrt_count(tmp, mrt_count);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-   uint32_t msaa_samples = (mrt_count > 0 && mrts[0]) ? mrts[0]->samples : 1u;
+
+   struct tu_a5xx_image *dimg = NULL;
+   if (rp && subpass < rp->subpass_count) {
+      int32_t datt = rp->subpasses[subpass].depth_att;
+      if (datt >= 0 && (uint32_t)datt < fb->attachment_count &&
+          fb->attachments[datt] && fb->attachments[datt]->image)
+         dimg = fb->attachments[datt]->image;
+   }
+   if (dimg) {
+      uint32_t dfmt = tu_a5xx_hw_vk_to_depth_fmt((uint32_t)dimg->format);
+      uint32_t dsize = dimg->format == VK_FORMAT_D32_SFLOAT_S8_UINT
+                          ? dimg->stencil_offset : dimg->size;
+      uint64_t diova = dimg->iova;
+      uint32_t dpitch = dimg->pitch;
+      if (dimg->format == VK_FORMAT_S8_UINT) {
+         dfmt = 4; /* DEPTH5_32 */
+         dpitch = ALIGN_POT(fb->width * 4u, 128u);
+         dsize = dpitch * ALIGN_POT(fb->height, 16u);
+         diova = tu_a5xx_get_staging_iova(cmd->device, dsize);
+      }
+      ndw = tu_a5xx_hw_emit_depth_buf(tmp, dfmt, diova, dpitch, dsize);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      if (dimg->has_separate_stencil) {
+         ndw = tu_a5xx_hw_emit_stencil_buf(tmp, dimg->stencil_iova,
+                                           dimg->stencil_pitch,
+                                           dimg->stencil_size);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      }
+      st->has_stencil = (dimg->format == VK_FORMAT_D24_UNORM_S8_UINT ||
+                         dimg->format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+                         dimg->format == VK_FORMAT_S8_UINT);
+   } else {
+      ndw = tu_a5xx_hw_emit_depth_buf(tmp, 0, 0, 0, 0);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      st->has_stencil = false;
+   }
+
+   uint32_t msaa_samples = (mrt_count > 0 && mrts[0]) ? mrts[0]->samples : (dimg ? dimg->samples : 1u);
    ndw = tu_a5xx_hw_emit_msaa(tmp, msaa_samples);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    st->mrt_count = mrt_count;
