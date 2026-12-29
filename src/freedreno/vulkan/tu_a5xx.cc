@@ -2103,7 +2103,7 @@ tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
          if (iv->aspect_mask == VK_IMAGE_ASPECT_STENCIL_BIT) {
             if (img->format == VK_FORMAT_S8_UINT) {
                sfmt = (uint32_t)VK_FORMAT_R8_UINT;
-               sis_depth = false;
+               sis_depth = !img->depth_linear;
             } else if (img->format == VK_FORMAT_D32_SFLOAT_S8_UINT) {
                sfmt = (uint32_t)VK_FORMAT_R8_UINT;
                iova = img->stencil_iova + img->stencil_mip_offset[lvl] +
@@ -2111,7 +2111,7 @@ tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
                spitch = img->stencil_mip_pitch[lvl];
                arr_pitch = img->stencil_layer_size;
                spa = img->stencil_pitch_align;
-               sis_depth = false;
+               sis_depth = !img->depth_linear;
             } else if (img->format == VK_FORMAT_D24_UNORM_S8_UINT) {
                sfmt = (uint32_t)VK_FORMAT_R8G8B8A8_UINT;
                cr = VK_COMPONENT_SWIZZLE_A;
@@ -2868,8 +2868,8 @@ tu_a5xx_CreateImage(VkDevice _device,
        (!img->is_depth || img->mip_levels > 1u || img->array_layers > 1u)) {
       uint32_t cpp_shift = eff_cpp ? (uint32_t)(ffs(eff_cpp) - 1) : 0u;
       uint32_t pa_bytes = 64u << cpp_shift;
-      if (img->is_depth && img->format != VK_FORMAT_S8_UINT && pa_bytes < 256u)
-         pa_bytes = 256u;
+      if (img->is_depth)
+         pa_bytes = (eff_cpp == 1u) ? 128u : MAX2(pa_bytes, 256u);
       img->pitch_align = cpp_shift;
       uint32_t nbx0 = DIV_ROUND_UP(img->width, img->block_w);
       uint32_t pitch0 = ALIGN_POT(nbx0 * eff_cpp, pa_bytes);
@@ -2884,7 +2884,7 @@ tu_a5xx_CreateImage(VkDevice _device,
          uint32_t ld = img->is_3d ? MAX2(1u, img->depth >> l) : 1u;
          if (l == img->mip_levels - 1u)
             nby = ALIGN_POT(nby, 32u);
-         else if (img->is_depth && img->format != VK_FORMAT_S8_UINT)
+         else if (img->is_depth)
             nby = ALIGN_POT(nby, eff_cpp == 1u ? 32u : 16u);
          img->mip_offset[l] = running;
          img->mip_pitch[l] = lp;
@@ -2909,8 +2909,13 @@ tu_a5xx_CreateImage(VkDevice _device,
          img->size = img->layer_size * img->array_layers;
       }
    } else {
-      uint32_t pitch_align = (img->is_depth && img->format != VK_FORMAT_S8_UINT) ? 256u : 128u;
-      if (!img->is_depth) pitch_align = 64u;
+      uint32_t pitch_align = 64u;
+      if (img->is_depth) {
+         if (img->format == VK_FORMAT_S8_UINT)
+            pitch_align = (eff_cpp == 1u) ? 128u : 256u;
+         else
+            pitch_align = 256u;
+      }
       img->pitch_align = 0;
       img->pitch = ALIGN_POT(img->width * eff_cpp, pitch_align);
       uint32_t h_align = ALIGN_POT(img->height, 32u);
@@ -2928,13 +2933,13 @@ tu_a5xx_CreateImage(VkDevice _device,
       img->stencil_offset = ALIGN_POT(img->size, 4096u);
       uint32_t s_samp = img->samples > 1u ? img->samples : 1u;
       if (img->mip_levels > 1u || img->array_layers > 1u) {
-         uint32_t pa_bytes = 64u;
+         uint32_t pa_bytes = (s_samp == 1u) ? 128u : 256u;
          uint32_t pitch0 = ALIGN_POT(img->width * s_samp, pa_bytes);
          uint32_t running = 0;
          img->stencil_pitch_align = 0;
          for (uint32_t l = 0; l < img->mip_levels; l++) {
             uint32_t lp = ALIGN_POT(MAX2(1u, pitch0 >> l), pa_bytes);
-            uint32_t lh = MAX2(1u, img->height >> l);
+            uint32_t lh = ALIGN_POT(MAX2(1u, img->height >> l), (s_samp == 1u) ? 32u : 16u);
             if (l == img->mip_levels - 1u)
                lh = ALIGN_POT(lh, 32u);
             img->stencil_mip_offset[l] = running;
@@ -2946,7 +2951,7 @@ tu_a5xx_CreateImage(VkDevice _device,
          img->stencil_size = img->stencil_layer_size * img->array_layers;
       } else {
          img->stencil_pitch_align = 0;
-         img->stencil_pitch = ALIGN_POT(img->width * s_samp, 128u);
+         img->stencil_pitch = ALIGN_POT(img->width * s_samp, (s_samp == 1u) ? 128u : 256u);
          img->stencil_size = img->stencil_pitch * ALIGN_POT(img->height, 32u);
          img->stencil_layer_size = ALIGN_POT(img->stencil_size, 4096u);
          img->stencil_mip_offset[0] = 0;
@@ -8840,7 +8845,7 @@ tu_a5xx_CmdClearDepthStencilImage(VkCommandBuffer commandBuffer,
             }
             if (clr_s && img->has_separate_stencil) {
                uint32_t sp = img->stencil_mip_pitch[lvl] ? img->stencil_mip_pitch[lvl] : img->stencil_pitch;
-               uint32_t sh = (lvl == img->mip_levels - 1u) ? ALIGN_POT(mh, 32u) : mh;
+               uint32_t sh = ALIGN_POT(mh, 32u);
                uint32_t ssz = sp * sh;
                uint32_t dwords = ssz / 4u;
                uint64_t dst = img->stencil_iova + img->stencil_mip_offset[lvl] +
