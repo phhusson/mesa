@@ -1572,6 +1572,78 @@ tu_a5xx_UpdateDescriptorSets(VkDevice _device,
          }
       }
    }
+
+   for (uint32_t c = 0; c < descriptorCopyCount; c++) {
+      const VkCopyDescriptorSet *cp = &pDescriptorCopies[c];
+      VK_FROM_HANDLE(tu_a5xx_descriptor_set, src, cp->srcSet);
+      VK_FROM_HANDLE(tu_a5xx_descriptor_set, dst, cp->dstSet);
+      if (!src || !src->layout || !dst || !dst->layout)
+         continue;
+      decltype(&src->layout->bindings[0]) sb = NULL;
+      decltype(&dst->layout->bindings[0]) db = NULL;
+      for (uint32_t b = 0; b < src->layout->binding_count; b++) {
+         if (src->layout->bindings[b].binding == cp->srcBinding) {
+            sb = &src->layout->bindings[b];
+            break;
+         }
+      }
+      for (uint32_t b = 0; b < dst->layout->binding_count; b++) {
+         if (dst->layout->bindings[b].binding == cp->dstBinding) {
+            db = &dst->layout->bindings[b];
+            break;
+         }
+      }
+      if (!sb || !db)
+         continue;
+      VkDescriptorType dt = db->type;
+      bool is_ssbo = (dt == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
+                      dt == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC);
+      bool is_ubo = (dt == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+                     dt == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC);
+      bool is_img = (dt == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
+                     dt == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER);
+      bool is_comb = (dt == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+      bool is_tex = is_comb ||
+                    dt == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
+                    dt == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER ||
+                    dt == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
+      bool is_samp = is_comb || dt == VK_DESCRIPTOR_TYPE_SAMPLER;
+      for (uint32_t i = 0; i < cp->descriptorCount; i++) {
+         if (is_ssbo) {
+            uint32_t si = sb->ssbo_offset + cp->srcArrayElement + i;
+            uint32_t di = db->ssbo_offset + cp->dstArrayElement + i;
+            if (si < TU_A5XX_MAX_SSBOS && di < TU_A5XX_MAX_SSBOS) {
+               dst->ssbo_addrs[di] = src->ssbo_addrs[si];
+               dst->ssbo_sizes[di] = src->ssbo_sizes[si];
+            }
+         } else if (is_ubo) {
+            uint32_t si = sb->ubo_offset + cp->srcArrayElement + i;
+            uint32_t di = db->ubo_offset + cp->dstArrayElement + i;
+            if (si < TU_A5XX_MAX_UBOS && di < TU_A5XX_MAX_UBOS) {
+               dst->ubo_addrs[di] = src->ubo_addrs[si];
+               dst->ubo_sizes[di] = src->ubo_sizes[si];
+            }
+         } else if (is_img) {
+            uint32_t si = sb->image_offset + cp->srcArrayElement + i;
+            uint32_t di = db->image_offset + cp->dstArrayElement + i;
+            if (si < TU_A5XX_MAX_IMAGES && di < TU_A5XX_MAX_IMAGES)
+               dst->image_views[di] = src->image_views[si];
+         }
+         if (is_tex) {
+            uint32_t si = sb->tex_offset + cp->srcArrayElement + i;
+            uint32_t di = db->tex_offset + cp->dstArrayElement + i;
+            if (si < TU_A5XX_MAX_TEXTURES && di < TU_A5XX_MAX_TEXTURES)
+               dst->tex_views[di] = src->tex_views[si];
+         }
+         if (is_samp) {
+            uint32_t si = sb->samp_offset + cp->srcArrayElement + i;
+            uint32_t di = db->samp_offset + cp->dstArrayElement + i;
+            if (si < TU_A5XX_MAX_TEXTURES && di < TU_A5XX_MAX_TEXTURES &&
+                !dst->layout->immutable_samplers[di])
+               dst->samplers[di] = src->samplers[si];
+         }
+      }
+   }
 }
 
 /* -------------------------------------------------------------------------
