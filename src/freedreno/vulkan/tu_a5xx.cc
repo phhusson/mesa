@@ -2871,7 +2871,7 @@ tu_a5xx_CreateImage(VkDevice _device,
       uint32_t pa_bytes = 64u << cpp_shift;
       if (img->is_depth)
          pa_bytes = (eff_cpp == 1u) ? 128u : MAX2(pa_bytes, 256u);
-      img->pitch_align = cpp_shift;
+      img->pitch_align = (uint32_t)(ffs(pa_bytes) - 7);
       uint32_t nbx0 = DIV_ROUND_UP(img->width, img->block_w);
       uint32_t pitch0 = ALIGN_POT(nbx0 * eff_cpp, pa_bytes);
       uint32_t running = 0;
@@ -7039,8 +7039,53 @@ tu_a5xx_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(tu_buffer, src, srcBuffer);
    VK_FROM_HANDLE(tu_a5xx_image, dst, dstImage);
    uint32_t tmp[8];
-   if (dst->is_depth)
+   if (dst->is_depth && !dst->depth_linear) {
       dst->depth_linear = true;
+      if (dst->mip_levels > 1u && dst->samples <= 1u) {
+         uint32_t cpp_shift = dst->cpp ? (uint32_t)(ffs(dst->cpp) - 1) : 0u;
+         uint32_t pa_bytes = 64u << cpp_shift;
+         dst->pitch_align = cpp_shift;
+         uint32_t pitch0 = ALIGN_POT(dst->width * dst->cpp, pa_bytes);
+         uint32_t running = 0;
+         for (uint32_t l = 0; l < dst->mip_levels; l++) {
+            uint32_t lp = ALIGN_POT(MAX2(1u, pitch0 >> l), pa_bytes);
+            uint32_t lh = MAX2(1u, dst->height >> l);
+            if (l == dst->mip_levels - 1u)
+               lh = ALIGN_POT(lh, 32u);
+            dst->mip_offset[l] = running;
+            dst->mip_pitch[l] = lp;
+            dst->mip_slice_size[l] = lh * lp;
+            running += lh * lp;
+         }
+         dst->pitch = dst->mip_pitch[0];
+         dst->layer_size = ALIGN_POT(running, 4096u);
+         if (dst->format == VK_FORMAT_D32_SFLOAT_S8_UINT) {
+            uint32_t sp_bytes = 64u;
+            uint32_t spitch0 = ALIGN_POT(dst->width, sp_bytes);
+            uint32_t srun = 0;
+            dst->stencil_pitch_align = 0;
+            for (uint32_t l = 0; l < dst->mip_levels; l++) {
+               uint32_t lp = ALIGN_POT(MAX2(1u, spitch0 >> l), sp_bytes);
+               uint32_t lh = MAX2(1u, dst->height >> l);
+               if (l == dst->mip_levels - 1u)
+                  lh = ALIGN_POT(lh, 32u);
+               dst->stencil_mip_offset[l] = srun;
+               dst->stencil_mip_pitch[l] = lp;
+               srun += lh * lp;
+            }
+            dst->stencil_pitch = dst->stencil_mip_pitch[0];
+            dst->stencil_layer_size = ALIGN_POT(srun, 4096u);
+         } else if (dst->format == VK_FORMAT_S8_UINT) {
+            dst->stencil_pitch_align = dst->pitch_align;
+            dst->stencil_pitch = dst->pitch;
+            dst->stencil_layer_size = dst->layer_size;
+            for (uint32_t l = 0; l < dst->mip_levels; l++) {
+               dst->stencil_mip_offset[l] = dst->mip_offset[l];
+               dst->stencil_mip_pitch[l] = dst->mip_pitch[l];
+            }
+         }
+      }
+   }
 
    for (uint32_t r = 0; r < regionCount; r++) {
       const VkBufferImageCopy *rg = &pRegions[r];
@@ -8339,8 +8384,53 @@ tu_a5xx_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(tu_buffer, src, pInfo->srcBuffer);
    VK_FROM_HANDLE(tu_a5xx_image, dst, pInfo->dstImage);
    uint32_t tmp[8];
-   if (dst->is_depth)
+   if (dst->is_depth && !dst->depth_linear) {
       dst->depth_linear = true;
+      if (dst->mip_levels > 1u && dst->samples <= 1u) {
+         uint32_t cpp_shift = dst->cpp ? (uint32_t)(ffs(dst->cpp) - 1) : 0u;
+         uint32_t pa_bytes = 64u << cpp_shift;
+         dst->pitch_align = cpp_shift;
+         uint32_t pitch0 = ALIGN_POT(dst->width * dst->cpp, pa_bytes);
+         uint32_t running = 0;
+         for (uint32_t l = 0; l < dst->mip_levels; l++) {
+            uint32_t lp = ALIGN_POT(MAX2(1u, pitch0 >> l), pa_bytes);
+            uint32_t lh = MAX2(1u, dst->height >> l);
+            if (l == dst->mip_levels - 1u)
+               lh = ALIGN_POT(lh, 32u);
+            dst->mip_offset[l] = running;
+            dst->mip_pitch[l] = lp;
+            dst->mip_slice_size[l] = lh * lp;
+            running += lh * lp;
+         }
+         dst->pitch = dst->mip_pitch[0];
+         dst->layer_size = ALIGN_POT(running, 4096u);
+         if (dst->format == VK_FORMAT_D32_SFLOAT_S8_UINT) {
+            uint32_t sp_bytes = 64u;
+            uint32_t spitch0 = ALIGN_POT(dst->width, sp_bytes);
+            uint32_t srun = 0;
+            dst->stencil_pitch_align = 0;
+            for (uint32_t l = 0; l < dst->mip_levels; l++) {
+               uint32_t lp = ALIGN_POT(MAX2(1u, spitch0 >> l), sp_bytes);
+               uint32_t lh = MAX2(1u, dst->height >> l);
+               if (l == dst->mip_levels - 1u)
+                  lh = ALIGN_POT(lh, 32u);
+               dst->stencil_mip_offset[l] = srun;
+               dst->stencil_mip_pitch[l] = lp;
+               srun += lh * lp;
+            }
+            dst->stencil_pitch = dst->stencil_mip_pitch[0];
+            dst->stencil_layer_size = ALIGN_POT(srun, 4096u);
+         } else if (dst->format == VK_FORMAT_S8_UINT) {
+            dst->stencil_pitch_align = dst->pitch_align;
+            dst->stencil_pitch = dst->pitch;
+            dst->stencil_layer_size = dst->layer_size;
+            for (uint32_t l = 0; l < dst->mip_levels; l++) {
+               dst->stencil_mip_offset[l] = dst->mip_offset[l];
+               dst->stencil_mip_pitch[l] = dst->mip_pitch[l];
+            }
+         }
+      }
+   }
    for (uint32_t r = 0; r < pInfo->regionCount; r++) {
       const VkBufferImageCopy2 *rg = &pInfo->pRegions[r];
       uint32_t lvl = rg->imageSubresource.mipLevel;
