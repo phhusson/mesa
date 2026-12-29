@@ -159,9 +159,9 @@ struct tu_a5xx_image {
    uint32_t height;
    uint32_t depth;
    uint32_t array_layers;
-   uint32_t layer_size;
+   uint64_t layer_size;
    uint32_t pitch;
-   uint32_t size;
+   uint64_t size;
    uint32_t cpp;
    uint32_t samples;
    uint32_t block_w;
@@ -2902,7 +2902,7 @@ tu_a5xx_CreateImage(VkDevice _device,
       img->pitch_align = (uint32_t)(ffs(pa_bytes) - 7);
       uint32_t nbx0 = DIV_ROUND_UP(img->width, img->block_w);
       uint32_t pitch0 = ALIGN_POT(nbx0 * eff_cpp, pa_bytes);
-      uint32_t running = 0;
+      uint64_t running = 0;
       for (uint32_t l = 0; l < img->mip_levels; l++) {
          uint32_t lw = MAX2(1u, img->width >> l);
          uint32_t nbx = DIV_ROUND_UP(lw, img->block_w);
@@ -2917,16 +2917,16 @@ tu_a5xx_CreateImage(VkDevice _device,
             nby = ALIGN_POT(nby, eff_cpp == 1u ? 32u : 16u);
          img->mip_offset[l] = running;
          img->mip_pitch[l] = lp;
-         uint32_t slice_sz;
+         uint64_t slice_sz;
          if (img->is_3d) {
             if (l <= 1u || img->mip_slice_size[l - 1u] > 0xf000u)
-               slice_sz = ALIGN_POT(nby * lp, 4096u);
+               slice_sz = ALIGN_POT((uint64_t)nby * lp, 4096ULL);
             else
                slice_sz = img->mip_slice_size[l - 1u];
          } else {
-            slice_sz = nby * lp;
+            slice_sz = (uint64_t)nby * lp;
          }
-         img->mip_slice_size[l] = slice_sz;
+         img->mip_slice_size[l] = (uint32_t)slice_sz;
          running += slice_sz * ld;
       }
       img->pitch = img->mip_pitch[0];
@@ -2934,7 +2934,7 @@ tu_a5xx_CreateImage(VkDevice _device,
          img->layer_size = running;
          img->size = running;
       } else {
-         img->layer_size = ALIGN_POT(running, 4096u);
+         img->layer_size = ALIGN_POT(running, 4096ULL);
          img->size = img->layer_size * img->array_layers;
       }
    } else {
@@ -2948,7 +2948,7 @@ tu_a5xx_CreateImage(VkDevice _device,
       img->pitch_align = 0;
       img->pitch = ALIGN_POT(img->width * eff_cpp, pitch_align);
       uint32_t h_align = ALIGN_POT(img->height, 32u);
-      img->size = img->pitch * h_align;
+      img->size = (uint64_t)img->pitch * h_align;
       img->layer_size = ALIGN_POT(img->size, 4096u);
       img->mip_offset[0] = 0;
       img->mip_pitch[0] = img->pitch;
@@ -2964,7 +2964,7 @@ tu_a5xx_CreateImage(VkDevice _device,
       if (img->mip_levels > 1u || img->array_layers > 1u) {
          uint32_t pa_bytes = (s_samp == 1u) ? 128u : 256u;
          uint32_t pitch0 = ALIGN_POT(img->width * s_samp, pa_bytes);
-         uint32_t running = 0;
+         uint64_t running = 0;
          img->stencil_pitch_align = 0;
          for (uint32_t l = 0; l < img->mip_levels; l++) {
             uint32_t lp = ALIGN_POT(MAX2(1u, pitch0 >> l), pa_bytes);
@@ -3019,7 +3019,7 @@ tu_a5xx_GetImageMemoryRequirements(VkDevice _device, VkImage _image,
                                    VkMemoryRequirements *pMemoryRequirements)
 {
    VK_FROM_HANDLE(tu_a5xx_image, img, _image);
-   pMemoryRequirements->size = ALIGN_POT(img->size, 4096u);
+   pMemoryRequirements->size = ALIGN_POT(img->size, 4096ULL);
    pMemoryRequirements->alignment = 4096u;
    pMemoryRequirements->memoryTypeBits = 1;
 }
@@ -7074,7 +7074,7 @@ tu_a5xx_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
          uint32_t pa_bytes = 64u << cpp_shift;
          dst->pitch_align = cpp_shift;
          uint32_t pitch0 = ALIGN_POT(dst->width * dst->cpp, pa_bytes);
-         uint32_t running = 0;
+         uint64_t running = 0;
          for (uint32_t l = 0; l < dst->mip_levels; l++) {
             uint32_t lp = ALIGN_POT(MAX2(1u, pitch0 >> l), pa_bytes);
             uint32_t lh = MAX2(1u, dst->height >> l);
@@ -8419,7 +8419,7 @@ tu_a5xx_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
          uint32_t pa_bytes = 64u << cpp_shift;
          dst->pitch_align = cpp_shift;
          uint32_t pitch0 = ALIGN_POT(dst->width * dst->cpp, pa_bytes);
-         uint32_t running = 0;
+         uint64_t running = 0;
          for (uint32_t l = 0; l < dst->mip_levels; l++) {
             uint32_t lp = ALIGN_POT(MAX2(1u, pitch0 >> l), pa_bytes);
             uint32_t lh = MAX2(1u, dst->height >> l);
