@@ -718,10 +718,19 @@ static VKAPI_ATTR VkResult VKAPI_CALL
 tu_a5xx_EndCommandBuffer(VkCommandBuffer commandBuffer)
 {
    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
-   uint32_t tmp[8];
-   unsigned ndw = tu_a5xx_hw_emit_cache_flush_ts(
-      tmp, cmd->device->global_bo->iova, 0);
-   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
+   uint32_t tmp[32];
+   if (st && st->rp && st->rp->has_self_dep) {
+      unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(
+         tmp, cmd->device->global_bo->iova);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   } else {
+      unsigned ndw = tu_a5xx_hw_emit_cache_flush_ts(
+         tmp, cmd->device->global_bo->iova, 0);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   }
    tu_cs_end(&cmd->cs);
    tu_cs_end(&cmd->draw_cs);
    tu_cs_end(&cmd->draw_epilogue_cs);
@@ -1059,10 +1068,19 @@ tu_a5xx_CmdPipelineBarrier(VkCommandBuffer commandBuffer,
                            const VkImageMemoryBarrier *pImageMemoryBarriers)
 {
    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
-   uint32_t tmp[8];
-   unsigned ndw = tu_a5xx_hw_emit_cache_flush_ts(
-      tmp, cmd->device->global_bo->iova, 0);
-   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
+   uint32_t tmp[32];
+   if (st && st->rp && st->rp->has_self_dep) {
+      unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(
+         tmp, cmd->device->global_bo->iova);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   } else {
+      unsigned ndw = tu_a5xx_hw_emit_cache_flush_ts(
+         tmp, cmd->device->global_bo->iova, 0);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   }
 }
 
 /* -------------------------------------------------------------------------
