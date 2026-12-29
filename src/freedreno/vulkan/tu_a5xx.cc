@@ -5034,6 +5034,10 @@ tu_a5xx_CmdEndRenderPass(VkCommandBuffer commandBuffer)
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
    tu_a5xx_resolve_subpass(cmd, st);
+   if (st) {
+      st->rp = NULL;
+      st->fb = NULL;
+   }
 }
 
 static void
