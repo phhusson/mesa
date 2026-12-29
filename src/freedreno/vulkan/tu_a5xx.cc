@@ -5920,132 +5920,449 @@ tu_a5xx_CmdBlitImage(VkCommandBuffer commandBuffer,
    }
 }
 
+enum tu_a5xx_resolve_mode {
+   TU_RESOLVE_UNORM8_4 = 0,
+   TU_RESOLVE_UNORM8_2,
+   TU_RESOLVE_UNORM8_1,
+   TU_RESOLVE_SNORM8_4,
+   TU_RESOLVE_SNORM8_2,
+   TU_RESOLVE_SNORM8_1,
+   TU_RESOLVE_SRGB8_4,
+   TU_RESOLVE_UNORM16_4,
+   TU_RESOLVE_UNORM16_1,
+   TU_RESOLVE_SNORM16_4,
+   TU_RESOLVE_SNORM16_1,
+   TU_RESOLVE_F16_4,
+   TU_RESOLVE_F16_1,
+   TU_RESOLVE_F32,
+   TU_RESOLVE_SAMPLE0_32,
+   TU_RESOLVE_SAMPLE0_16,
+   TU_RESOLVE_SAMPLE0_8,
+   TU_RESOLVE_RGB565,
+   TU_RESOLVE_A2RGB10,
+   TU_RESOLVE_MODE_COUNT,
+};
+
+struct tu_a5xx_resolve_cs_entry {
+   struct tu_suballoc_bo bo;
+   struct tu_a5xx_cs_prog prog;
+   uint32_t pc_reg;
+   uint32_t imm_base_reg;
+   uint32_t imm_sz_dw;
+   uint32_t imm_values[64];
+   bool ready;
+};
+
 static struct tu_device *tu_a5xx_msaa_resolve_dev = NULL;
-static struct tu_suballoc_bo tu_a5xx_msaa_resolve_bo[2]; /* 0: 2x, 1: 4x */
-static struct tu_a5xx_cs_prog tu_a5xx_msaa_resolve_prog[2];
-static bool tu_a5xx_msaa_resolve_ready = false;
-static uint32_t tu_a5xx_msaa_resolve_pc_reg[2];
-static uint32_t tu_a5xx_msaa_resolve_imm_base_reg[2];
-static uint32_t tu_a5xx_msaa_resolve_imm_sz_dw[2];
-static uint32_t tu_a5xx_msaa_resolve_imm_values[2][64];
+static struct tu_a5xx_resolve_cs_entry tu_a5xx_msaa_resolve_cs[TU_RESOLVE_MODE_COUNT][2];
+
+static enum tu_a5xx_resolve_mode
+tu_a5xx_vk_to_resolve_mode(VkFormat fmt, uint32_t cpp, uint32_t *out_nwords, uint32_t *out_px_per_wg)
+{
+   *out_nwords = 1u;
+   *out_px_per_wg = 1u;
+   switch (fmt) {
+   case VK_FORMAT_R8G8B8A8_UNORM:
+   case VK_FORMAT_B8G8R8A8_UNORM:
+   case VK_FORMAT_A8B8G8R8_UNORM_PACK32:
+      return TU_RESOLVE_UNORM8_4;
+   case VK_FORMAT_R8G8_UNORM:
+      *out_px_per_wg = 2u;
+      return TU_RESOLVE_UNORM8_2;
+   case VK_FORMAT_R8_UNORM:
+      *out_px_per_wg = 4u;
+      return TU_RESOLVE_UNORM8_1;
+   case VK_FORMAT_R8G8B8A8_SNORM:
+   case VK_FORMAT_B8G8R8A8_SNORM:
+   case VK_FORMAT_A8B8G8R8_SNORM_PACK32:
+      return TU_RESOLVE_SNORM8_4;
+   case VK_FORMAT_R8G8_SNORM:
+      *out_px_per_wg = 2u;
+      return TU_RESOLVE_SNORM8_2;
+   case VK_FORMAT_R8_SNORM:
+      *out_px_per_wg = 4u;
+      return TU_RESOLVE_SNORM8_1;
+   case VK_FORMAT_R8G8B8A8_SRGB:
+   case VK_FORMAT_B8G8R8A8_SRGB:
+   case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
+      return TU_RESOLVE_SRGB8_4;
+   case VK_FORMAT_R16_UNORM:
+      *out_px_per_wg = 2u;
+      return TU_RESOLVE_UNORM16_1;
+   case VK_FORMAT_R16G16_UNORM:
+   case VK_FORMAT_R16G16B16A16_UNORM:
+      *out_nwords = cpp / 4u;
+      return TU_RESOLVE_UNORM16_4;
+   case VK_FORMAT_R16_SNORM:
+      *out_px_per_wg = 2u;
+      return TU_RESOLVE_SNORM16_1;
+   case VK_FORMAT_R16G16_SNORM:
+   case VK_FORMAT_R16G16B16A16_SNORM:
+      *out_nwords = cpp / 4u;
+      return TU_RESOLVE_SNORM16_4;
+   case VK_FORMAT_R16_SFLOAT:
+      *out_px_per_wg = 2u;
+      return TU_RESOLVE_F16_1;
+   case VK_FORMAT_R16G16_SFLOAT:
+   case VK_FORMAT_R16G16B16A16_SFLOAT:
+      *out_nwords = cpp / 4u;
+      return TU_RESOLVE_F16_4;
+   case VK_FORMAT_R32_SFLOAT:
+   case VK_FORMAT_R32G32_SFLOAT:
+   case VK_FORMAT_R32G32B32A32_SFLOAT:
+      *out_nwords = cpp / 4u;
+      return TU_RESOLVE_F32;
+   case VK_FORMAT_R5G6B5_UNORM_PACK16:
+      *out_px_per_wg = 2u;
+      return TU_RESOLVE_RGB565;
+   case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+   case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
+      return TU_RESOLVE_A2RGB10;
+   default:
+      if (vk_format_is_int(fmt)) {
+         if (cpp == 1u) {
+            *out_px_per_wg = 4u;
+            return TU_RESOLVE_SAMPLE0_8;
+         } else if (cpp == 2u) {
+            *out_px_per_wg = 2u;
+            return TU_RESOLVE_SAMPLE0_16;
+         } else if (cpp % 4u == 0u) {
+            *out_nwords = cpp / 4u;
+            return TU_RESOLVE_SAMPLE0_32;
+         }
+      }
+      return TU_RESOLVE_MODE_COUNT;
+   }
+}
+
+static nir_def *
+tu_a5xx_resolve_fpow(nir_builder *b, nir_def *x, float y)
+{
+   return nir_fexp2(b, nir_fmul_imm(b, nir_flog2(b, nir_fmax(b, x, nir_imm_float(b, 1e-10f))), y));
+}
+
+static nir_def *
+tu_a5xx_resolve_srgb_to_lin(nir_builder *b, nir_def *c)
+{
+   nir_def *u = nir_fmul_imm(b, c, 1.0f / 255.0f);
+   nir_def *lo = nir_fmul_imm(b, u, 1.0f / 12.92f);
+   nir_def *hi = tu_a5xx_resolve_fpow(b, nir_fmul_imm(b, nir_fadd_imm(b, u, 0.055f), 1.0f / 1.055f), 2.4f);
+   return nir_bcsel(b, nir_fle_imm(b, u, 0.04045f), lo, hi);
+}
+
+static nir_def *
+tu_a5xx_resolve_lin_to_srgb(nir_builder *b, nir_def *v)
+{
+   v = nir_fsat(b, v);
+   nir_def *lo = nir_fmul_imm(b, v, 12.92f);
+   nir_def *hi = nir_fadd_imm(b, nir_fmul_imm(b, tu_a5xx_resolve_fpow(b, v, 1.0f / 2.4f), 1.055f), -0.055f);
+   return nir_fsat(b, nir_bcsel(b, nir_fle_imm(b, v, 0.0031308f), lo, hi));
+}
+
+static nir_def *
+tu_a5xx_resolve_combine(nir_builder *b, enum tu_a5xx_resolve_mode mode,
+                        uint32_t nsamp, uint32_t samp_shift, nir_def *s[4])
+{
+   uint32_t round_bias = nsamp / 2u;
+   float inv_n = 1.0f / (float)nsamp;
+
+   switch (mode) {
+   case TU_RESOLVE_SAMPLE0_32:
+   case TU_RESOLVE_SAMPLE0_16:
+   case TU_RESOLVE_SAMPLE0_8:
+      return s[0];
+
+   case TU_RESOLVE_UNORM8_4:
+   case TU_RESOLVE_UNORM8_2:
+   case TU_RESOLVE_UNORM8_1: {
+      uint32_t nc = (mode == TU_RESOLVE_UNORM8_4) ? 4u : (mode == TU_RESOLVE_UNORM8_2 ? 2u : 1u);
+      nir_def *out = nir_imm_int(b, 0);
+      for (uint32_t c = 0; c < nc; c++) {
+         nir_def *sum = nir_imm_int(b, round_bias);
+         for (uint32_t i = 0; i < nsamp; i++)
+            sum = nir_iadd(b, sum, nir_iand_imm(b, nir_ushr_imm(b, s[i], c * 8u), 0xffu));
+         out = nir_ior(b, out, nir_ishl_imm(b, nir_ushr_imm(b, sum, samp_shift), c * 8u));
+      }
+      return out;
+   }
+
+   case TU_RESOLVE_SNORM8_4:
+   case TU_RESOLVE_SNORM8_2:
+   case TU_RESOLVE_SNORM8_1: {
+      uint32_t nc = (mode == TU_RESOLVE_SNORM8_4) ? 4u : (mode == TU_RESOLVE_SNORM8_2 ? 2u : 1u);
+      nir_def *out = nir_imm_int(b, 0);
+      for (uint32_t c = 0; c < nc; c++) {
+         nir_def *sum = nir_imm_float(b, 0.0f);
+         for (uint32_t i = 0; i < nsamp; i++) {
+            nir_def *ch = nir_ishr_imm(b, nir_ishl_imm(b, nir_ushr_imm(b, s[i], c * 8u), 24), 24);
+            nir_def *f = nir_fmax(b, nir_fmin(b, nir_fmul_imm(b, nir_i2f32(b, ch), 1.0f / 127.0f),
+                                              nir_imm_float(b, 1.0f)), nir_imm_float(b, -1.0f));
+            sum = nir_fadd(b, sum, f);
+         }
+         nir_def *avg = nir_fmul_imm(b, sum, inv_n * 127.0f);
+         nir_def *q = nir_f2i32(b, nir_fround_even(b, avg));
+         q = nir_imax(b, nir_imin(b, q, nir_imm_int(b, 127)), nir_imm_int(b, -127));
+         out = nir_ior(b, out, nir_ishl_imm(b, nir_iand_imm(b, q, 0xffu), c * 8u));
+      }
+      return out;
+   }
+
+   case TU_RESOLVE_SRGB8_4: {
+      nir_def *out = nir_imm_int(b, 0);
+      for (uint32_t c = 0; c < 3; c++) {
+         nir_def *sum = nir_imm_float(b, 0.0f);
+         for (uint32_t i = 0; i < nsamp; i++) {
+            nir_def *ch = nir_u2f32(b, nir_iand_imm(b, nir_ushr_imm(b, s[i], c * 8u), 0xffu));
+            sum = nir_fadd(b, sum, tu_a5xx_resolve_srgb_to_lin(b, ch));
+         }
+         nir_def *sr = tu_a5xx_resolve_lin_to_srgb(b, nir_fmul_imm(b, sum, inv_n));
+         nir_def *q = nir_f2u32(b, nir_fadd_imm(b, nir_fmul_imm(b, sr, 255.0f), 0.5f));
+         q = nir_umin(b, q, nir_imm_int(b, 255));
+         out = nir_ior(b, out, nir_ishl_imm(b, q, c * 8u));
+      }
+      nir_def *asum = nir_imm_int(b, round_bias);
+      for (uint32_t i = 0; i < nsamp; i++)
+         asum = nir_iadd(b, asum, nir_iand_imm(b, nir_ushr_imm(b, s[i], 24), 0xffu));
+      out = nir_ior(b, out, nir_ishl_imm(b, nir_ushr_imm(b, asum, samp_shift), 24));
+      return out;
+   }
+
+   case TU_RESOLVE_UNORM16_4:
+   case TU_RESOLVE_UNORM16_1: {
+      uint32_t nc = (mode == TU_RESOLVE_UNORM16_4) ? 2u : 1u;
+      nir_def *out = nir_imm_int(b, 0);
+      for (uint32_t c = 0; c < nc; c++) {
+         nir_def *sum = nir_imm_int(b, round_bias);
+         for (uint32_t i = 0; i < nsamp; i++)
+            sum = nir_iadd(b, sum, nir_iand_imm(b, nir_ushr_imm(b, s[i], c * 16u), 0xffffu));
+         out = nir_ior(b, out, nir_ishl_imm(b, nir_ushr_imm(b, sum, samp_shift), c * 16u));
+      }
+      return out;
+   }
+
+   case TU_RESOLVE_SNORM16_4:
+   case TU_RESOLVE_SNORM16_1: {
+      uint32_t nc = (mode == TU_RESOLVE_SNORM16_4) ? 2u : 1u;
+      nir_def *out = nir_imm_int(b, 0);
+      for (uint32_t c = 0; c < nc; c++) {
+         nir_def *sum = nir_imm_float(b, 0.0f);
+         for (uint32_t i = 0; i < nsamp; i++) {
+            nir_def *ch = nir_ishr_imm(b, nir_ishl_imm(b, nir_ushr_imm(b, s[i], c * 16u), 16), 16);
+            nir_def *f = nir_fmax(b, nir_fmin(b, nir_fmul_imm(b, nir_i2f32(b, ch), 1.0f / 32767.0f),
+                                              nir_imm_float(b, 1.0f)), nir_imm_float(b, -1.0f));
+            sum = nir_fadd(b, sum, f);
+         }
+         nir_def *avg = nir_fmul_imm(b, sum, inv_n * 32767.0f);
+         nir_def *q = nir_f2i32(b, nir_fround_even(b, avg));
+         q = nir_imax(b, nir_imin(b, q, nir_imm_int(b, 32767)), nir_imm_int(b, -32767));
+         out = nir_ior(b, out, nir_ishl_imm(b, nir_iand_imm(b, q, 0xffffu), c * 16u));
+      }
+      return out;
+   }
+
+   case TU_RESOLVE_F16_4:
+   case TU_RESOLVE_F16_1: {
+      nir_def *sum0 = nir_imm_float(b, 0.0f);
+      nir_def *sum1 = nir_imm_float(b, 0.0f);
+      for (uint32_t i = 0; i < nsamp; i++) {
+         nir_def *u = nir_unpack_half_2x16(b, s[i]);
+         sum0 = nir_fadd(b, sum0, nir_channel(b, u, 0));
+         if (mode == TU_RESOLVE_F16_4)
+            sum1 = nir_fadd(b, sum1, nir_channel(b, u, 1));
+      }
+      nir_def *a0 = nir_fmul_imm(b, sum0, inv_n);
+      nir_def *a1 = (mode == TU_RESOLVE_F16_4) ? nir_fmul_imm(b, sum1, inv_n) : nir_imm_float(b, 0.0f);
+      return nir_pack_half_2x16_split(b, a0, a1);
+   }
+
+   case TU_RESOLVE_F32: {
+      nir_def *sum = nir_imm_float(b, 0.0f);
+      for (uint32_t i = 0; i < nsamp; i++)
+         sum = nir_fadd(b, sum, s[i]);
+      return nir_fmul_imm(b, sum, inv_n);
+   }
+
+   case TU_RESOLVE_RGB565: {
+      static const uint32_t shifts[3] = { 0, 5, 11 };
+      static const uint32_t masks[3]  = { 0x1fu, 0x3fu, 0x1fu };
+      nir_def *out = nir_imm_int(b, 0);
+      for (uint32_t c = 0; c < 3; c++) {
+         nir_def *sum = nir_imm_int(b, round_bias);
+         for (uint32_t i = 0; i < nsamp; i++)
+            sum = nir_iadd(b, sum, nir_iand_imm(b, nir_ushr_imm(b, s[i], shifts[c]), masks[c]));
+         out = nir_ior(b, out, nir_ishl_imm(b, nir_ushr_imm(b, sum, samp_shift), shifts[c]));
+      }
+      return out;
+   }
+
+   case TU_RESOLVE_A2RGB10: {
+      static const uint32_t shifts[4] = { 0, 10, 20, 30 };
+      static const uint32_t masks[4]  = { 0x3ffu, 0x3ffu, 0x3ffu, 0x3u };
+      nir_def *out = nir_imm_int(b, 0);
+      for (uint32_t c = 0; c < 4; c++) {
+         nir_def *sum = nir_imm_int(b, round_bias);
+         for (uint32_t i = 0; i < nsamp; i++)
+            sum = nir_iadd(b, sum, nir_iand_imm(b, nir_ushr_imm(b, s[i], shifts[c]), masks[c]));
+         out = nir_ior(b, out, nir_ishl_imm(b, nir_ushr_imm(b, sum, samp_shift), shifts[c]));
+      }
+      return out;
+   }
+
+   default:
+      return s[0];
+   }
+}
 
 static bool
-tu_a5xx_ensure_msaa_resolve_cs(struct tu_device *device)
+tu_a5xx_ensure_msaa_resolve_cs(struct tu_device *device,
+                               enum tu_a5xx_resolve_mode mode,
+                               int v_idx)
 {
-   if (tu_a5xx_msaa_resolve_ready && tu_a5xx_msaa_resolve_dev == device)
-      return true;
-   tu_a5xx_msaa_resolve_ready = false;
-   tu_a5xx_msaa_resolve_dev = device;
-
-   static const char *names[2] = { "a5xx_msaa_resolve_2x_rgba8", "a5xx_msaa_resolve_4x_rgba8" };
-   for (int v_idx = 0; v_idx < 2; v_idx++) {
-      uint32_t nsamp = (v_idx == 0) ? 2u : 4u;
-      uint32_t samp_shift = (v_idx == 0) ? 1u : 2u;
-      uint32_t round_bias = nsamp / 2u;
-
-      nir_builder b = nir_builder_init_simple_shader(
-         MESA_SHADER_COMPUTE, ir3_get_compiler_options(device->compiler),
-         "%s", names[v_idx]);
-      b.shader->info.workgroup_size[0] = 1;
-      b.shader->info.workgroup_size[1] = 1;
-      b.shader->info.workgroup_size[2] = 1;
-      b.shader->info.num_ssbos = 2;
-
-      /* pc0: (spitch_dw, dpitch_dw, sx0, sy0); pc1: (dx0, dy0, 0, 0) */
-      nir_def *pc0 = nir_load_const_ir3(&b, 4, 32, nir_imm_int(&b, 0), .base = 0);
-      nir_def *pc1 = nir_load_const_ir3(&b, 4, 32, nir_imm_int(&b, 0), .base = 4);
-      nir_def *spitch_dw = nir_channel(&b, pc0, 0);
-      nir_def *dpitch_dw = nir_channel(&b, pc0, 1);
-      nir_def *sx0 = nir_channel(&b, pc0, 2);
-      nir_def *sy0 = nir_channel(&b, pc0, 3);
-      nir_def *dx0 = nir_channel(&b, pc1, 0);
-      nir_def *dy0 = nir_channel(&b, pc1, 1);
-
-      nir_def *wgid = nir_load_workgroup_id(&b);
-      nir_def *x = nir_channel(&b, wgid, 0);
-      nir_def *y = nir_channel(&b, wgid, 1);
-      nir_def *sx = nir_iadd(&b, sx0, x);
-      nir_def *sy = nir_iadd(&b, sy0, y);
-      nir_def *dx = nir_iadd(&b, dx0, x);
-      nir_def *dy = nir_iadd(&b, dy0, y);
-
-      nir_def *soff = nir_ishl_imm(&b, nir_iadd(&b, nir_imul(&b, sy, spitch_dw), nir_ishl_imm(&b, sx, samp_shift)), 2);
-      nir_def *doff = nir_ishl_imm(&b, nir_iadd(&b, nir_imul(&b, dy, dpitch_dw), dx), 2);
-
-      nir_def *s[4];
-      for (uint32_t i = 0; i < nsamp; i++)
-         s[i] = nir_load_ssbo(&b, 1, 32, nir_imm_int(&b, 0), nir_iadd_imm(&b, soff, i * 4u), .align_mul = 4);
-
-      nir_def *out = nir_imm_int(&b, 0);
-      for (uint32_t c = 0; c < 4; c++) {
-         nir_def *sum = nir_imm_int(&b, round_bias);
-         for (uint32_t i = 0; i < nsamp; i++) {
-            nir_def *ch = nir_iand_imm(&b, nir_ushr_imm(&b, s[i], c * 8u), 0xffu);
-            sum = nir_iadd(&b, sum, ch);
-         }
-         nir_def *avg = nir_ushr_imm(&b, sum, samp_shift);
-         out = nir_ior(&b, out, nir_ishl_imm(&b, avg, c * 8u));
-      }
-      nir_store_ssbo(&b, out, nir_imm_int(&b, 1), doff, .write_mask = 1, .align_mul = 4);
-
-      NIR_PASS(_, b.shader, nir_lower_system_values);
-      NIR_PASS(_, b.shader, nir_lower_compute_system_values, NULL);
-
-      struct ir3_shader_options opts = {};
-      opts.push_consts_type = IR3_PUSH_CONSTS_PER_STAGE;
-      opts.push_consts_dwords = 8;
-      ir3_const_alloc(&opts.const_allocs, IR3_CONST_ALLOC_PUSH_CONSTS, 2, 4);
-      struct ir3_shader *sh = ir3_shader_from_nir(device->compiler, b.shader, &opts);
-      if (!sh)
-         return false;
-      struct ir3_shader_key key = {};
-      struct ir3_shader_variant *v = ir3_shader_create_variant(sh, &key, false);
-      if (!v) {
-         ir3_shader_destroy(sh);
-         return false;
-      }
-      uint32_t bin_bytes = v->info.sizedwords * 4;
-      VkResult res = tu_suballoc_bo_alloc(&tu_a5xx_msaa_resolve_bo[v_idx], &device->pipeline_suballoc,
-                                          MAX2(bin_bytes, v->info.size), 128);
-      if (res != VK_SUCCESS) {
-         ir3_shader_destroy(sh);
-         return false;
-      }
-      memcpy(tu_suballoc_bo_map(&tu_a5xx_msaa_resolve_bo[v_idx]), v->bin, bin_bytes);
-      memset(&tu_a5xx_msaa_resolve_prog[v_idx], 0, sizeof(tu_a5xx_msaa_resolve_prog[v_idx]));
-      tu_a5xx_msaa_resolve_prog[v_idx].shader_iova = tu_a5xx_msaa_resolve_bo[v_idx].iova;
-      tu_a5xx_msaa_resolve_prog[v_idx].instrlen = v->instrlen;
-      tu_a5xx_msaa_resolve_prog[v_idx].constlen = ALIGN_POT(v->constlen, 4);
-      tu_a5xx_msaa_resolve_prog[v_idx].max_reg = v->info.max_reg;
-      tu_a5xx_msaa_resolve_prog[v_idx].max_half_reg = v->info.max_half_reg;
-      tu_a5xx_msaa_resolve_prog[v_idx].branchstack = ir3_shader_branchstack_hw(v);
-      tu_a5xx_msaa_resolve_prog[v_idx].wgid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_WORKGROUP_ID);
-      tu_a5xx_msaa_resolve_prog[v_idx].localid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_LOCAL_INVOCATION_ID);
-      tu_a5xx_msaa_resolve_prog[v_idx].local_size[0] = 1;
-      tu_a5xx_msaa_resolve_prog[v_idx].local_size[1] = 1;
-      tu_a5xx_msaa_resolve_prog[v_idx].local_size[2] = 1;
-      tu_a5xx_msaa_resolve_prog[v_idx].double_threadsize = v->info.double_threadsize;
-      tu_a5xx_msaa_resolve_prog[v_idx].has_ssbo = true;
-      const struct ir3_const_state *const_state = ir3_const_state(v);
-      tu_a5xx_msaa_resolve_pc_reg[v_idx] =
-         const_state->allocs.consts[IR3_CONST_ALLOC_PUSH_CONSTS].offset_vec4 * 4;
-      tu_a5xx_msaa_resolve_imm_base_reg[v_idx] = 0;
-      tu_a5xx_msaa_resolve_imm_sz_dw[v_idx] = 0;
-      memset(tu_a5xx_msaa_resolve_imm_values[v_idx], 0, sizeof(tu_a5xx_msaa_resolve_imm_values[v_idx]));
-      {
-         uint32_t base = const_state->allocs.max_const_offset_vec4;
-         int sz_vec4 = (int)DIV_ROUND_UP(v->imm_state.count, 4);
-         sz_vec4 = MIN2(sz_vec4 + (int)base, (int)v->constlen) - (int)base;
-         if (sz_vec4 > 0) {
-            tu_a5xx_msaa_resolve_imm_base_reg[v_idx] = base * 4;
-            tu_a5xx_msaa_resolve_imm_sz_dw[v_idx] = ALIGN_POT((uint32_t)sz_vec4 * 4, 4);
-            memcpy(tu_a5xx_msaa_resolve_imm_values[v_idx], v->imm_state.values,
-                   MIN2(v->imm_state.count, 64u) * sizeof(uint32_t));
-         }
-      }
-      ir3_shader_destroy(sh);
+   if (mode >= TU_RESOLVE_MODE_COUNT || (v_idx != 0 && v_idx != 1))
+      return false;
+   if (tu_a5xx_msaa_resolve_dev != device) {
+      memset(tu_a5xx_msaa_resolve_cs, 0, sizeof(tu_a5xx_msaa_resolve_cs));
+      tu_a5xx_msaa_resolve_dev = device;
    }
-   tu_a5xx_msaa_resolve_ready = true;
+   struct tu_a5xx_resolve_cs_entry *e = &tu_a5xx_msaa_resolve_cs[mode][v_idx];
+   if (e->ready)
+      return true;
+
+   uint32_t nsamp = (v_idx == 0) ? 2u : 4u;
+   uint32_t samp_shift = (v_idx == 0) ? 1u : 2u;
+
+   bool is_cpp1 = (mode == TU_RESOLVE_UNORM8_1 || mode == TU_RESOLVE_SNORM8_1 || mode == TU_RESOLVE_SAMPLE0_8);
+   bool is_cpp2 = (mode == TU_RESOLVE_UNORM8_2 || mode == TU_RESOLVE_SNORM8_2 ||
+                   mode == TU_RESOLVE_UNORM16_1 || mode == TU_RESOLVE_SNORM16_1 ||
+                   mode == TU_RESOLVE_F16_1 || mode == TU_RESOLVE_SAMPLE0_16 ||
+                   mode == TU_RESOLVE_RGB565);
+   uint32_t px_per_wg = is_cpp1 ? 4u : (is_cpp2 ? 2u : 1u);
+   uint32_t elem_bytes = is_cpp1 ? 1u : (is_cpp2 ? 2u : 4u);
+   uint32_t elem_mask = is_cpp1 ? 0xffu : (is_cpp2 ? 0xffffu : 0xffffffffu);
+
+   nir_builder b = nir_builder_init_simple_shader(
+      MESA_SHADER_COMPUTE, ir3_get_compiler_options(device->compiler),
+      "a5xx_msaa_resolve_m%d_%ux", (int)mode, nsamp);
+   b.shader->info.workgroup_size[0] = 1;
+   b.shader->info.workgroup_size[1] = 1;
+   b.shader->info.workgroup_size[2] = 1;
+   b.shader->info.num_ssbos = 2;
+
+   /* pc0: (spitch_bytes, dpitch_bytes, sx0, sy0); pc1: (dx0, dy0, nwords, 0) */
+   nir_def *pc0 = nir_load_const_ir3(&b, 4, 32, nir_imm_int(&b, 0), .base = 0);
+   nir_def *pc1 = nir_load_const_ir3(&b, 4, 32, nir_imm_int(&b, 0), .base = 4);
+   nir_def *spitch_b = nir_channel(&b, pc0, 0);
+   nir_def *dpitch_b = nir_channel(&b, pc0, 1);
+   nir_def *sx0 = nir_channel(&b, pc0, 2);
+   nir_def *sy0 = nir_channel(&b, pc0, 3);
+   nir_def *dx0 = nir_channel(&b, pc1, 0);
+   nir_def *dy0 = nir_channel(&b, pc1, 1);
+   nir_def *nwords = nir_channel(&b, pc1, 2);
+
+   nir_def *wgid = nir_load_workgroup_id(&b);
+   nir_def *gx = nir_channel(&b, wgid, 0);
+   nir_def *y = nir_channel(&b, wgid, 1);
+   nir_def *gz = nir_channel(&b, wgid, 2);
+   nir_def *sy = nir_iadd(&b, sy0, y);
+   nir_def *dy = nir_iadd(&b, dy0, y);
+   nir_def *srow = nir_imul(&b, sy, spitch_b);
+   nir_def *drow = nir_imul(&b, dy, dpitch_b);
+
+   nir_def *out = nir_imm_int(&b, 0);
+   for (uint32_t k = 0; k < px_per_wg; k++) {
+      nir_def *x = nir_iadd_imm(&b, nir_imul_imm(&b, gx, px_per_wg), k);
+      nir_def *sx = nir_iadd(&b, sx0, x);
+      nir_def *s[4];
+      if (elem_bytes == 4u) {
+         nir_def *base_dw = nir_iadd(&b, nir_imul(&b, nir_ishl_imm(&b, sx, samp_shift), nwords), gz);
+         nir_def *soff = nir_iadd(&b, srow, nir_ishl_imm(&b, base_dw, 2));
+         for (uint32_t i = 0; i < nsamp; i++)
+            s[i] = nir_load_ssbo(&b, 1, 32, nir_imm_int(&b, 0),
+                                 nir_iadd(&b, soff, nir_ishl_imm(&b, nir_imul_imm(&b, nwords, i), 2)),
+                                 .align_mul = 4);
+      } else {
+         nir_def *sbase_b = nir_iadd(&b, srow, nir_imul_imm(&b, nir_ishl_imm(&b, sx, samp_shift), elem_bytes));
+         for (uint32_t i = 0; i < nsamp; i++) {
+            nir_def *boff = nir_iadd_imm(&b, sbase_b, i * elem_bytes);
+            nir_def *aoff = nir_iand_imm(&b, boff, ~3u);
+            nir_def *sh = nir_ishl_imm(&b, nir_iand_imm(&b, boff, 3u), 3);
+            nir_def *dw = nir_load_ssbo(&b, 1, 32, nir_imm_int(&b, 0), aoff, .align_mul = 4);
+            s[i] = nir_iand_imm(&b, nir_ushr(&b, dw, sh), elem_mask);
+         }
+      }
+      nir_def *px = tu_a5xx_resolve_combine(&b, mode, nsamp, samp_shift, s);
+      if (px_per_wg == 1u)
+         out = px;
+      else
+         out = nir_ior(&b, out, nir_ishl_imm(&b, nir_iand_imm(&b, px, elem_mask), k * elem_bytes * 8u));
+   }
+
+   nir_def *doff;
+   if (elem_bytes == 4u) {
+      nir_def *dx = nir_iadd(&b, dx0, gx);
+      doff = nir_iadd(&b, drow, nir_ishl_imm(&b, nir_iadd(&b, nir_imul(&b, dx, nwords), gz), 2));
+   } else {
+      nir_def *dx = nir_iadd(&b, dx0, nir_imul_imm(&b, gx, px_per_wg));
+      doff = nir_iadd(&b, drow, nir_imul_imm(&b, dx, elem_bytes));
+   }
+   nir_store_ssbo(&b, out, nir_imm_int(&b, 1), doff, .write_mask = 1, .align_mul = 4);
+
+   NIR_PASS(_, b.shader, nir_lower_system_values);
+   NIR_PASS(_, b.shader, nir_lower_compute_system_values, NULL);
+
+   struct ir3_shader_options opts = {};
+   opts.push_consts_type = IR3_PUSH_CONSTS_PER_STAGE;
+   opts.push_consts_dwords = 8;
+   ir3_const_alloc(&opts.const_allocs, IR3_CONST_ALLOC_PUSH_CONSTS, 2, 4);
+   struct ir3_shader *sh = ir3_shader_from_nir(device->compiler, b.shader, &opts);
+   if (!sh)
+      return false;
+   struct ir3_shader_key key = {};
+   struct ir3_shader_variant *v = ir3_shader_create_variant(sh, &key, false);
+   if (!v) {
+      ir3_shader_destroy(sh);
+      return false;
+   }
+   uint32_t bin_bytes = v->info.sizedwords * 4;
+   VkResult res = tu_suballoc_bo_alloc(&e->bo, &device->pipeline_suballoc,
+                                       MAX2(bin_bytes, v->info.size), 128);
+   if (res != VK_SUCCESS) {
+      ir3_shader_destroy(sh);
+      return false;
+   }
+   memcpy(tu_suballoc_bo_map(&e->bo), v->bin, bin_bytes);
+   memset(&e->prog, 0, sizeof(e->prog));
+   e->prog.shader_iova = e->bo.iova;
+   e->prog.instrlen = v->instrlen;
+   e->prog.constlen = ALIGN_POT(v->constlen, 4);
+   e->prog.max_reg = v->info.max_reg;
+   e->prog.max_half_reg = v->info.max_half_reg;
+   e->prog.branchstack = ir3_shader_branchstack_hw(v);
+   e->prog.wgid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_WORKGROUP_ID);
+   e->prog.localid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_LOCAL_INVOCATION_ID);
+   e->prog.local_size[0] = 1;
+   e->prog.local_size[1] = 1;
+   e->prog.local_size[2] = 1;
+   e->prog.double_threadsize = v->info.double_threadsize;
+   e->prog.has_ssbo = true;
+   const struct ir3_const_state *const_state = ir3_const_state(v);
+   e->pc_reg = const_state->allocs.consts[IR3_CONST_ALLOC_PUSH_CONSTS].offset_vec4 * 4;
+   e->imm_base_reg = 0;
+   e->imm_sz_dw = 0;
+   memset(e->imm_values, 0, sizeof(e->imm_values));
+   {
+      uint32_t base = const_state->allocs.max_const_offset_vec4;
+      int sz_vec4 = (int)DIV_ROUND_UP(v->imm_state.count, 4);
+      sz_vec4 = MIN2(sz_vec4 + (int)base, (int)v->constlen) - (int)base;
+      if (sz_vec4 > 0) {
+         e->imm_base_reg = base * 4;
+         e->imm_sz_dw = ALIGN_POT((uint32_t)sz_vec4 * 4, 4);
+         memcpy(e->imm_values, v->imm_state.values,
+                MIN2(v->imm_state.count, 64u) * sizeof(uint32_t));
+      }
+   }
+   ir3_shader_destroy(sh);
+   e->ready = true;
    return true;
 }
 
@@ -6055,11 +6372,21 @@ tu_a5xx_emit_msaa_resolve_region(struct tu_cmd_buffer *cmd,
                                  const struct tu_a5xx_image *dst,
                                  const VkImageResolve2 *rg)
 {
-   if ((src->samples != 2 && src->samples != 4) || dst->samples != 1 || src->cpp != 4 || dst->cpp != 4)
+   if ((src->samples != 2 && src->samples != 4) || dst->samples != 1 || src->cpp != dst->cpp)
       return false;
+   uint32_t nwords = 1u, px_per_wg = 1u;
+   enum tu_a5xx_resolve_mode mode = tu_a5xx_vk_to_resolve_mode(src->format, src->cpp, &nwords, &px_per_wg);
+   if (mode == TU_RESOLVE_MODE_COUNT)
+      return false;
+   uint32_t w = rg->extent.width;
+   uint32_t h = rg->extent.height;
+   if ((w % px_per_wg) != 0 || ((uint32_t)rg->dstOffset.x % px_per_wg) != 0)
+      return false;
+
    int v_idx = (src->samples == 2) ? 0 : 1;
-   if (!tu_a5xx_ensure_msaa_resolve_cs(cmd->device))
+   if (!tu_a5xx_ensure_msaa_resolve_cs(cmd->device, mode, v_idx))
       return false;
+   struct tu_a5xx_resolve_cs_entry *e = &tu_a5xx_msaa_resolve_cs[mode][v_idx];
 
    uint32_t smip = rg->srcSubresource.mipLevel;
    uint32_t dmip = rg->dstSubresource.mipLevel;
@@ -6069,29 +6396,26 @@ tu_a5xx_emit_msaa_resolve_region(struct tu_cmd_buffer *cmd,
    if (layers == VK_REMAINING_ARRAY_LAYERS)
       layers = src->array_layers > rg->srcSubresource.baseArrayLayer
          ? src->array_layers - rg->srcSubresource.baseArrayLayer : 0u;
-   uint32_t w = rg->extent.width;
-   uint32_t h = rg->extent.height;
    if (w == 0 || h == 0 || layers == 0)
       return true;
 
    uint32_t tmp[64];
    unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-   ndw = tu_a5xx_hw_emit_cs_program(tmp, &tu_a5xx_msaa_resolve_prog[v_idx]);
+   ndw = tu_a5xx_hw_emit_cs_program(tmp, &e->prog);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    uint32_t pc[8] = {
-      spitch / 4u, dpitch / 4u,
+      spitch, dpitch,
       (uint32_t)rg->srcOffset.x, (uint32_t)rg->srcOffset.y,
       (uint32_t)rg->dstOffset.x, (uint32_t)rg->dstOffset.y,
-      0u, 0u,
+      nwords, 0u,
    };
-   ndw = tu_a5xx_hw_emit_cs_consts(tmp, tu_a5xx_msaa_resolve_pc_reg[v_idx], 8, pc);
+   ndw = tu_a5xx_hw_emit_cs_consts(tmp, e->pc_reg, 8, pc);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-   if (tu_a5xx_msaa_resolve_imm_sz_dw[v_idx] > 0) {
+   if (e->imm_sz_dw > 0) {
       uint32_t const_buf[3 + 64];
       unsigned cndw = tu_a5xx_hw_emit_cs_consts(
-         const_buf, tu_a5xx_msaa_resolve_imm_base_reg[v_idx],
-         tu_a5xx_msaa_resolve_imm_sz_dw[v_idx], tu_a5xx_msaa_resolve_imm_values[v_idx]);
+         const_buf, e->imm_base_reg, e->imm_sz_dw, e->imm_values);
       tu_a5xx_emit_dwords(&cmd->cs, const_buf, cndw);
    }
    for (uint32_t l = 0; l < layers; l++) {
@@ -6107,7 +6431,7 @@ tu_a5xx_emit_msaa_resolve_region(struct tu_cmd_buffer *cmd,
                              dst->layer_size ? dst->layer_size : dst->size };
       ndw = tu_a5xx_hw_emit_cs_ssbos(tmp, 2, saddrs, ssizes);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_cs_dispatch(tmp, tu_a5xx_msaa_resolve_prog[v_idx].local_size, w, h, 1);
+      ndw = tu_a5xx_hw_emit_cs_dispatch(tmp, e->prog.local_size, w / px_per_wg, h, nwords);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    }
    ndw = tu_a5xx_hw_emit_cache_flush_ts(tmp, cmd->device->global_bo->iova, 0);
