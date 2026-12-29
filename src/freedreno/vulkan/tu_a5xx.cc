@@ -212,19 +212,22 @@ struct tu_a5xx_buffer_view {
    struct tu_a5xx_image_view fake_view;
 };
 
+#define TU_A5XX_MAX_ATTACHMENTS 32u
+#define TU_A5XX_MAX_SUBPASSES 32u
+
 struct tu_a5xx_render_pass {
    struct vk_object_base base;
    uint32_t attachment_count;
-   VkFormat formats[8];
-   VkAttachmentLoadOp load_ops[8];
-   VkAttachmentLoadOp stencil_load_ops[8];
+   VkFormat formats[TU_A5XX_MAX_ATTACHMENTS];
+   VkAttachmentLoadOp load_ops[TU_A5XX_MAX_ATTACHMENTS];
+   VkAttachmentLoadOp stencil_load_ops[TU_A5XX_MAX_ATTACHMENTS];
    uint32_t subpass_count;
    struct {
       uint32_t color_count;
       int8_t color_att[8];
       int8_t resolve_att[8];
       int8_t depth_att;
-   } subpasses[8];
+   } subpasses[TU_A5XX_MAX_SUBPASSES];
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_render_pass, base,
                                VkRenderPass,
@@ -236,7 +239,7 @@ struct tu_a5xx_framebuffer {
    uint32_t height;
    uint32_t layers;
    uint32_t attachment_count;
-   struct tu_a5xx_image_view *attachments[8];
+   struct tu_a5xx_image_view *attachments[TU_A5XX_MAX_ATTACHMENTS];
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_framebuffer, base,
                                VkFramebuffer,
@@ -2855,13 +2858,13 @@ tu_a5xx_CreateRenderPass(VkDevice _device,
    if (!rp)
       return VK_ERROR_OUT_OF_HOST_MEMORY;
    vk_object_base_init(&device->vk, &rp->base, VK_OBJECT_TYPE_RENDER_PASS);
-   rp->attachment_count = MIN2(pCreateInfo->attachmentCount, 8u);
+   rp->attachment_count = MIN2(pCreateInfo->attachmentCount, TU_A5XX_MAX_ATTACHMENTS);
    for (uint32_t i = 0; i < rp->attachment_count; i++) {
       rp->formats[i] = pCreateInfo->pAttachments[i].format;
       rp->load_ops[i] = pCreateInfo->pAttachments[i].loadOp;
       rp->stencil_load_ops[i] = pCreateInfo->pAttachments[i].stencilLoadOp;
    }
-   rp->subpass_count = MIN2(pCreateInfo->subpassCount, 8u);
+   rp->subpass_count = MIN2(pCreateInfo->subpassCount, TU_A5XX_MAX_SUBPASSES);
    for (uint32_t s = 0; s < rp->subpass_count; s++) {
       const VkSubpassDescription *sp = &pCreateInfo->pSubpasses[s];
       uint32_t cc = MIN2(sp->colorAttachmentCount, 8u);
@@ -2869,14 +2872,14 @@ tu_a5xx_CreateRenderPass(VkDevice _device,
       for (uint32_t c = 0; c < cc; c++) {
          uint32_t a = sp->pColorAttachments[c].attachment;
          rp->subpasses[s].color_att[c] =
-            (a != VK_ATTACHMENT_UNUSED && a < 8u) ? (int8_t)a : -1;
+            (a != VK_ATTACHMENT_UNUSED && a < TU_A5XX_MAX_ATTACHMENTS) ? (int8_t)a : -1;
          uint32_t ra = sp->pResolveAttachments ? sp->pResolveAttachments[c].attachment : VK_ATTACHMENT_UNUSED;
          rp->subpasses[s].resolve_att[c] =
-            (ra != VK_ATTACHMENT_UNUSED && ra < 8u) ? (int8_t)ra : -1;
+            (ra != VK_ATTACHMENT_UNUSED && ra < TU_A5XX_MAX_ATTACHMENTS) ? (int8_t)ra : -1;
       }
       if (sp->pDepthStencilAttachment &&
           sp->pDepthStencilAttachment->attachment != VK_ATTACHMENT_UNUSED &&
-          sp->pDepthStencilAttachment->attachment < 8u)
+          sp->pDepthStencilAttachment->attachment < TU_A5XX_MAX_ATTACHMENTS)
          rp->subpasses[s].depth_att = (int8_t)sp->pDepthStencilAttachment->attachment;
       else
          rp->subpasses[s].depth_att = -1;
@@ -2914,7 +2917,7 @@ tu_a5xx_CreateFramebuffer(VkDevice _device,
    fb->width = pCreateInfo->width;
    fb->height = pCreateInfo->height;
    fb->layers = pCreateInfo->layers ? pCreateInfo->layers : 1u;
-   fb->attachment_count = MIN2(pCreateInfo->attachmentCount, 8u);
+   fb->attachment_count = MIN2(pCreateInfo->attachmentCount, TU_A5XX_MAX_ATTACHMENTS);
    for (uint32_t i = 0; i < fb->attachment_count; i++) {
       VK_FROM_HANDLE(tu_a5xx_image_view, iv, pCreateInfo->pAttachments[i]);
       fb->attachments[i] = iv;
@@ -4389,13 +4392,13 @@ tu_a5xx_CreateRenderPass2(VkDevice _device,
    if (!rp)
       return VK_ERROR_OUT_OF_HOST_MEMORY;
    vk_object_base_init(&device->vk, &rp->base, VK_OBJECT_TYPE_RENDER_PASS);
-   rp->attachment_count = MIN2(pCreateInfo->attachmentCount, 8u);
+   rp->attachment_count = MIN2(pCreateInfo->attachmentCount, TU_A5XX_MAX_ATTACHMENTS);
    for (uint32_t i = 0; i < rp->attachment_count; i++) {
       rp->formats[i] = pCreateInfo->pAttachments[i].format;
       rp->load_ops[i] = pCreateInfo->pAttachments[i].loadOp;
       rp->stencil_load_ops[i] = pCreateInfo->pAttachments[i].stencilLoadOp;
    }
-   rp->subpass_count = MIN2(pCreateInfo->subpassCount, 8u);
+   rp->subpass_count = MIN2(pCreateInfo->subpassCount, TU_A5XX_MAX_SUBPASSES);
    for (uint32_t s = 0; s < rp->subpass_count; s++) {
       const VkSubpassDescription2 *sp = &pCreateInfo->pSubpasses[s];
       uint32_t cc = MIN2(sp->colorAttachmentCount, 8u);
@@ -4403,14 +4406,14 @@ tu_a5xx_CreateRenderPass2(VkDevice _device,
       for (uint32_t c = 0; c < cc; c++) {
          uint32_t a = sp->pColorAttachments[c].attachment;
          rp->subpasses[s].color_att[c] =
-            (a != VK_ATTACHMENT_UNUSED && a < 8u) ? (int8_t)a : -1;
+            (a != VK_ATTACHMENT_UNUSED && a < TU_A5XX_MAX_ATTACHMENTS) ? (int8_t)a : -1;
          uint32_t ra = sp->pResolveAttachments ? sp->pResolveAttachments[c].attachment : VK_ATTACHMENT_UNUSED;
          rp->subpasses[s].resolve_att[c] =
-            (ra != VK_ATTACHMENT_UNUSED && ra < 8u) ? (int8_t)ra : -1;
+            (ra != VK_ATTACHMENT_UNUSED && ra < TU_A5XX_MAX_ATTACHMENTS) ? (int8_t)ra : -1;
       }
       if (sp->pDepthStencilAttachment &&
           sp->pDepthStencilAttachment->attachment != VK_ATTACHMENT_UNUSED &&
-          sp->pDepthStencilAttachment->attachment < 8u)
+          sp->pDepthStencilAttachment->attachment < TU_A5XX_MAX_ATTACHMENTS)
          rp->subpasses[s].depth_att = (int8_t)sp->pDepthStencilAttachment->attachment;
       else
          rp->subpasses[s].depth_att = -1;
