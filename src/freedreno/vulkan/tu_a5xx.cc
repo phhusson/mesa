@@ -330,6 +330,10 @@ struct tu_a5xx_cmd_state {
    uint32_t set_dyn_offsets[TU_A5XX_MAX_SETS][TU_A5XX_MAX_SSBOS + TU_A5XX_MAX_UBOS];
    uint32_t set_dyn_counts[TU_A5XX_MAX_SETS];
    struct tu_a5xx_pipeline_layout *layout;
+   struct tu_a5xx_descriptor_set *cs_sets[TU_A5XX_MAX_SETS];
+   uint32_t cs_set_dyn_offsets[TU_A5XX_MAX_SETS][TU_A5XX_MAX_SSBOS + TU_A5XX_MAX_UBOS];
+   uint32_t cs_set_dyn_counts[TU_A5XX_MAX_SETS];
+   struct tu_a5xx_pipeline_layout *cs_layout;
    struct tu_a5xx_framebuffer *fb;
    struct tu_a5xx_render_pass *rp;
    VkRect2D rp_area;
@@ -2457,15 +2461,22 @@ tu_a5xx_CmdBindDescriptorSets(VkCommandBuffer commandBuffer,
 {
    struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
    VK_FROM_HANDLE(tu_a5xx_pipeline_layout, pl, layout);
-   st->layout = pl;
+   bool is_cs = (pipelineBindPoint == VK_PIPELINE_BIND_POINT_COMPUTE);
+   struct tu_a5xx_descriptor_set **sets = is_cs ? st->cs_sets : st->sets;
+   uint32_t *dyn_counts = is_cs ? st->cs_set_dyn_counts : st->set_dyn_counts;
+   auto &dyn_offsets = is_cs ? st->cs_set_dyn_offsets : st->set_dyn_offsets;
+   if (is_cs)
+      st->cs_layout = pl;
+   else
+      st->layout = pl;
    uint32_t dyn_idx = 0;
    for (uint32_t i = 0; i < descriptorSetCount; i++) {
       uint32_t s = firstSet + i;
       if (s >= TU_A5XX_MAX_SETS)
          break;
       VK_FROM_HANDLE(tu_a5xx_descriptor_set, ds, pDescriptorSets[i]);
-      st->sets[s] = ds;
-      st->set_dyn_counts[s] = 0;
+      sets[s] = ds;
+      dyn_counts[s] = 0;
       if (ds && ds->layout) {
          for (uint32_t b = 0; b < ds->layout->binding_count; b++) {
             VkDescriptorType t = ds->layout->bindings[b].type;
@@ -2473,8 +2484,8 @@ tu_a5xx_CmdBindDescriptorSets(VkCommandBuffer commandBuffer,
                 t == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
                for (uint32_t c = 0; c < ds->layout->bindings[b].count; c++) {
                   if (dyn_idx < dynamicOffsetCount &&
-                      st->set_dyn_counts[s] < ARRAY_SIZE(st->set_dyn_offsets[s])) {
-                     st->set_dyn_offsets[s][st->set_dyn_counts[s]++] =
+                      dyn_counts[s] < ARRAY_SIZE(dyn_offsets[s])) {
+                     dyn_offsets[s][dyn_counts[s]++] =
                         pDynamicOffsets[dyn_idx++];
                   }
                }
@@ -2540,6 +2551,18 @@ tu_a5xx_emit_cs_common(struct tu_cmd_buffer *cmd,
       st->cs_dirty = false;
    }
 
+   struct tu_a5xx_pipeline_layout *saved_layout = st->layout;
+   struct tu_a5xx_descriptor_set *saved_sets[TU_A5XX_MAX_SETS];
+   uint32_t saved_dyn_counts[TU_A5XX_MAX_SETS];
+   uint32_t saved_dyn_offsets[TU_A5XX_MAX_SETS][TU_A5XX_MAX_SSBOS + TU_A5XX_MAX_UBOS];
+   memcpy(saved_sets, st->sets, sizeof(saved_sets));
+   memcpy(saved_dyn_counts, st->set_dyn_counts, sizeof(saved_dyn_counts));
+   memcpy(saved_dyn_offsets, st->set_dyn_offsets, sizeof(saved_dyn_offsets));
+   st->layout = st->cs_layout;
+   memcpy(st->sets, st->cs_sets, sizeof(st->sets));
+   memcpy(st->set_dyn_counts, st->cs_set_dyn_counts, sizeof(st->set_dyn_counts));
+   memcpy(st->set_dyn_offsets, st->cs_set_dyn_offsets, sizeof(st->set_dyn_offsets));
+
    uint64_t addrs[TU_A5XX_MAX_SSBOS] = {};
    uint32_t sizes[TU_A5XX_MAX_SSBOS] = {};
    unsigned count = 0;
@@ -2603,6 +2626,11 @@ tu_a5xx_emit_cs_common(struct tu_cmd_buffer *cmd,
                               pipe->cs_binary_bo.iova, 2,
                               ubo_addrs, ubo_sizes, ubo_count);
    }
+
+   st->layout = saved_layout;
+   memcpy(st->sets, saved_sets, sizeof(st->sets));
+   memcpy(st->set_dyn_counts, saved_dyn_counts, sizeof(st->set_dyn_counts));
+   memcpy(st->set_dyn_offsets, saved_dyn_offsets, sizeof(st->set_dyn_offsets));
 
    /* Upload push constants if allocated */
    tu_a5xx_emit_push_consts(&cmd->cs, st, pipe->cs_variant, 2);
