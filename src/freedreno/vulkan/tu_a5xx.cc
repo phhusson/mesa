@@ -8451,11 +8451,19 @@ tu_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
    if (!st || !st->fb || st->fb->attachment_count == 0)
       return;
    struct tu_a5xx_image *dimg = NULL;
-   for (uint32_t i = 0; i < st->fb->attachment_count; i++) {
-      if (!st->fb->attachments[i] || !st->fb->attachments[i]->image)
-         continue;
-      if (st->fb->attachments[i]->image->is_depth) {
-         if (!dimg) dimg = st->fb->attachments[i]->image;
+   if (st->rp && st->cur_subpass < st->rp->subpass_count) {
+      int32_t da = st->rp->subpasses[st->cur_subpass].depth_att;
+      if (da >= 0 && (uint32_t)da < st->fb->attachment_count &&
+          st->fb->attachments[da] && st->fb->attachments[da]->image &&
+          st->fb->attachments[da]->image->is_depth)
+         dimg = st->fb->attachments[da]->image;
+   } else {
+      for (uint32_t i = 0; i < st->fb->attachment_count; i++) {
+         if (!st->fb->attachments[i] || !st->fb->attachments[i]->image)
+            continue;
+         if (st->fb->attachments[i]->image->is_depth) {
+            if (!dimg) dimg = st->fb->attachments[i]->image;
+         }
       }
    }
    uint32_t tmp[32];
