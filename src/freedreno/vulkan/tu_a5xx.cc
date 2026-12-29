@@ -7823,18 +7823,26 @@ tu_a5xx_copy_stencil_to_buf(struct tu_cmd_buffer *cmd,
                             uint64_t dst_base, uint32_t dst_pitch,
                             int32_t sx, int32_t sy, uint32_t w, uint32_t h)
 {
-   if (w == 0 || h == 0 || (w & 3u) != 0 || dst_pitch != w || (dst_base & 3u) != 0)
+   if (w == 0 || h == 0)
       return;
    if (!tu_a5xx_ensure_s8_extract_cs(cmd->device))
       return;
 
-   uint32_t lin_pitch = ALIGN_POT(w * 4u, 64u);
-   if (lin_pitch != w * 4u)
-      return;
+   bool fast = ((w & 3u) == 0 && dst_pitch == w && (dst_base & 3u) == 0 &&
+                ALIGN_POT(w * 4u, 64u) == w * 4u);
+   uint32_t w_pad = fast ? w : ALIGN_POT(w, 16u);
+   uint32_t lin_pitch = ALIGN_POT(w_pad * 4u, 64u);
    uint32_t lin_size = lin_pitch * h;
    uint64_t stg_iova = tu_a5xx_get_staging_iova(cmd->device, lin_size);
    if (!stg_iova)
       return;
+   uint64_t out_iova = dst_base;
+   uint32_t out_size = w_pad * h;
+   if (!fast) {
+      out_iova = tu_a5xx_get_staging_iova(cmd->device, ALIGN_POT(out_size, 64u));
+      if (!out_iova)
+         return;
+   }
 
    uint32_t src_tile = src->depth_linear ? 0u /* TILE5_LINEAR */ : 3u /* TILE5_3 */;
    /* Untile D24S8 from TILE5_3 (or copy if linear) into linear staging buffer */
@@ -7848,7 +7856,7 @@ tu_a5xx_copy_stencil_to_buf(struct tu_cmd_buffer *cmd,
       0, 0, w, h);
    tu_a5xx_emit_dwords(&cmd->cs, btmp, bndw);
 
-   uint32_t num_dw = (w * h) / 4u;
+   uint32_t num_dw = out_size / 4u;
    uint32_t tmp[64];
    unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
@@ -7864,7 +7872,7 @@ tu_a5xx_copy_stencil_to_buf(struct tu_cmd_buffer *cmd,
       tu_a5xx_emit_dwords(&cmd->cs, const_buf, cndw);
    }
 
-   uint64_t saddrs[2] = { stg_iova, dst_base };
+   uint64_t saddrs[2] = { stg_iova, out_iova };
    uint32_t ssizes[2] = { lin_size, num_dw * 4u };
    ndw = tu_a5xx_hw_emit_cs_ssbos(tmp, 2, saddrs, ssizes);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
@@ -7875,6 +7883,26 @@ tu_a5xx_copy_stencil_to_buf(struct tu_cmd_buffer *cmd,
 
    ndw = tu_a5xx_hw_emit_cache_flush_ts(tmp, cmd->device->global_bo->iova, 0);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+
+   if (!fast) {
+      ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      for (uint32_t y = 0; y < h; y++) {
+         uint64_t sa = out_iova + (uint64_t)y * w_pad;
+         uint64_t da = dst_base + (uint64_t)y * dst_pitch;
+         if ((sa & 3u) == 0 && (da & 3u) == 0 && (w & 3u) == 0) {
+            uint32_t row_dw = w / 4u;
+            for (uint32_t x = 0; x < row_dw; x++) {
+               unsigned mndw = tu_a5xx_hw_emit_mem_to_mem(tmp, da + x * 4u, sa + x * 4u);
+               tu_a5xx_emit_dwords(&cmd->cs, tmp, mndw);
+            }
+         } else {
+            tu_a5xx_emit_byte_copy_row(cmd, sa, da, w);
+         }
+      }
+      ndw = tu_a5xx_hw_emit_wfi(tmp);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   }
 }
 
 static void
