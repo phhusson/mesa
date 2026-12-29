@@ -6986,16 +6986,23 @@ tu_a5xx_get_staging_iova(struct tu_device *device, uint64_t need)
 static void
 tu_a5xx_copy_depth_to_buf(struct tu_cmd_buffer *cmd,
                           const struct tu_a5xx_image *src,
+                          uint32_t lvl, uint32_t layer,
                           uint64_t dst_base, uint32_t dst_pitch,
                           int32_t sx, int32_t sy, uint32_t w, uint32_t h)
 {
    uint32_t src_tile = src->depth_linear ? 0u /* TILE5_LINEAR */ : 3u /* TILE5_3 */;
+   uint64_t src_iova = src->iova + src->mip_offset[lvl] +
+                       (uint64_t)layer * src->layer_size;
+   uint32_t src_pitch = src->mip_pitch[lvl] ? src->mip_pitch[lvl] : src->pitch;
+   uint32_t src_size = src->mip_slice_size[lvl] ? src->mip_slice_size[lvl] : src->size;
+   uint32_t src_w = MAX2(1u, src->width >> lvl);
+   uint32_t src_h = MAX2(1u, src->height >> lvl);
    uint32_t btmp[128];
    if (src->depth_linear) {
       uint32_t row_bytes = w * src->cpp;
       uint32_t row_dwords = (row_bytes + 3u) / 4u;
       for (uint32_t y = 0; y < h; y++) {
-         uint64_t sa = src->iova + (uint64_t)(sy + y) * src->pitch + (uint64_t)sx * src->cpp;
+         uint64_t sa = src_iova + (uint64_t)(sy + y) * src_pitch + (uint64_t)sx * src->cpp;
          uint64_t da = dst_base + (uint64_t)y * dst_pitch;
          for (uint32_t x = 0; x < row_dwords; x++) {
             unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(btmp, da + x * 4u, sa + x * 4u);
@@ -7010,7 +7017,7 @@ tu_a5xx_copy_depth_to_buf(struct tu_cmd_buffer *cmd,
       unsigned bndw = tu_a5xx_hw_emit_blit_2d(
          btmp, cmd->device->physical_device->info->highest_bank_bit, cmd->device->physical_device->info->num_sp_cores,
          src->cpp, src_tile, 0u /* TILE5_LINEAR */,
-         src->iova, src->pitch, src->size, src->width, src->height,
+         src_iova, src_pitch, src_size, src_w, src_h,
          (uint32_t)sx, (uint32_t)sy,
          dst_base, dst_pitch, dst_pitch * h,
          0, 0, w, h);
@@ -7028,7 +7035,7 @@ tu_a5xx_copy_depth_to_buf(struct tu_cmd_buffer *cmd,
    unsigned bndw = tu_a5xx_hw_emit_blit_2d(
       btmp, cmd->device->physical_device->info->highest_bank_bit, cmd->device->physical_device->info->num_sp_cores,
       src->cpp, 3u /* TILE5_3 */, 0u /* TILE5_LINEAR */,
-      src->iova, src->pitch, src->size, src->width, src->height,
+      src_iova, src_pitch, src_size, src_w, src_h,
       (uint32_t)sx, (uint32_t)sy,
       st_iova, st_pitch, st_size,
       0, 0, w, h);
@@ -7815,9 +7822,14 @@ tu_a5xx_copy_image_to_buffer_region(struct tu_cmd_buffer *cmd,
    uint32_t depths = rg->imageExtent.depth ? rg->imageExtent.depth : 1u;
    uint64_t dst_base = dst->vk.device_address + rg->bufferOffset;
    if (src->is_depth && (src->cpp == 2 || src->cpp == 4)) {
-      tu_a5xx_copy_depth_to_buf(cmd, src, dst_base, dst_pitch,
-                                rg->imageOffset.x, rg->imageOffset.y,
-                                rg->imageExtent.width, rg->imageExtent.height);
+      for (uint32_t layer = 0; layer < layers; layer++) {
+         tu_a5xx_copy_depth_to_buf(cmd, src, lvl,
+                                   rg->imageSubresource.baseArrayLayer + layer,
+                                   dst_base + (uint64_t)layer * dst_slice,
+                                   dst_pitch,
+                                   rg->imageOffset.x, rg->imageOffset.y,
+                                   rg->imageExtent.width, rg->imageExtent.height);
+      }
       return;
    }
 
