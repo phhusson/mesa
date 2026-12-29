@@ -5624,22 +5624,24 @@ tu_a5xx_copy_image_region(struct tu_cmd_buffer *cmd,
       if (!src->is_depth && !dst->is_depth && !copy_stencil &&
           src->block_w == 1 && src->block_h == 1 &&
           dst->block_w == 1 && dst->block_h == 1 &&
-          scpp == dcpp && (scpp == 1u || scpp == 2u || scpp == 4u) &&
+          src->samples == dst->samples && scpp == dcpp &&
+          (src->cpp == 1u || src->cpp == 2u || src->cpp == 4u) &&
           rg->srcOffset.x == 0 && rg->srcOffset.y == 0 &&
           rg->extent.width > 0 && rg->extent.height > 0 &&
           (sbase & 63u) == 0 && (dbase & 63u) == 0 &&
           (spitch & 63u) == 0 && (dpitch & 63u) == 0) {
-         uint32_t sw = MAX2(1u, src->width >> smip);
+         uint32_t samp = src->samples > 1u ? src->samples : 1u;
+         uint32_t sw = MAX2(1u, src->width >> smip) * samp;
          uint32_t sh = MAX2(1u, src->height >> smip);
          unsigned bndw = tu_a5xx_hw_emit_blit_2d(
             tmp, cmd->device->physical_device->info->highest_bank_bit,
             cmd->device->physical_device->info->num_sp_cores,
-            scpp, 0u /* LINEAR */, 0u /* LINEAR */,
+            src->cpp, 0u /* LINEAR */, 0u /* LINEAR */,
             sbase, spitch, spitch * sh, sw, sh,
             0u, 0u,
             dbase, dpitch, dst->size,
-            (uint32_t)rg->dstOffset.x, (uint32_t)rg->dstOffset.y,
-            rg->extent.width, rg->extent.height);
+            (uint32_t)rg->dstOffset.x * samp, (uint32_t)rg->dstOffset.y,
+            rg->extent.width * samp, rg->extent.height);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, bndw);
          unsigned fndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, fndw);
