@@ -4089,8 +4089,9 @@ tu_a5xx_bind_subpass_mrts(struct tu_cmd_buffer *cmd,
       uint32_t dpitch = dimg->pitch;
       if (dimg->format == VK_FORMAT_S8_UINT) {
          dfmt = 4; /* DEPTH5_32 */
-         dpitch = ALIGN_POT(fb->width * 4u, 128u);
-         dsize = dpitch * ALIGN_POT(fb->height, 16u);
+         uint32_t dsamp = dimg->samples > 1u ? dimg->samples : 1u;
+         dpitch = ALIGN_POT(fb->width * 4u * dsamp, 128u);
+         dsize = dpitch * ALIGN_POT(fb->height, 32u);
          diova = tu_a5xx_get_staging_iova(cmd->device, dsize);
       }
       ndw = tu_a5xx_hw_emit_depth_buf(tmp, dfmt, diova, dpitch, dsize);
@@ -4318,8 +4319,9 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
       if (dimg->format == VK_FORMAT_S8_UINT) {
          /* A5xx requires a non-NONE depth format for separate S8 writes. */
          dfmt = 4; /* DEPTH5_32 */
-         dpitch = ALIGN_POT(fb->width * 4u, 128u);
-         dsize = dpitch * ALIGN_POT(fb->height, 16u);
+         uint32_t dsamp = dimg->samples > 1u ? dimg->samples : 1u;
+         dpitch = ALIGN_POT(fb->width * 4u * dsamp, 128u);
+         dsize = dpitch * ALIGN_POT(fb->height, 32u);
          diova = tu_a5xx_get_staging_iova(cmd->device, dsize);
       }
       ndw = tu_a5xx_hw_emit_depth_buf(tmp, dfmt, diova, dpitch, dsize);
