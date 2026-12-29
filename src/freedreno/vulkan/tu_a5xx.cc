@@ -2881,7 +2881,7 @@ tu_a5xx_CreateImage(VkDevice _device,
          img->size = img->layer_size * img->array_layers;
       }
    } else {
-      uint32_t pitch_align = (img->is_depth && !img->has_separate_stencil) ? 256u : 128u;
+      uint32_t pitch_align = (img->is_depth && img->format != VK_FORMAT_S8_UINT) ? 256u : 128u;
       if (!img->is_depth) pitch_align = 64u;
       img->pitch_align = 0;
       img->pitch = ALIGN_POT(img->width * eff_cpp, pitch_align);
