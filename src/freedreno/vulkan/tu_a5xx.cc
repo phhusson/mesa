@@ -529,7 +529,7 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
    props->mipmapPrecisionBits = 8;
    props->maxDrawIndexedIndexValue = UINT32_MAX;
    props->maxDrawIndirectCount = UINT32_MAX;
-   props->maxSamplerLodBias = 16.0f;
+   props->maxSamplerLodBias = 4095.0f / 256.0f;
    props->maxSamplerAnisotropy = 16.0f;
    props->maxViewports = 1;
    props->maxViewportDimensions[0] = MAX_VIEWPORT_SIZE;
