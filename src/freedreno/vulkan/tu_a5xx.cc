@@ -3180,6 +3180,13 @@ tu_a5xx_CreateRenderPass(VkDevice _device,
       rp->load_ops[i] = pCreateInfo->pAttachments[i].loadOp;
       rp->stencil_load_ops[i] = pCreateInfo->pAttachments[i].stencilLoadOp;
    }
+   bool used_stack[64] = {};
+   bool *used = used_stack;
+   if (rp->attachment_count > 64u) {
+      used = (bool *)vk_zalloc2(&device->vk.alloc, pAllocator,
+                                rp->attachment_count * sizeof(bool), 8,
+                                VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+   }
    for (uint32_t s = 0; s < rp->subpass_count; s++) {
       const VkSubpassDescription *sp = &pCreateInfo->pSubpasses[s];
       uint32_t cc = MIN2(sp->colorAttachmentCount, 8u);
@@ -3188,18 +3195,46 @@ tu_a5xx_CreateRenderPass(VkDevice _device,
          uint32_t a = sp->pColorAttachments[c].attachment;
          rp->subpasses[s].color_att[c] =
             (a != VK_ATTACHMENT_UNUSED && a < rp->attachment_count) ? (int32_t)a : -1;
+         if (a != VK_ATTACHMENT_UNUSED && a < rp->attachment_count && used)
+            used[a] = true;
          uint32_t ra = sp->pResolveAttachments ? sp->pResolveAttachments[c].attachment : VK_ATTACHMENT_UNUSED;
          rp->subpasses[s].resolve_att[c] =
             (ra != VK_ATTACHMENT_UNUSED && ra < rp->attachment_count) ? (int32_t)ra : -1;
+         if (ra != VK_ATTACHMENT_UNUSED && ra < rp->attachment_count && used)
+            used[ra] = true;
       }
-      if (sp->inputAttachmentCount > 0)
+      if (sp->inputAttachmentCount > 0) {
          rp->has_input_att = true;
+         for (uint32_t k = 0; k < sp->inputAttachmentCount; k++) {
+            uint32_t ia = sp->pInputAttachments[k].attachment;
+            if (ia != VK_ATTACHMENT_UNUSED && ia < rp->attachment_count && used)
+               used[ia] = true;
+         }
+      }
+      for (uint32_t k = 0; k < sp->preserveAttachmentCount; k++) {
+         uint32_t pa = sp->pPreserveAttachments[k];
+         if (pa != VK_ATTACHMENT_UNUSED && pa < rp->attachment_count && used)
+            used[pa] = true;
+      }
       if (sp->pDepthStencilAttachment &&
           sp->pDepthStencilAttachment->attachment != VK_ATTACHMENT_UNUSED &&
-          sp->pDepthStencilAttachment->attachment < rp->attachment_count)
+          sp->pDepthStencilAttachment->attachment < rp->attachment_count) {
          rp->subpasses[s].depth_att = (int32_t)sp->pDepthStencilAttachment->attachment;
-      else
+         if (used)
+            used[sp->pDepthStencilAttachment->attachment] = true;
+      } else {
          rp->subpasses[s].depth_att = -1;
+      }
+   }
+   if (used) {
+      for (uint32_t i = 0; i < rp->attachment_count; i++) {
+         if (!used[i]) {
+            rp->load_ops[i] = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            rp->stencil_load_ops[i] = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+         }
+      }
+      if (used != used_stack)
+         vk_free2(&device->vk.alloc, pAllocator, used);
    }
    for (uint32_t d = 0; d < pCreateInfo->dependencyCount; d++) {
       if (pCreateInfo->pDependencies[d].srcSubpass == pCreateInfo->pDependencies[d].dstSubpass)
