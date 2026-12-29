@@ -4445,15 +4445,20 @@ tu_a5xx_resolve_subpass(struct tu_cmd_buffer *cmd,
          continue;
       if (!st->fb->attachments[ca] || !st->fb->attachments[ra])
          continue;
-      struct tu_a5xx_image *src = st->fb->attachments[ca]->image;
-      struct tu_a5xx_image *dst = st->fb->attachments[ra]->image;
+      struct tu_a5xx_image_view *src_iv = st->fb->attachments[ca];
+      struct tu_a5xx_image_view *dst_iv = st->fb->attachments[ra];
+      struct tu_a5xx_image *src = src_iv->image;
+      struct tu_a5xx_image *dst = dst_iv->image;
       if (!src || !dst)
          continue;
+      uint32_t layers = st->fb->layers ? st->fb->layers : 1u;
       VkImageResolve2 rg = {
          .sType = VK_STRUCTURE_TYPE_IMAGE_RESOLVE_2,
-         .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+         .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT,
+                             src_iv->base_mip_level, src_iv->base_array_layer, layers },
          .srcOffset = { st->rp_area.offset.x, st->rp_area.offset.y, 0 },
-         .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+         .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT,
+                             dst_iv->base_mip_level, dst_iv->base_array_layer, layers },
          .dstOffset = { st->rp_area.offset.x, st->rp_area.offset.y, 0 },
          .extent = { st->rp_area.extent.width, st->rp_area.extent.height, 1 },
       };
@@ -7434,14 +7439,12 @@ tu_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
    struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
    if (!st || !st->fb || st->fb->attachment_count == 0)
       return;
-   struct tu_a5xx_image *cimg = NULL, *dimg = NULL;
+   struct tu_a5xx_image *dimg = NULL;
    for (uint32_t i = 0; i < st->fb->attachment_count; i++) {
       if (!st->fb->attachments[i] || !st->fb->attachments[i]->image)
          continue;
       if (st->fb->attachments[i]->image->is_depth) {
          if (!dimg) dimg = st->fb->attachments[i]->image;
-      } else {
-         if (!cimg) cimg = st->fb->attachments[i]->image;
       }
    }
    uint32_t tmp[32];
@@ -7450,22 +7453,69 @@ tu_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
       tmp, cmd->device->global_bo->iova);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, fndw);
    for (uint32_t a = 0; a < attachmentCount; a++) {
-      if ((pAttachments[a].aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) && cimg &&
-          pAttachments[a].colorAttachment == 0) {
-         for (uint32_t r = 0; r < rectCount; r++) {
-            int32_t rx = pRects[r].rect.offset.x;
-            int32_t ry = pRects[r].rect.offset.y;
-            int32_t rw = (int32_t)pRects[r].rect.extent.width;
-            int32_t rh = (int32_t)pRects[r].rect.extent.height;
-            if (rx < 0) { rw += rx; rx = 0; }
-            if (ry < 0) { rh += ry; ry = 0; }
-            if (rx + rw > (int32_t)cimg->width) rw = (int32_t)cimg->width - rx;
-            if (ry + rh > (int32_t)cimg->height) rh = (int32_t)cimg->height - ry;
-            if (rw <= 0 || rh <= 0)
-               continue;
-            tu_a5xx_clear_image_fmt_rect(cmd, &cmd->cs, cimg,
-               (uint32_t)rx, (uint32_t)ry, (uint32_t)rw, (uint32_t)rh,
-               &pAttachments[a].clearValue.color);
+      if (pAttachments[a].aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) {
+         uint32_t ca_idx = pAttachments[a].colorAttachment;
+         const struct tu_a5xx_image_view *civ = NULL;
+         if (st->rp && st->cur_subpass < st->rp->subpass_count) {
+            const auto *sp = &st->rp->subpasses[st->cur_subpass];
+            if (ca_idx < sp->color_count) {
+               int32_t att = sp->color_att[ca_idx];
+               if (att >= 0 && (uint32_t)att < st->fb->attachment_count)
+                  civ = st->fb->attachments[att];
+            }
+         } else {
+            uint32_t seen = 0;
+            for (uint32_t i = 0; i < st->fb->attachment_count; i++) {
+               if (st->fb->attachments[i] && st->fb->attachments[i]->image &&
+                   !st->fb->attachments[i]->image->is_depth) {
+                  if (seen++ == ca_idx) {
+                     civ = st->fb->attachments[i];
+                     break;
+                  }
+               }
+            }
+         }
+         struct tu_a5xx_image *acimg = civ ? civ->image : NULL;
+         if (acimg && !acimg->is_depth) {
+            uint32_t lvl = civ->base_mip_level < acimg->mip_levels ? civ->base_mip_level : 0u;
+            uint32_t lw = MAX2(1u, acimg->width >> lvl);
+            uint32_t lh = MAX2(1u, acimg->height >> lvl);
+            uint32_t lpitch = acimg->mip_pitch[lvl] ? acimg->mip_pitch[lvl] : acimg->pitch;
+            uint32_t lstride = acimg->is_3d ? acimg->mip_slice_size[lvl] : acimg->layer_size;
+            uint64_t base_iova = tu_a5xx_iv_iova(civ);
+            uint64_t saved_iova = acimg->iova;
+            uint32_t saved_pitch = acimg->pitch;
+            uint32_t saved_w = acimg->width;
+            uint32_t saved_h = acimg->height;
+            acimg->pitch = lpitch;
+            acimg->width = lw;
+            acimg->height = lh;
+            for (uint32_t r = 0; r < rectCount; r++) {
+               int32_t rx = pRects[r].rect.offset.x;
+               int32_t ry = pRects[r].rect.offset.y;
+               int32_t rw = (int32_t)pRects[r].rect.extent.width;
+               int32_t rh = (int32_t)pRects[r].rect.extent.height;
+               if (rx < 0) { rw += rx; rx = 0; }
+               if (ry < 0) { rh += ry; ry = 0; }
+               if (rx + rw > (int32_t)lw) rw = (int32_t)lw - rx;
+               if (ry + rh > (int32_t)lh) rh = (int32_t)lh - ry;
+               if (rw <= 0 || rh <= 0)
+                  continue;
+               uint32_t layers = pRects[r].layerCount ? pRects[r].layerCount : 1u;
+               for (uint32_t l = 0; l < layers; l++) {
+                  uint32_t al = civ->base_array_layer + pRects[r].baseArrayLayer + l;
+                  if (al >= acimg->array_layers)
+                     break;
+                  acimg->iova = base_iova + (uint64_t)(pRects[r].baseArrayLayer + l) * lstride;
+                  tu_a5xx_clear_image_fmt_rect(cmd, &cmd->cs, acimg,
+                     (uint32_t)rx, (uint32_t)ry, (uint32_t)rw, (uint32_t)rh,
+                     &pAttachments[a].clearValue.color);
+               }
+            }
+            acimg->iova = saved_iova;
+            acimg->pitch = saved_pitch;
+            acimg->width = saved_w;
+            acimg->height = saved_h;
          }
       }
       if ((pAttachments[a].aspectMask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) && dimg) {
