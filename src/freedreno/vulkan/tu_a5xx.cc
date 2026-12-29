@@ -221,6 +221,8 @@ struct tu_a5xx_render_pass {
    VkAttachmentLoadOp *load_ops;
    VkAttachmentLoadOp *stencil_load_ops;
    uint32_t subpass_count;
+   bool has_input_att;
+   bool has_self_dep;
    struct {
       uint32_t color_count;
       int32_t color_att[8];
@@ -3162,12 +3164,18 @@ tu_a5xx_CreateRenderPass(VkDevice _device,
          rp->subpasses[s].resolve_att[c] =
             (ra != VK_ATTACHMENT_UNUSED && ra < rp->attachment_count) ? (int32_t)ra : -1;
       }
+      if (sp->inputAttachmentCount > 0)
+         rp->has_input_att = true;
       if (sp->pDepthStencilAttachment &&
           sp->pDepthStencilAttachment->attachment != VK_ATTACHMENT_UNUSED &&
           sp->pDepthStencilAttachment->attachment < rp->attachment_count)
          rp->subpasses[s].depth_att = (int32_t)sp->pDepthStencilAttachment->attachment;
       else
          rp->subpasses[s].depth_att = -1;
+   }
+   for (uint32_t d = 0; d < pCreateInfo->dependencyCount; d++) {
+      if (pCreateInfo->pDependencies[d].srcSubpass == pCreateInfo->pDependencies[d].dstSubpass)
+         rp->has_self_dep = true;
    }
    *pRenderPass = tu_a5xx_render_pass_to_handle(rp);
    return VK_SUCCESS;
@@ -4325,7 +4333,7 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
    const char *gmem_env = getenv("TU_A5XX_GMEM");
    bool allow_gmem = (!gmem_env || gmem_env[0] != '0');
    bool gmem_ok = allow_gmem &&
-      (!rp || rp->subpass_count <= 1u) &&
+      (!rp || (rp->subpass_count <= 1u && !rp->has_input_att && !rp->has_self_dep)) &&
       fb->width >= 256u && fb->height >= 256u &&
       color_count == 1u && cimg && cimg->cpp == 4u && cimg->samples == 1u &&
       fb->attachments[color_idx]->base_array_layer == 0u &&
@@ -4770,12 +4778,18 @@ tu_a5xx_CreateRenderPass2(VkDevice _device,
          rp->subpasses[s].resolve_att[c] =
             (ra != VK_ATTACHMENT_UNUSED && ra < rp->attachment_count) ? (int32_t)ra : -1;
       }
+      if (sp->inputAttachmentCount > 0)
+         rp->has_input_att = true;
       if (sp->pDepthStencilAttachment &&
           sp->pDepthStencilAttachment->attachment != VK_ATTACHMENT_UNUSED &&
           sp->pDepthStencilAttachment->attachment < rp->attachment_count)
          rp->subpasses[s].depth_att = (int32_t)sp->pDepthStencilAttachment->attachment;
       else
          rp->subpasses[s].depth_att = -1;
+   }
+   for (uint32_t d = 0; d < pCreateInfo->dependencyCount; d++) {
+      if (pCreateInfo->pDependencies[d].srcSubpass == pCreateInfo->pDependencies[d].dstSubpass)
+         rp->has_self_dep = true;
    }
    *pRenderPass = tu_a5xx_render_pass_to_handle(rp);
    return VK_SUCCESS;
