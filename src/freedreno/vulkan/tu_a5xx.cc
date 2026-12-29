@@ -7883,31 +7883,81 @@ tu_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
                if (rw <= 0 || rh <= 0)
                   continue;
                uint32_t layers = pRects[r].layerCount ? pRects[r].layerCount : 1u;
+               bool full_st = (rx == 0 && ry == 0 &&
+                               (uint32_t)rw == dimg->width && (uint32_t)rh == dimg->height);
+               uint32_t st_tile = dimg->depth_linear ? 0u /* TILE5_LINEAR */ : 3u /* TILE5_3 */;
+               uint64_t fill_iova = 0;
+               uint32_t fill_pitch = 0, fill_size = 0;
+               if (!full_st && st_tile != 0u) {
+                  fill_pitch = ALIGN_POT((uint32_t)rw, 64u);
+                  fill_size = fill_pitch * (uint32_t)rh;
+                  fill_iova = tu_a5xx_get_staging_iova(cmd->device, fill_size);
+                  if (fill_iova) {
+                     uint32_t dwords = fill_size / 4u;
+                     uint64_t fdst = fill_iova;
+                     uint32_t ctmp[2 + 64];
+                     while (dwords > 0) {
+                        uint32_t chunk = MIN2(dwords, 64u);
+                        unsigned cndw = tu_a5xx_hw_emit_mem_write(ctmp, fdst, sval, chunk);
+                        tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
+                        fdst += (uint64_t)chunk * 4u;
+                        dwords -= chunk;
+                     }
+                     unsigned cindw = tu_a5xx_hw_emit_ccu_invalidate(ctmp);
+                     tu_a5xx_emit_dwords(&cmd->cs, ctmp, cindw);
+                  }
+               }
                for (uint32_t l = 0; l < layers; l++) {
                   uint32_t al = pRects[r].baseArrayLayer + l;
                   if (al >= dimg->array_layers)
                      break;
                   uint64_t sbase = dimg->stencil_iova +
                                    (uint64_t)al * dimg->stencil_layer_size;
-                  for (int32_t y = ry; y < ry + rh; y++) {
-                     uint64_t row_addr = sbase + (uint64_t)y * dimg->stencil_pitch + (uint32_t)rx;
-                     uint32_t rem = (uint32_t)rw;
-                     while (rem >= 4u && (row_addr & 3u) == 0) {
-                        uint32_t chunk = MIN2(rem / 4u, 64u);
-                        uint32_t ctmp[2 + 64];
-                        unsigned cndw = tu_a5xx_hw_emit_mem_write(ctmp, row_addr, sval, chunk);
+                  if (full_st) {
+                     uint32_t dwords = dimg->stencil_layer_size / 4u;
+                     uint64_t dst = sbase;
+                     uint32_t ctmp[2 + 64];
+                     while (dwords > 0) {
+                        uint32_t chunk = MIN2(dwords, 64u);
+                        unsigned cndw = tu_a5xx_hw_emit_mem_write(ctmp, dst, sval, chunk);
                         tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
-                        row_addr += (uint64_t)chunk * 4u;
-                        rem -= chunk * 4u;
+                        dst += (uint64_t)chunk * 4u;
+                        dwords -= chunk;
                      }
-                     while (rem > 0) {
-                        uint64_t fill_iova = tu_a5xx_get_staging_iova(cmd->device, 4u);
-                        uint32_t ctmp[4];
-                        unsigned cndw = tu_a5xx_hw_emit_mem_write(ctmp, fill_iova, sval, 1u);
-                        tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
-                        tu_a5xx_emit_byte_copy_row(cmd, fill_iova, row_addr, 1u);
-                        row_addr++;
-                        rem--;
+                  } else if (fill_iova) {
+                     uint32_t btmp[128];
+                     unsigned bndw = tu_a5xx_hw_emit_blit_2d(
+                        btmp,
+                        cmd->device->physical_device->info->highest_bank_bit,
+                        cmd->device->physical_device->info->num_sp_cores,
+                        1u, 0u /* TILE5_LINEAR */, st_tile,
+                        fill_iova, fill_pitch, fill_size,
+                        (uint32_t)rw, (uint32_t)rh,
+                        0u, 0u,
+                        sbase, dimg->stencil_pitch, dimg->stencil_size,
+                        (uint32_t)rx, (uint32_t)ry, (uint32_t)rw, (uint32_t)rh);
+                     tu_a5xx_emit_dwords(&cmd->cs, btmp, bndw);
+                  } else {
+                     for (int32_t y = ry; y < ry + rh; y++) {
+                        uint64_t row_addr = sbase + (uint64_t)y * dimg->stencil_pitch + (uint32_t)rx;
+                        uint32_t rem = (uint32_t)rw;
+                        while (rem >= 4u && (row_addr & 3u) == 0) {
+                           uint32_t chunk = MIN2(rem / 4u, 64u);
+                           uint32_t ctmp[2 + 64];
+                           unsigned cndw = tu_a5xx_hw_emit_mem_write(ctmp, row_addr, sval, chunk);
+                           tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
+                           row_addr += (uint64_t)chunk * 4u;
+                           rem -= chunk * 4u;
+                        }
+                        while (rem > 0) {
+                           uint64_t fi = tu_a5xx_get_staging_iova(cmd->device, 4u);
+                           uint32_t ctmp[4];
+                           unsigned cndw = tu_a5xx_hw_emit_mem_write(ctmp, fi, sval, 1u);
+                           tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
+                           tu_a5xx_emit_byte_copy_row(cmd, fi, row_addr, 1u);
+                           row_addr++;
+                           rem--;
+                        }
                      }
                   }
                }
@@ -7946,8 +7996,11 @@ tu_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
          }
       }
    }
+   unsigned f2ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, f2ndw);
    unsigned wndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, wndw);
+   st->gfx_dirty = true;
 }
 
 static VKAPI_ATTR void VKAPI_CALL

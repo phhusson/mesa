@@ -773,6 +773,9 @@ tu_a5xx_hw_emit_depth_buf(uint32_t *out, uint32_t depth_fmt,
    *p++ = 0; *p++ = 0; *p++ = 0;
    emit_pkt4(&p, REG_A5XX_GRAS_LRZ_FAST_CLEAR_BUFFER_BASE, 2);
    *p++ = 0; *p++ = 0;
+   emit_pkt4(&p, REG_A5XX_RB_STENCIL_INFO, 1);
+   *p++ = 0;
+
    return (unsigned)(p - out);
 }
 
@@ -2647,6 +2650,8 @@ tu_a5xx_hw_emit_blit_2d(uint32_t *out,
    *p++ = 0x00000454 | A5XX_TPL1_MODE_CNTL_HIGHESTBANKBIT(hbb);
    emit_pkt4(&p, REG_A5XX_HLSQ_MODE_CNTL, 1);
    *p++ = A5XX_HLSQ_MODE_CNTL_SSBO_CONSTS_ENABLE;
+   emit_pkt4(&p, REG_A5XX_GRAS_CL_CNTL, 1);
+   *p++ = A5XX_GRAS_CL_CNTL_ZERO_GB_SCALE_Z;
    emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
 
    return (unsigned)(p - out);
