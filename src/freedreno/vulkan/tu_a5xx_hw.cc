@@ -2464,7 +2464,7 @@ tu_a5xx_hw_emit_storage_image(uint32_t *out,
              (srgb ? A5XX_TEX_CONST_0_SRGB : 0);
       *p++ = A5XX_TEX_CONST_1_WIDTH(tw) |
              A5XX_TEX_CONST_1_HEIGHT(th);
-      *p++ = A5XX_TEX_CONST_2_TYPE(is_3d ? A5XX_TEX_3D : A5XX_TEX_2D) |
+      *p++ = A5XX_TEX_CONST_2_TYPE(is_3d ? A5XX_TEX_3D : (is_buf ? A5XX_TEX_BUFFER : A5XX_TEX_2D)) |
              (is_buf ? A5XX_TEX_CONST_2_BUFFER : 0u) |
              A5XX_TEX_CONST_2_PITCHALIGN(0) |
              A5XX_TEX_CONST_2_PITCH(is_buf ? 0u : pitch);
@@ -2952,7 +2952,7 @@ tu_a5xx_hw_emit_sampled_image(uint32_t *out, uint32_t stage, uint32_t slot,
    uint32_t th = is_buf ? (width >> 15) : height;
    *p++ = A5XX_TEX_CONST_1_WIDTH(tw) |
           A5XX_TEX_CONST_1_HEIGHT(th);
-   *p++ = A5XX_TEX_CONST_2_TYPE((enum a5xx_tex_type)tex_type) |
+   *p++ = A5XX_TEX_CONST_2_TYPE(is_buf ? A5XX_TEX_BUFFER : (enum a5xx_tex_type)tex_type) |
           (is_buf ? A5XX_TEX_CONST_2_BUFFER : 0u) |
           A5XX_TEX_CONST_2_PITCHALIGN(is_buf ? 0u : pitch_align) |
           A5XX_TEX_CONST_2_PITCH(is_buf ? 0u : pitch);
