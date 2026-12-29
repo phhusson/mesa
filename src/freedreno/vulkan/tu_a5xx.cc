@@ -1774,6 +1774,17 @@ tu_a5xx_lower_image_derefs(nir_builder *b, nir_intrinsic_instr *intr,
 }
 
 static bool
+tu_a5xx_lower_layer_id_cb(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   if (intr->intrinsic != nir_intrinsic_load_layer_id)
+      return false;
+   b->cursor = nir_before_instr(&intr->instr);
+   nir_def_rewrite_uses(&intr->def, nir_imm_int(b, 0));
+   nir_instr_remove(&intr->instr);
+   return true;
+}
+
+static bool
 tu_a5xx_lower_tex_derefs_cb(nir_builder *b, nir_instr *instr, void *data)
 {
    if (instr->type != nir_instr_type_tex)
@@ -3250,6 +3261,8 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          if (nir->info.stage == MESA_SHADER_FRAGMENT) {
             const nir_input_attachment_options att_options = {};
             NIR_PASS(_, nir, nir_lower_input_attachments, &att_options);
+            NIR_PASS(_, nir, nir_shader_intrinsics_pass,
+                     tu_a5xx_lower_layer_id_cb, nir_metadata_control_flow, NULL);
          }
          NIR_PASS(_, nir, nir_shader_intrinsics_pass,
                   tu_a5xx_lower_image_derefs, nir_metadata_none, layout);
