@@ -271,7 +271,7 @@ get_device_extensions(const struct tu_physical_device *device,
       .KHR_maintenance8 = true,
       .KHR_maintenance9 = true,
       .KHR_map_memory2 = true,
-      .KHR_multiview = true,
+      .KHR_multiview = device->info->chip != A5XX,
       .KHR_performance_query = (TU_DEBUG(PERFC) || TU_DEBUG(PERFCRAW)) && device->is_perf_cntr_selectable,
       .KHR_pipeline_executable_properties = true,
       .KHR_pipeline_library = true,
@@ -516,7 +516,7 @@ tu_get_features(struct tu_physical_device *pdevice,
    features->uniformAndStorageBuffer16BitAccess  = pdevice->info->props.storage_16bit;
    features->storagePushConstant16               = true;
    features->storageInputOutput16                = false;
-   features->multiview                           = true;
+   features->multiview                           = pdevice->info->chip != A5XX;
    /* Multiview + GS seems to hang on a6xx. We also don't yet support the
     * required emulation of multiview masks with geometry shaders on early
     * a6xx.
