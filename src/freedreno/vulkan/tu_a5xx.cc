@@ -2252,6 +2252,35 @@ tu_a5xx_emit_ubo_ranges(struct tu_cs *cs,
                         const uint32_t *ubo_sizes,
                         unsigned ubo_count);
 
+static uint32_t
+tu_a5xx_get_dyn_offset(const struct tu_a5xx_cmd_state *st,
+                       uint32_t set_idx,
+                       const struct tu_a5xx_descriptor_set_layout *dsl,
+                       VkDescriptorType target_type,
+                       uint32_t slot)
+{
+   if (!dsl || set_idx >= TU_A5XX_MAX_SETS)
+      return 0;
+   uint32_t dyn_i = 0;
+   for (uint32_t bi = 0; bi < dsl->binding_count; bi++) {
+      const auto *bd = &dsl->bindings[bi];
+      bool is_dyn = (bd->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
+                     bd->type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC);
+      if (bd->type == target_type) {
+         uint32_t off = (target_type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
+                           ? bd->ubo_offset : bd->ssbo_offset;
+         if (off <= slot && slot < off + bd->count) {
+            uint32_t idx = dyn_i + (slot - off);
+            return (idx < st->set_dyn_counts[set_idx])
+                      ? st->set_dyn_offsets[set_idx][idx] : 0;
+         }
+      }
+      if (is_dyn)
+         dyn_i += bd->count;
+   }
+   return 0;
+}
+
 static void
 tu_a5xx_emit_cs_common(struct tu_cmd_buffer *cmd,
                        struct tu_a5xx_cmd_state *st,
@@ -2279,21 +2308,10 @@ tu_a5xx_emit_cs_common(struct tu_cmd_buffer *cmd,
          if (!ds)
             continue;
          uint32_t base = st->layout->set_ssbo_offset[s];
-         uint32_t dyn_i = 0;
          for (uint32_t b = 0; b < ds->ssbo_count; b++) {
             if (base + b < TU_A5XX_MAX_SSBOS) {
-               uint32_t dyn_off = 0;
-               if (ds->layout) {
-                  for (uint32_t bi = 0; bi < ds->layout->binding_count; bi++) {
-                     if (ds->layout->bindings[bi].ssbo_offset <= b &&
-                         b < ds->layout->bindings[bi].ssbo_offset + ds->layout->bindings[bi].count &&
-                         ds->layout->bindings[bi].type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
-                        if (dyn_i < st->set_dyn_counts[s])
-                           dyn_off = st->set_dyn_offsets[s][dyn_i++];
-                        break;
-                     }
-                  }
-               }
+               uint32_t dyn_off = tu_a5xx_get_dyn_offset(
+                  st, s, ds->layout, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, b);
                addrs[base + b] = ds->ssbo_addrs[b] + dyn_off;
                sizes[base + b] = ds->ssbo_sizes[b];
                if (base + b + 1 > count)
@@ -2326,7 +2344,9 @@ tu_a5xx_emit_cs_common(struct tu_cmd_buffer *cmd,
             uint32_t base = st->layout->set_ubo_offset[s];
             for (uint32_t b = 0; b < ds->ubo_count; b++) {
                if (base + b < TU_A5XX_MAX_UBOS) {
-                  ubo_addrs[base + b] = ds->ubo_addrs[b];
+                  uint32_t dyn_off = tu_a5xx_get_dyn_offset(
+                     st, s, ds->layout, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, b);
+                  ubo_addrs[base + b] = ds->ubo_addrs[b] + dyn_off;
                   ubo_sizes[base + b] = ds->ubo_sizes[b];
                   if (base + b + 1 > ubo_count)
                      ubo_count = base + b + 1;
@@ -5032,7 +5052,9 @@ tu_a5xx_emit_gfx_ubos(struct tu_cs *cs, struct tu_a5xx_cmd_state *st)
          uint32_t base = st->layout->set_ubo_offset[s];
          for (uint32_t b = 0; b < ds->ubo_count; b++) {
             if (base + b < TU_A5XX_MAX_UBOS) {
-               ubo_addrs[base + b] = ds->ubo_addrs[b];
+               uint32_t dyn_off = tu_a5xx_get_dyn_offset(
+                  st, s, ds->layout, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, b);
+               ubo_addrs[base + b] = ds->ubo_addrs[b] + dyn_off;
                ubo_sizes[base + b] = ds->ubo_sizes[b];
                if (base + b + 1 > ubo_count)
                   ubo_count = base + b + 1;
