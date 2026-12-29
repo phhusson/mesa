@@ -2863,6 +2863,8 @@ tu_a5xx_CreateImage(VkDevice _device,
        (!img->is_depth || img->mip_levels > 1u || img->array_layers > 1u)) {
       uint32_t cpp_shift = eff_cpp ? (uint32_t)(ffs(eff_cpp) - 1) : 0u;
       uint32_t pa_bytes = 64u << cpp_shift;
+      if (img->is_depth && img->format != VK_FORMAT_S8_UINT && pa_bytes < 256u)
+         pa_bytes = 256u;
       img->pitch_align = cpp_shift;
       uint32_t nbx0 = DIV_ROUND_UP(img->width, img->block_w);
       uint32_t pitch0 = ALIGN_POT(nbx0 * eff_cpp, pa_bytes);
@@ -2877,6 +2879,8 @@ tu_a5xx_CreateImage(VkDevice _device,
          uint32_t ld = img->is_3d ? MAX2(1u, img->depth >> l) : 1u;
          if (l == img->mip_levels - 1u)
             nby = ALIGN_POT(nby, 32u);
+         else if (img->is_depth && img->format != VK_FORMAT_S8_UINT)
+            nby = ALIGN_POT(nby, eff_cpp == 1u ? 32u : 16u);
          img->mip_offset[l] = running;
          img->mip_pitch[l] = lp;
          uint32_t slice_sz;
