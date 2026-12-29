@@ -5523,6 +5523,10 @@ tu_a5xx_copy_image_region(struct tu_cmd_buffer *cmd,
       count = rg->srcSubresource.layerCount ? rg->srcSubresource.layerCount : 1u;
 
    uint32_t tmp[128];
+   unsigned pre_ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, pre_ndw);
+   pre_ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, pre_ndw);
    for (uint32_t i = 0; i < count; i++) {
       uint64_t sbase = copy_stencil ? src->stencil_iova : (src->iova + src->mip_offset[smip]);
       uint64_t dbase = copy_stencil ? dst->stencil_iova : (dst->iova + dst->mip_offset[dmip]);
