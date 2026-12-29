@@ -2108,6 +2108,10 @@ tu_a5xx_CreateComputePipelines_locked(VkDevice _device,
       NIR_PASS(_, nir, nir_shader_intrinsics_pass,
                tu_a5xx_lower_image_derefs, nir_metadata_none, layout);
       tu_a5xx_lower_tex_derefs(nir, layout);
+      const nir_lower_tex_options tex_opts = {
+         .lower_txp = ~0u,
+      };
+      NIR_PASS(_, nir, nir_lower_tex, &tex_opts);
 
       nir->info.num_ssbos = layout ? layout->total_ssbos : 0;
       nir->info.num_ubos = layout ? layout->total_ubos : 0;
