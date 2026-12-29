@@ -2458,10 +2458,12 @@ tu_a5xx_hw_emit_storage_image(uint32_t *out,
              (srgb ? A5XX_TEX_CONST_0_SRGB : 0);
       *p++ = A5XX_TEX_CONST_1_WIDTH(width) |
              A5XX_TEX_CONST_1_HEIGHT(height);
+      bool is_buf = (height == 0 && depth == 0 && !is_3d);
       *p++ = A5XX_TEX_CONST_2_TYPE(is_3d ? A5XX_TEX_3D : A5XX_TEX_2D) |
+             (is_buf ? A5XX_TEX_CONST_2_BUFFER : 0u) |
              A5XX_TEX_CONST_2_PITCHALIGN(0) |
-             A5XX_TEX_CONST_2_PITCH(pitch);
-      *p++ = A5XX_TEX_CONST_3_ARRAY_PITCH(aligned_array_pitch) |
+             A5XX_TEX_CONST_2_PITCH(is_buf ? 0u : pitch);
+      *p++ = A5XX_TEX_CONST_3_ARRAY_PITCH(is_buf ? 0u : aligned_array_pitch) |
              (is_3d ? A5XX_TEX_CONST_3_MIN_LAYERSZ(aligned_array_pitch) : 0);
       *p++ = (uint32_t)(iova & 0xffffffffu);
       *p++ = (uint32_t)(iova >> 32) | A5XX_TEX_CONST_5_DEPTH(depth);
