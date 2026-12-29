@@ -212,22 +212,19 @@ struct tu_a5xx_buffer_view {
    struct tu_a5xx_image_view fake_view;
 };
 
-#define TU_A5XX_MAX_ATTACHMENTS 32u
-#define TU_A5XX_MAX_SUBPASSES 32u
-
 struct tu_a5xx_render_pass {
    struct vk_object_base base;
    uint32_t attachment_count;
-   VkFormat formats[TU_A5XX_MAX_ATTACHMENTS];
-   VkAttachmentLoadOp load_ops[TU_A5XX_MAX_ATTACHMENTS];
-   VkAttachmentLoadOp stencil_load_ops[TU_A5XX_MAX_ATTACHMENTS];
+   VkFormat *formats;
+   VkAttachmentLoadOp *load_ops;
+   VkAttachmentLoadOp *stencil_load_ops;
    uint32_t subpass_count;
    struct {
       uint32_t color_count;
-      int8_t color_att[8];
-      int8_t resolve_att[8];
-      int8_t depth_att;
-   } subpasses[TU_A5XX_MAX_SUBPASSES];
+      int32_t color_att[8];
+      int32_t resolve_att[8];
+      int32_t depth_att;
+   } *subpasses;
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_render_pass, base,
                                VkRenderPass,
@@ -239,7 +236,7 @@ struct tu_a5xx_framebuffer {
    uint32_t height;
    uint32_t layers;
    uint32_t attachment_count;
-   struct tu_a5xx_image_view *attachments[TU_A5XX_MAX_ATTACHMENTS];
+   struct tu_a5xx_image_view *attachments[];
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_framebuffer, base,
                                VkFramebuffer,
@@ -2858,13 +2855,25 @@ tu_a5xx_CreateRenderPass(VkDevice _device,
    if (!rp)
       return VK_ERROR_OUT_OF_HOST_MEMORY;
    vk_object_base_init(&device->vk, &rp->base, VK_OBJECT_TYPE_RENDER_PASS);
-   rp->attachment_count = MIN2(pCreateInfo->attachmentCount, TU_A5XX_MAX_ATTACHMENTS);
+   rp->attachment_count = pCreateInfo->attachmentCount;
+   rp->subpass_count = pCreateInfo->subpassCount;
+   if (rp->attachment_count) {
+      rp->formats = (VkFormat *)vk_zalloc2(&device->vk.alloc, pAllocator,
+         rp->attachment_count * sizeof(VkFormat), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+      rp->load_ops = (VkAttachmentLoadOp *)vk_zalloc2(&device->vk.alloc, pAllocator,
+         rp->attachment_count * sizeof(VkAttachmentLoadOp), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+      rp->stencil_load_ops = (VkAttachmentLoadOp *)vk_zalloc2(&device->vk.alloc, pAllocator,
+         rp->attachment_count * sizeof(VkAttachmentLoadOp), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+   }
+   if (rp->subpass_count) {
+      rp->subpasses = (decltype(rp->subpasses))vk_zalloc2(&device->vk.alloc, pAllocator,
+         rp->subpass_count * sizeof(*rp->subpasses), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+   }
    for (uint32_t i = 0; i < rp->attachment_count; i++) {
       rp->formats[i] = pCreateInfo->pAttachments[i].format;
       rp->load_ops[i] = pCreateInfo->pAttachments[i].loadOp;
       rp->stencil_load_ops[i] = pCreateInfo->pAttachments[i].stencilLoadOp;
    }
-   rp->subpass_count = MIN2(pCreateInfo->subpassCount, TU_A5XX_MAX_SUBPASSES);
    for (uint32_t s = 0; s < rp->subpass_count; s++) {
       const VkSubpassDescription *sp = &pCreateInfo->pSubpasses[s];
       uint32_t cc = MIN2(sp->colorAttachmentCount, 8u);
@@ -2872,15 +2881,15 @@ tu_a5xx_CreateRenderPass(VkDevice _device,
       for (uint32_t c = 0; c < cc; c++) {
          uint32_t a = sp->pColorAttachments[c].attachment;
          rp->subpasses[s].color_att[c] =
-            (a != VK_ATTACHMENT_UNUSED && a < TU_A5XX_MAX_ATTACHMENTS) ? (int8_t)a : -1;
+            (a != VK_ATTACHMENT_UNUSED && a < rp->attachment_count) ? (int32_t)a : -1;
          uint32_t ra = sp->pResolveAttachments ? sp->pResolveAttachments[c].attachment : VK_ATTACHMENT_UNUSED;
          rp->subpasses[s].resolve_att[c] =
-            (ra != VK_ATTACHMENT_UNUSED && ra < TU_A5XX_MAX_ATTACHMENTS) ? (int8_t)ra : -1;
+            (ra != VK_ATTACHMENT_UNUSED && ra < rp->attachment_count) ? (int32_t)ra : -1;
       }
       if (sp->pDepthStencilAttachment &&
           sp->pDepthStencilAttachment->attachment != VK_ATTACHMENT_UNUSED &&
-          sp->pDepthStencilAttachment->attachment < TU_A5XX_MAX_ATTACHMENTS)
-         rp->subpasses[s].depth_att = (int8_t)sp->pDepthStencilAttachment->attachment;
+          sp->pDepthStencilAttachment->attachment < rp->attachment_count)
+         rp->subpasses[s].depth_att = (int32_t)sp->pDepthStencilAttachment->attachment;
       else
          rp->subpasses[s].depth_att = -1;
    }
@@ -2896,6 +2905,10 @@ tu_a5xx_DestroyRenderPass(VkDevice _device, VkRenderPass _rp,
    VK_FROM_HANDLE(tu_a5xx_render_pass, rp, _rp);
    if (!rp)
       return;
+   vk_free2(&device->vk.alloc, pAllocator, rp->formats);
+   vk_free2(&device->vk.alloc, pAllocator, rp->load_ops);
+   vk_free2(&device->vk.alloc, pAllocator, rp->stencil_load_ops);
+   vk_free2(&device->vk.alloc, pAllocator, rp->subpasses);
    vk_object_base_finish(&rp->base);
    vk_free2(&device->vk.alloc, pAllocator, rp);
 }
@@ -2907,9 +2920,11 @@ tu_a5xx_CreateFramebuffer(VkDevice _device,
                           VkFramebuffer *pFramebuffer)
 {
    VK_FROM_HANDLE(tu_device, device, _device);
+   size_t fb_sz = sizeof(struct tu_a5xx_framebuffer) +
+                  pCreateInfo->attachmentCount * sizeof(struct tu_a5xx_image_view *);
    struct tu_a5xx_framebuffer *fb =
       (struct tu_a5xx_framebuffer *)vk_zalloc2(
-         &device->vk.alloc, pAllocator, sizeof(*fb), 8,
+         &device->vk.alloc, pAllocator, fb_sz, 8,
          VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
    if (!fb)
       return VK_ERROR_OUT_OF_HOST_MEMORY;
@@ -2917,7 +2932,7 @@ tu_a5xx_CreateFramebuffer(VkDevice _device,
    fb->width = pCreateInfo->width;
    fb->height = pCreateInfo->height;
    fb->layers = pCreateInfo->layers ? pCreateInfo->layers : 1u;
-   fb->attachment_count = MIN2(pCreateInfo->attachmentCount, TU_A5XX_MAX_ATTACHMENTS);
+   fb->attachment_count = pCreateInfo->attachmentCount;
    for (uint32_t i = 0; i < fb->attachment_count; i++) {
       VK_FROM_HANDLE(tu_a5xx_image_view, iv, pCreateInfo->pAttachments[i]);
       fb->attachments[i] = iv;
@@ -3872,7 +3887,7 @@ tu_a5xx_bind_subpass_mrts(struct tu_cmd_buffer *cmd,
 
    if (rp && subpass < rp->subpass_count) {
       for (uint32_t c = 0; c < rp->subpasses[subpass].color_count; c++) {
-         int8_t att = rp->subpasses[subpass].color_att[c];
+         int32_t att = rp->subpasses[subpass].color_att[c];
          if (att >= 0 && (uint32_t)att < fb->attachment_count &&
              fb->attachments[att] && fb->attachments[att]->image &&
              !fb->attachments[att]->image->is_depth) {
@@ -3945,7 +3960,7 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
    if (rp && rp->subpass_count > 0) {
       const auto *sp = &rp->subpasses[0];
       for (uint32_t c = 0; c < sp->color_count; c++) {
-         int8_t ca = sp->color_att[c];
+         int32_t ca = sp->color_att[c];
          if (ca < 0 || (uint32_t)ca >= fb->attachment_count)
             continue;
          if (!fb->attachments[ca] || !fb->attachments[ca]->image)
@@ -4292,8 +4307,8 @@ tu_a5xx_resolve_subpass(struct tu_cmd_buffer *cmd,
    const auto *sp = &st->rp->subpasses[st->cur_subpass];
    bool any = false;
    for (uint32_t c = 0; c < sp->color_count; c++) {
-      int8_t ca = sp->color_att[c];
-      int8_t ra = sp->resolve_att[c];
+      int32_t ca = sp->color_att[c];
+      int32_t ra = sp->resolve_att[c];
       if (ca < 0 || ra < 0 || (uint32_t)ca >= st->fb->attachment_count ||
           (uint32_t)ra >= st->fb->attachment_count)
          continue;
@@ -4392,13 +4407,25 @@ tu_a5xx_CreateRenderPass2(VkDevice _device,
    if (!rp)
       return VK_ERROR_OUT_OF_HOST_MEMORY;
    vk_object_base_init(&device->vk, &rp->base, VK_OBJECT_TYPE_RENDER_PASS);
-   rp->attachment_count = MIN2(pCreateInfo->attachmentCount, TU_A5XX_MAX_ATTACHMENTS);
+   rp->attachment_count = pCreateInfo->attachmentCount;
+   rp->subpass_count = pCreateInfo->subpassCount;
+   if (rp->attachment_count) {
+      rp->formats = (VkFormat *)vk_zalloc2(&device->vk.alloc, pAllocator,
+         rp->attachment_count * sizeof(VkFormat), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+      rp->load_ops = (VkAttachmentLoadOp *)vk_zalloc2(&device->vk.alloc, pAllocator,
+         rp->attachment_count * sizeof(VkAttachmentLoadOp), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+      rp->stencil_load_ops = (VkAttachmentLoadOp *)vk_zalloc2(&device->vk.alloc, pAllocator,
+         rp->attachment_count * sizeof(VkAttachmentLoadOp), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+   }
+   if (rp->subpass_count) {
+      rp->subpasses = (decltype(rp->subpasses))vk_zalloc2(&device->vk.alloc, pAllocator,
+         rp->subpass_count * sizeof(*rp->subpasses), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+   }
    for (uint32_t i = 0; i < rp->attachment_count; i++) {
       rp->formats[i] = pCreateInfo->pAttachments[i].format;
       rp->load_ops[i] = pCreateInfo->pAttachments[i].loadOp;
       rp->stencil_load_ops[i] = pCreateInfo->pAttachments[i].stencilLoadOp;
    }
-   rp->subpass_count = MIN2(pCreateInfo->subpassCount, TU_A5XX_MAX_SUBPASSES);
    for (uint32_t s = 0; s < rp->subpass_count; s++) {
       const VkSubpassDescription2 *sp = &pCreateInfo->pSubpasses[s];
       uint32_t cc = MIN2(sp->colorAttachmentCount, 8u);
@@ -4406,15 +4433,15 @@ tu_a5xx_CreateRenderPass2(VkDevice _device,
       for (uint32_t c = 0; c < cc; c++) {
          uint32_t a = sp->pColorAttachments[c].attachment;
          rp->subpasses[s].color_att[c] =
-            (a != VK_ATTACHMENT_UNUSED && a < TU_A5XX_MAX_ATTACHMENTS) ? (int8_t)a : -1;
+            (a != VK_ATTACHMENT_UNUSED && a < rp->attachment_count) ? (int32_t)a : -1;
          uint32_t ra = sp->pResolveAttachments ? sp->pResolveAttachments[c].attachment : VK_ATTACHMENT_UNUSED;
          rp->subpasses[s].resolve_att[c] =
-            (ra != VK_ATTACHMENT_UNUSED && ra < TU_A5XX_MAX_ATTACHMENTS) ? (int8_t)ra : -1;
+            (ra != VK_ATTACHMENT_UNUSED && ra < rp->attachment_count) ? (int32_t)ra : -1;
       }
       if (sp->pDepthStencilAttachment &&
           sp->pDepthStencilAttachment->attachment != VK_ATTACHMENT_UNUSED &&
-          sp->pDepthStencilAttachment->attachment < TU_A5XX_MAX_ATTACHMENTS)
-         rp->subpasses[s].depth_att = (int8_t)sp->pDepthStencilAttachment->attachment;
+          sp->pDepthStencilAttachment->attachment < rp->attachment_count)
+         rp->subpasses[s].depth_att = (int32_t)sp->pDepthStencilAttachment->attachment;
       else
          rp->subpasses[s].depth_att = -1;
    }
