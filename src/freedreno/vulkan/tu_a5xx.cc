@@ -5248,7 +5248,8 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
                                        pipe->logic_op_enable, pipe->logic_op,
                                        st->mrt_count,
                                        pipe->alpha_to_coverage, pipe->alpha_to_one,
-                                       pipe->sample_mask, pipe->force_late_z);
+                                       pipe->sample_mask,
+                                       pipe->force_late_z ? (pipe->gfx_hw_prog.fragcoord_compmask ? 3u : 1u) : 0u);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_fs_output_cntl(tmp, st->mrt_count,
                                            pipe->fs_writes_pos, pipe->fs_posz_regid,
@@ -8221,7 +8222,8 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
                                        pipe->logic_op_enable, pipe->logic_op,
                                        st->mrt_count,
                                        pipe->alpha_to_coverage, pipe->alpha_to_one,
-                                       pipe->sample_mask, pipe->force_late_z);
+                                       pipe->sample_mask,
+                                       pipe->force_late_z ? (pipe->gfx_hw_prog.fragcoord_compmask ? 3u : 1u) : 0u);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_fs_output_cntl(tmp, st->mrt_count,
                                            pipe->fs_writes_pos, pipe->fs_posz_regid,
@@ -8296,7 +8298,8 @@ tu_a5xx_CmdDrawIndirect(VkCommandBuffer commandBuffer,
                                        pipe->logic_op_enable, pipe->logic_op,
                                        st->mrt_count,
                                        pipe->alpha_to_coverage, pipe->alpha_to_one,
-                                       pipe->sample_mask, pipe->force_late_z);
+                                       pipe->sample_mask,
+                                       pipe->force_late_z ? (pipe->gfx_hw_prog.fragcoord_compmask ? 3u : 1u) : 0u);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_fs_output_cntl(tmp, st->mrt_count,
                                            pipe->fs_writes_pos, pipe->fs_posz_regid,
@@ -8386,7 +8389,8 @@ tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
                                        pipe->logic_op_enable, pipe->logic_op,
                                        st->mrt_count,
                                        pipe->alpha_to_coverage, pipe->alpha_to_one,
-                                       pipe->sample_mask, pipe->force_late_z);
+                                       pipe->sample_mask,
+                                       pipe->force_late_z ? (pipe->gfx_hw_prog.fragcoord_compmask ? 3u : 1u) : 0u);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_fs_output_cntl(tmp, st->mrt_count,
                                            pipe->fs_writes_pos, pipe->fs_posz_regid,
