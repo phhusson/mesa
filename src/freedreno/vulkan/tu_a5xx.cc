@@ -3338,6 +3338,9 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
       pipe->topology = ci->pInputAssemblyState
          ? (uint32_t)ci->pInputAssemblyState->topology
          : (uint32_t)VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+      pipe->gfx_hw_prog.primitive_restart = ci->pInputAssemblyState
+         ? ci->pInputAssemblyState->primitiveRestartEnable
+         : false;
       pipe->cull_mode = ci->pRasterizationState
          ? (uint32_t)ci->pRasterizationState->cullMode : 0u;
       pipe->polygon_mode = ci->pRasterizationState

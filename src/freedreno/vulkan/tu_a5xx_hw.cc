@@ -1629,7 +1629,8 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
    *p++ = prog->writes_psize ? A5XX_PC_PRIM_VTX_CNTL_PSIZE : 0;
 
    emit_pkt4(&p, REG_A5XX_PC_PRIMITIVE_CNTL, 1);
-   *p++ = A5XX_PC_PRIMITIVE_CNTL_STRIDE_IN_VPC(prog->max_loc);
+   *p++ = A5XX_PC_PRIMITIVE_CNTL_STRIDE_IN_VPC(prog->max_loc) |
+          (prog->primitive_restart ? A5XX_PC_PRIMITIVE_CNTL_PRIMITIVE_RESTART : 0u);
 
    emit_pkt4(&p, REG_A5XX_SP_PRIMITIVE_CNTL, 1);
    *p++ = A5XX_SP_PRIMITIVE_CNTL_VSOUT(prog->vs_out_cnt);
@@ -3212,6 +3213,8 @@ tu_a5xx_hw_emit_draw_indexed(uint32_t *out, uint32_t prim_type,
                              bool is_u16)
 {
    uint32_t *p = out;
+   emit_pkt4(&p, REG_A5XX_PC_RESTART_INDEX, 1);
+   *p++ = is_u16 ? 0xffffu : 0xffffffffu;
    emit_pkt4(&p, REG_A5XX_VFD_INDEX_OFFSET, 2);
    *p++ = (uint32_t)vertex_offset;
    *p++ = first_instance;
@@ -3254,6 +3257,8 @@ tu_a5xx_hw_emit_draw_indexed_indirect(uint32_t *out, uint32_t prim_type,
                                       bool is_u16, uint64_t indirect_iova)
 {
    uint32_t *p = out;
+   emit_pkt4(&p, REG_A5XX_PC_RESTART_INDEX, 1);
+   *p++ = is_u16 ? 0xffffu : 0xffffffffu;
    emit_pkt7(&p, CP_WAIT_FOR_ME, 0);
    emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
    emit_pkt7(&p, CP_DRAW_INDX_INDIRECT, 6);
