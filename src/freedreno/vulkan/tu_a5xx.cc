@@ -7006,13 +7006,17 @@ tu_a5xx_copy_depth_to_buf(struct tu_cmd_buffer *cmd,
    uint32_t btmp[128];
    if (src->depth_linear) {
       uint32_t row_bytes = w * src->cpp;
-      uint32_t row_dwords = (row_bytes + 3u) / 4u;
       for (uint32_t y = 0; y < h; y++) {
          uint64_t sa = src_iova + (uint64_t)(sy + y) * src_pitch + (uint64_t)sx * src->cpp;
          uint64_t da = dst_base + (uint64_t)y * dst_pitch;
-         for (uint32_t x = 0; x < row_dwords; x++) {
-            unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(btmp, da + x * 4u, sa + x * 4u);
-            tu_a5xx_emit_dwords(&cmd->cs, btmp, ndw);
+         if ((sa & 3u) == 0 && (da & 3u) == 0 && (row_bytes & 3u) == 0) {
+            uint32_t row_dwords = row_bytes / 4u;
+            for (uint32_t x = 0; x < row_dwords; x++) {
+               unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(btmp, da + x * 4u, sa + x * 4u);
+               tu_a5xx_emit_dwords(&cmd->cs, btmp, ndw);
+            }
+         } else {
+            tu_a5xx_emit_byte_copy_row(cmd, sa, da, row_bytes);
          }
       }
       unsigned fndw = tu_a5xx_hw_emit_wfi(btmp);
@@ -7050,14 +7054,18 @@ tu_a5xx_copy_depth_to_buf(struct tu_cmd_buffer *cmd,
    tu_a5xx_emit_dwords(&cmd->cs, btmp, fndw);
 
    uint32_t row_bytes = w * src->cpp;
-   uint32_t row_dwords = (row_bytes + 3u) / 4u;
    uint32_t tmp[8];
    for (uint32_t y = 0; y < h; y++) {
       uint64_t sa = st_iova + (uint64_t)y * st_pitch;
       uint64_t da = dst_base + (uint64_t)y * dst_pitch;
-      for (uint32_t x = 0; x < row_dwords; x++) {
-         unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, da + x * 4u, sa + x * 4u);
-         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      if ((sa & 3u) == 0 && (da & 3u) == 0 && (row_bytes & 3u) == 0) {
+         uint32_t row_dwords = row_bytes / 4u;
+         for (uint32_t x = 0; x < row_dwords; x++) {
+            unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, da + x * 4u, sa + x * 4u);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         }
+      } else {
+         tu_a5xx_emit_byte_copy_row(cmd, sa, da, row_bytes);
       }
    }
    unsigned wndw = tu_a5xx_hw_emit_wfi(tmp);
@@ -7799,12 +7807,17 @@ tu_a5xx_copy_image_to_buffer_region(struct tu_cmd_buffer *cmd,
                unsigned fndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
                tu_a5xx_emit_dwords(&cmd->cs, tmp, fndw);
                for (uint32_t y = 0; y < h; y++) {
-                  uint32_t row_dw = (w + 3u) / 4u;
-                  for (uint32_t x = 0; x < row_dw; x++) {
-                     unsigned mndw = tu_a5xx_hw_emit_mem_to_mem(
-                        tmp, dst_base + (uint64_t)y * row_len + x * 4u,
-                        stg_iova + (uint64_t)y * lin_pitch + x * 4u);
-                     tu_a5xx_emit_dwords(&cmd->cs, tmp, mndw);
+                  uint64_t sa = stg_iova + (uint64_t)y * lin_pitch;
+                  uint64_t da = dst_base + (uint64_t)y * row_len;
+                  if ((sa & 3u) == 0 && (da & 3u) == 0 && (w & 3u) == 0) {
+                     uint32_t row_dw = w / 4u;
+                     for (uint32_t x = 0; x < row_dw; x++) {
+                        unsigned mndw = tu_a5xx_hw_emit_mem_to_mem(
+                           tmp, da + x * 4u, sa + x * 4u);
+                        tu_a5xx_emit_dwords(&cmd->cs, tmp, mndw);
+                     }
+                  } else {
+                     tu_a5xx_emit_byte_copy_row(cmd, sa, da, w);
                   }
                }
             }
