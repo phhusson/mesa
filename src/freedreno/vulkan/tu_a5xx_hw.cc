@@ -2502,10 +2502,12 @@ tu_a5xx_hw_emit_storage_image(uint32_t *out,
    *p++ = CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS) |
           CP_LOAD_STATE4_1_EXT_SRC_ADDR(0);
    *p++ = CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0);
+   uint32_t sw = is_buf ? (width & 0xffffu) : width;
+   uint32_t sh = is_buf ? (width >> 16) : height;
    *p++ = A5XX_SSBO_1_0_FMT((enum a5xx_tex_fmt)ibo_fmt) |
           A5XX_SSBO_1_0_SWAP((enum a3xx_color_swap)swap) |
-          A5XX_SSBO_1_0_WIDTH(tw);
-   *p++ = A5XX_SSBO_1_1_HEIGHT(th) |
+          A5XX_SSBO_1_0_WIDTH(sw);
+   *p++ = A5XX_SSBO_1_1_HEIGHT(sh) |
           A5XX_SSBO_1_1_DEPTH(depth);
 
    emit_pkt7(&p, CP_LOAD_STATE4, 3 + 2);
