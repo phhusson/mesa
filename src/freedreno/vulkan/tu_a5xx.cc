@@ -4491,11 +4491,13 @@ tu_a5xx_CmdNextSubpass(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
    struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
-   uint32_t tmp[16];
-   unsigned ndw = tu_a5xx_hw_emit_cache_flush_ts(tmp, cmd->device->global_bo->iova, 0);
+   uint32_t tmp[32];
+   unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    if (st) {
       tu_a5xx_resolve_subpass(cmd, st);
+      ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       st->cur_subpass++;
       if (st->rp && st->fb)
          tu_a5xx_bind_subpass_mrts(cmd, st, st->rp, st->fb, st->cur_subpass);
@@ -6405,10 +6407,17 @@ tu_a5xx_emit_msaa_resolve_region(struct tu_cmd_buffer *cmd,
    uint32_t dmip = rg->dstSubresource.mipLevel;
    uint32_t spitch = src->mip_pitch[smip] ? src->mip_pitch[smip] : src->pitch;
    uint32_t dpitch = dst->mip_pitch[dmip] ? dst->mip_pitch[dmip] : dst->pitch;
+   uint32_t s_layers = src->is_3d ? MAX2(1u, src->depth >> smip) : src->array_layers;
+   uint32_t d_layers = dst->is_3d ? MAX2(1u, dst->depth >> dmip) : dst->array_layers;
+   uint32_t s_stride = src->is_3d ? src->mip_slice_size[smip] : src->layer_size;
+   uint32_t d_stride = dst->is_3d ? dst->mip_slice_size[dmip] : dst->layer_size;
+   uint32_t s_base = (src->is_3d && rg->srcOffset.z > 0) ? (uint32_t)rg->srcOffset.z : rg->srcSubresource.baseArrayLayer;
+   uint32_t d_base = (dst->is_3d && rg->dstOffset.z > 0) ? (uint32_t)rg->dstOffset.z : rg->dstSubresource.baseArrayLayer;
    uint32_t layers = rg->srcSubresource.layerCount ? rg->srcSubresource.layerCount : 1u;
    if (layers == VK_REMAINING_ARRAY_LAYERS)
-      layers = src->array_layers > rg->srcSubresource.baseArrayLayer
-         ? src->array_layers - rg->srcSubresource.baseArrayLayer : 0u;
+      layers = s_layers > s_base ? s_layers - s_base : 0u;
+   if ((src->is_3d || dst->is_3d) && rg->extent.depth > layers)
+      layers = rg->extent.depth;
    if (w == 0 || h == 0 || layers == 0)
       return true;
 
@@ -6432,16 +6441,16 @@ tu_a5xx_emit_msaa_resolve_region(struct tu_cmd_buffer *cmd,
       tu_a5xx_emit_dwords(&cmd->cs, const_buf, cndw);
    }
    for (uint32_t l = 0; l < layers; l++) {
-      uint32_t sal = rg->srcSubresource.baseArrayLayer + l;
-      uint32_t dal = rg->dstSubresource.baseArrayLayer + l;
-      if (sal >= src->array_layers || dal >= dst->array_layers)
+      uint32_t sal = s_base + l;
+      uint32_t dal = d_base + l;
+      if (sal >= s_layers || dal >= d_layers)
          break;
       uint64_t saddrs[2] = {
-         src->iova + src->mip_offset[smip] + (uint64_t)sal * src->layer_size,
-         dst->iova + dst->mip_offset[dmip] + (uint64_t)dal * dst->layer_size,
+         src->iova + src->mip_offset[smip] + (uint64_t)sal * s_stride,
+         dst->iova + dst->mip_offset[dmip] + (uint64_t)dal * d_stride,
       };
-      uint32_t ssizes[2] = { src->layer_size ? src->layer_size : src->size,
-                             dst->layer_size ? dst->layer_size : dst->size };
+      uint32_t ssizes[2] = { s_stride ? s_stride : src->size,
+                             d_stride ? d_stride : dst->size };
       ndw = tu_a5xx_hw_emit_cs_ssbos(tmp, 2, saddrs, ssizes);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_cs_dispatch(tmp, e->prog.local_size, w / px_per_wg, h, nwords);
