@@ -3559,7 +3559,15 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          }
       }
       gp->pos_loc = l.max_loc;
-      ir3_link_add(&l, VARYING_SLOT_POS, gp->pos_regid, 0xf, l.max_loc);
+      if (gp->pos_regid != (63u << 2))
+         ir3_link_add(&l, VARYING_SLOT_POS, gp->pos_regid, 0xf, l.max_loc);
+      uint32_t psize_regid = vs ? ir3_find_output_regid(vs, VARYING_SLOT_PSIZ) : (63u << 2);
+      gp->psize_loc = 0xffu;
+      gp->writes_psize = vs ? vs->writes_psize : false;
+      if (psize_regid != (63u << 2)) {
+         gp->psize_loc = l.max_loc;
+         ir3_link_add(&l, VARYING_SLOT_PSIZ, psize_regid, 0x1, l.max_loc);
+      }
       gp->vs_out_cnt = MIN2(l.cnt, 32u);
       gp->max_loc = l.max_loc;
       for (unsigned k = 0; k < gp->vs_out_cnt; k++) {
@@ -5853,7 +5861,10 @@ tu_a5xx_ensure_blit_progs(struct tu_device *device)
          ir3_link_shaders(&l, vs_v, fs_v, true);
          memcpy(gp->varmask, l.varmask, sizeof(gp->varmask));
          gp->pos_loc = l.max_loc;
-         ir3_link_add(&l, VARYING_SLOT_POS, gp->pos_regid, 0xf, l.max_loc);
+         if (gp->pos_regid != (63u << 2))
+            ir3_link_add(&l, VARYING_SLOT_POS, gp->pos_regid, 0xf, l.max_loc);
+         gp->psize_loc = 0xffu;
+         gp->writes_psize = false;
          gp->vs_out_cnt = MIN2(l.cnt, 32u);
          gp->max_loc = l.max_loc;
          for (unsigned k = 0; k < gp->vs_out_cnt; k++) {

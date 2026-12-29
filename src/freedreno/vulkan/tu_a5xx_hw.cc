@@ -1626,7 +1626,7 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
    }
 
    emit_pkt4(&p, REG_A5XX_PC_PRIM_VTX_CNTL, 1);
-   *p++ = 0;
+   *p++ = prog->writes_psize ? A5XX_PC_PRIM_VTX_CNTL_PSIZE : 0;
 
    emit_pkt4(&p, REG_A5XX_PC_PRIMITIVE_CNTL, 1);
    *p++ = A5XX_PC_PRIMITIVE_CNTL_STRIDE_IN_VPC(prog->max_loc);
@@ -1732,7 +1732,7 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
 
    emit_pkt4(&p, REG_A5XX_VPC_PACK, 1);
    *p++ = A5XX_VPC_PACK_NUMNONPOSVAR(prog->pos_loc) |
-          A5XX_VPC_PACK_PSIZELOC(0xff);
+          A5XX_VPC_PACK_PSIZELOC(prog->writes_psize ? prog->psize_loc : 0xff);
 
    emit_pkt4(&p, REG_A5XX_VPC_VARYING_INTERP_MODE(0), 8);
    for (unsigned i = 0; i < 8; i++)

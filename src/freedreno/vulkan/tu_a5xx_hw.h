@@ -52,6 +52,8 @@ struct tu_a5xx_gfx_prog {
    uint32_t instance_regid;
    uint32_t pos_regid;
    uint32_t pos_loc;
+   uint32_t psize_loc;
+   bool writes_psize;
    uint32_t color_regid[8];
    uint32_t ij_regid[6];
    uint32_t face_regid;
