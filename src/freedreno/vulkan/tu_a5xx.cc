@@ -66,6 +66,8 @@ struct tu_a5xx_descriptor_set_layout {
    uint32_t total_images;
    uint32_t total_tex;
    uint32_t total_samp;
+   bool has_immutable_samplers;
+   struct tu_a5xx_sampler *immutable_samplers[TU_A5XX_MAX_TEXTURES];
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_descriptor_set_layout, base,
                                VkDescriptorSetLayout,
@@ -1193,6 +1195,13 @@ tu_a5xx_CreateDescriptorSetLayout(VkDevice _device,
                  b->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER) {
          img_off += b->descriptorCount;
       } else if (b->descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
+         if (b->pImmutableSamplers) {
+            for (uint32_t k = 0; k < b->descriptorCount && (samp_off + k) < TU_A5XX_MAX_TEXTURES; k++) {
+               VK_FROM_HANDLE(tu_a5xx_sampler, sp, b->pImmutableSamplers[k]);
+               layout->immutable_samplers[samp_off + k] = sp;
+            }
+            layout->has_immutable_samplers = true;
+         }
          tex_off += b->descriptorCount;
          samp_off += b->descriptorCount;
       } else if (b->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
@@ -1200,6 +1209,13 @@ tu_a5xx_CreateDescriptorSetLayout(VkDevice _device,
                  b->descriptorType == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT) {
          tex_off += b->descriptorCount;
       } else if (b->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER) {
+         if (b->pImmutableSamplers) {
+            for (uint32_t k = 0; k < b->descriptorCount && (samp_off + k) < TU_A5XX_MAX_TEXTURES; k++) {
+               VK_FROM_HANDLE(tu_a5xx_sampler, sp, b->pImmutableSamplers[k]);
+               layout->immutable_samplers[samp_off + k] = sp;
+            }
+            layout->has_immutable_samplers = true;
+         }
          samp_off += b->descriptorCount;
       }
       layout->binding_count++;
@@ -1379,6 +1395,8 @@ tu_a5xx_AllocateDescriptorSets(VkDevice _device,
       set->image_count = dsl ? dsl->total_images : 0;
       set->tex_count = dsl ? dsl->total_tex : 0;
       set->samp_count = dsl ? dsl->total_samp : 0;
+      if (dsl && dsl->has_immutable_samplers)
+         memcpy(set->samplers, dsl->immutable_samplers, sizeof(set->samplers));
       pDescriptorSets[i] = tu_a5xx_descriptor_set_to_handle(set);
    }
    return VK_SUCCESS;
@@ -1508,7 +1526,7 @@ tu_a5xx_UpdateDescriptorSets(VkDevice _device,
             }
             if (is_samp) {
                uint32_t sslot = base_samp_slot + wr->dstArrayElement + i;
-               if (sslot < TU_A5XX_MAX_TEXTURES) {
+               if (sslot < TU_A5XX_MAX_TEXTURES && !set->layout->immutable_samplers[sslot]) {
                   VK_FROM_HANDLE(tu_a5xx_sampler, sp, wr->pImageInfo[i].sampler);
                   set->samplers[sslot] = sp;
                }
