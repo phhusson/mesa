@@ -2490,8 +2490,8 @@ tu_a5xx_hw_emit_storage_image(uint32_t *out,
           CP_LOAD_STATE4_1_EXT_SRC_ADDR(0);
    *p++ = CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0);
    *p++ = A5XX_SSBO_0_0_BASE_LO(0);
-   *p++ = A5XX_SSBO_0_1_PITCH(pitch);
-   *p++ = A5XX_SSBO_0_2_ARRAY_PITCH(aligned_array_pitch);
+   *p++ = A5XX_SSBO_0_1_PITCH(is_buf ? 0u : pitch);
+   *p++ = A5XX_SSBO_0_2_ARRAY_PITCH(is_buf ? 0u : aligned_array_pitch);
    *p++ = A5XX_SSBO_0_3_CPP(cpp);
 
    emit_pkt7(&p, CP_LOAD_STATE4, 3 + 2);
