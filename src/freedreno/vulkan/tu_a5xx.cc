@@ -1959,7 +1959,12 @@ tu_a5xx_lower_tex_derefs_cb(nir_builder *b, nir_instr *instr, void *data)
             }
          }
          if (deref && deref->deref_type == nir_deref_type_array) {
-            if (nir_src_is_const(deref->arr.index)) {
+            if (nir_tex_instr_src_index(tex, nir_tex_src_texture_offset) >= 0) {
+               /* nir_lower_input_attachments already emitted texture_offset */
+               tex->texture_index = slot;
+               nir_tex_instr_remove_src(tex, i);
+               i--;
+            } else if (nir_src_is_const(deref->arr.index)) {
                tex->texture_index = slot + nir_src_as_uint(deref->arr.index);
                nir_tex_instr_remove_src(tex, i);
                i--;
