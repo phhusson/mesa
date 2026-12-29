@@ -5609,7 +5609,9 @@ tu_a5xx_CmdCopyImage(VkCommandBuffer commandBuffer,
       tu_a5xx_copy_image_region(cmd, src, dst, &rg);
    }
    uint32_t tmp[32];
-   unsigned ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+   unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
 
@@ -5623,7 +5625,9 @@ tu_a5xx_CmdCopyImage2(VkCommandBuffer commandBuffer,
    for (uint32_t r = 0; r < pInfo->regionCount; r++)
       tu_a5xx_copy_image_region(cmd, src, dst, &pInfo->pRegions[r]);
    uint32_t tmp[32];
-   unsigned ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+   unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
 
