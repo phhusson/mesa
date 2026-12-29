@@ -2763,9 +2763,10 @@ tu_a5xx_CreateImage(VkDevice _device,
    img->is_snorm = vk_format_is_snorm(img->format);
    if (img->format == VK_FORMAT_D32_SFLOAT_S8_UINT) {
       img->stencil_offset = ALIGN_POT(img->size, 4096u);
+      uint32_t s_samp = img->samples > 1u ? img->samples : 1u;
       if (img->mip_levels > 1u || img->array_layers > 1u) {
          uint32_t pa_bytes = 64u;
-         uint32_t pitch0 = ALIGN_POT(img->width, pa_bytes);
+         uint32_t pitch0 = ALIGN_POT(img->width * s_samp, pa_bytes);
          uint32_t running = 0;
          img->stencil_pitch_align = 0;
          for (uint32_t l = 0; l < img->mip_levels; l++) {
@@ -2782,7 +2783,7 @@ tu_a5xx_CreateImage(VkDevice _device,
          img->stencil_size = img->stencil_layer_size * img->array_layers;
       } else {
          img->stencil_pitch_align = 0;
-         img->stencil_pitch = ALIGN_POT(img->width, 128u);
+         img->stencil_pitch = ALIGN_POT(img->width * s_samp, 128u);
          img->stencil_size = img->stencil_pitch * ALIGN_POT(img->height, 32u);
          img->stencil_layer_size = ALIGN_POT(img->stencil_size, 4096u);
          img->stencil_mip_offset[0] = 0;
