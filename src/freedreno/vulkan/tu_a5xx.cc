@@ -250,6 +250,7 @@ struct tu_a5xx_pipeline {
    struct ir3_shader *cs_shader;
    struct ir3_shader_variant *cs_variant;
    struct tu_suballoc_bo cs_binary_bo;
+   struct tu_bo *cs_pvtmem_bo;
    struct tu_a5xx_cs_prog cs_hw_prog;
    /* Graphics */
    struct ir3_shader *vs_shader;
@@ -2080,6 +2081,19 @@ tu_a5xx_CreateComputePipelines_locked(VkDevice _device,
       pipe->cs_hw_prog.local_size[2] = v->local_size[2] ? v->local_size[2] : 1;
       pipe->cs_hw_prog.double_threadsize = v->info.double_threadsize;
       pipe->cs_hw_prog.has_ssbo = v->has_ssbo;
+      if (v->pvtmem_size > 0) {
+         const struct fd_dev_info *dinfo = device->physical_device->info;
+         uint32_t per_fiber = util_next_power_of_two(ALIGN_POT(v->pvtmem_size, 512u));
+         uint32_t per_sp = ALIGN_POT(per_fiber * dinfo->fibers_per_sp, 4096u);
+         uint32_t total = per_sp * dinfo->num_sp_cores;
+         if (tu_bo_init_new(device, NULL, &pipe->cs_pvtmem_bo, total,
+                            (enum tu_bo_alloc_flags)TU_BO_ALLOC_INTERNAL_RESOURCE,
+                            "a5xx_cs_pvtmem") == VK_SUCCESS) {
+            pipe->cs_hw_prog.pvtmem_iova = pipe->cs_pvtmem_bo->iova;
+            pipe->cs_hw_prog.pvtmem_per_fiber = per_fiber;
+            pipe->cs_hw_prog.pvtmem_per_sp = per_sp;
+         }
+      }
 
       pPipelines[i] = tu_a5xx_pipeline_to_handle(pipe);
    }
@@ -2097,6 +2111,8 @@ tu_a5xx_DestroyPipeline(VkDevice _device,
    if (!pipe)
       return;
    if (pipe->is_compute) {
+      if (pipe->cs_pvtmem_bo)
+         tu_bo_finish(device, pipe->cs_pvtmem_bo);
       tu_suballoc_bo_free(&device->pipeline_suballoc, &pipe->cs_binary_bo);
       ir3_shader_destroy(pipe->cs_shader);
    } else {
