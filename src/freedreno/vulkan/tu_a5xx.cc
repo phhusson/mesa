@@ -2024,16 +2024,15 @@ tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
          struct tu_a5xx_image *img = iv->image;
          uint32_t lvl = iv->base_mip_level < img->mip_levels ? iv->base_mip_level : 0;
          uint32_t w = img->width >> lvl;
-         uint32_t h = img->height >> lvl;
+         uint32_t h = img->height ? MAX2(1u, img->height >> lvl) : 0u;
          if (!w) w = 1;
-         if (!h) h = 1;
          uint32_t cnt = iv->level_count ? iv->level_count : img->mip_levels;
          if (lvl + cnt > img->mip_levels)
             cnt = img->mip_levels - lvl;
          uint32_t base_layer = iv->base_array_layer;
          uint32_t layer_cnt = iv->layer_count ? iv->layer_count : img->array_layers;
          uint32_t tex_type = 1; /* A5XX_TEX_2D */
-         uint32_t tex_depth = layer_cnt;
+         uint32_t tex_depth = (img->height == 0u && img->depth == 0u) ? 0u : layer_cnt;
          uint32_t arr_pitch = img->layer_size ? img->layer_size : img->size;
          uint32_t min_layersz = 0;
          uint64_t iova = img->iova + img->mip_offset[lvl];

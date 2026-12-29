@@ -2446,6 +2446,10 @@ tu_a5xx_hw_emit_storage_image(uint32_t *out,
    enum a4xx_state_block imgsb = is_fs ? SB4_SSBO : SB4_CS_SSBO;
    uint32_t aligned_array_pitch = (array_pitch + 4095u) & ~4095u;
 
+   bool is_buf = (height == 0 && depth == 0 && !is_3d);
+   uint32_t tw = is_buf ? (width & 0x7fffu) : width;
+   uint32_t th = is_buf ? (width >> 15) : height;
+
    /* Texture descriptor for imageLoad() */
    if (tex_slot != 0xffu) {
       emit_pkt7(&p, CP_LOAD_STATE4, 3 + 12);
@@ -2458,9 +2462,8 @@ tu_a5xx_hw_emit_storage_image(uint32_t *out,
       *p++ = CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0);
       *p++ = A5XX_TEX_CONST_0_FMT((enum a5xx_tex_fmt)fmt) | swiz |
              (srgb ? A5XX_TEX_CONST_0_SRGB : 0);
-      *p++ = A5XX_TEX_CONST_1_WIDTH(width) |
-             A5XX_TEX_CONST_1_HEIGHT(height);
-      bool is_buf = (height == 0 && depth == 0 && !is_3d);
+      *p++ = A5XX_TEX_CONST_1_WIDTH(tw) |
+             A5XX_TEX_CONST_1_HEIGHT(th);
       *p++ = A5XX_TEX_CONST_2_TYPE(is_3d ? A5XX_TEX_3D : A5XX_TEX_2D) |
              (is_buf ? A5XX_TEX_CONST_2_BUFFER : 0u) |
              A5XX_TEX_CONST_2_PITCHALIGN(0) |
@@ -2501,8 +2504,8 @@ tu_a5xx_hw_emit_storage_image(uint32_t *out,
    *p++ = CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0);
    *p++ = A5XX_SSBO_1_0_FMT((enum a5xx_tex_fmt)ibo_fmt) |
           A5XX_SSBO_1_0_SWAP((enum a3xx_color_swap)swap) |
-          A5XX_SSBO_1_0_WIDTH(width);
-   *p++ = A5XX_SSBO_1_1_HEIGHT(height) |
+          A5XX_SSBO_1_0_WIDTH(tw);
+   *p++ = A5XX_SSBO_1_1_HEIGHT(th) |
           A5XX_SSBO_1_1_DEPTH(depth);
 
    emit_pkt7(&p, CP_LOAD_STATE4, 3 + 2);
@@ -2944,12 +2947,16 @@ tu_a5xx_hw_emit_sampled_image(uint32_t *out, uint32_t stage, uint32_t slot,
           A5XX_TEX_CONST_0_MIPLVLS(mip_levels > 0 ? mip_levels - 1 : 0) |
           A5XX_TEX_CONST_0_TILE_MODE(tm) |
           (srgb ? A5XX_TEX_CONST_0_SRGB : 0);
-   *p++ = A5XX_TEX_CONST_1_WIDTH(width) |
-          A5XX_TEX_CONST_1_HEIGHT(height);
+   bool is_buf = (height == 0 && depth == 0 && tex_type != A5XX_TEX_3D);
+   uint32_t tw = is_buf ? (width & 0x7fffu) : width;
+   uint32_t th = is_buf ? (width >> 15) : height;
+   *p++ = A5XX_TEX_CONST_1_WIDTH(tw) |
+          A5XX_TEX_CONST_1_HEIGHT(th);
    *p++ = A5XX_TEX_CONST_2_TYPE((enum a5xx_tex_type)tex_type) |
-          A5XX_TEX_CONST_2_PITCHALIGN(pitch_align) |
-          A5XX_TEX_CONST_2_PITCH(pitch);
-   *p++ = A5XX_TEX_CONST_3_ARRAY_PITCH(aligned_array_pitch) |
+          (is_buf ? A5XX_TEX_CONST_2_BUFFER : 0u) |
+          A5XX_TEX_CONST_2_PITCHALIGN(is_buf ? 0u : pitch_align) |
+          A5XX_TEX_CONST_2_PITCH(is_buf ? 0u : pitch);
+   *p++ = A5XX_TEX_CONST_3_ARRAY_PITCH(is_buf ? 0u : aligned_array_pitch) |
           ((tex_type == A5XX_TEX_3D) ? A5XX_TEX_CONST_3_MIN_LAYERSZ(min_layersz) : 0);
    *p++ = (uint32_t)(iova & 0xffffffffu);
    *p++ = (uint32_t)(iova >> 32) | A5XX_TEX_CONST_5_DEPTH(depth);
