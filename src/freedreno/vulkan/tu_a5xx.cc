@@ -4569,41 +4569,82 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
       }
    }
 
-   if (dimg && rp && (uint32_t)depth_idx < rp->attachment_count &&
-       (uint32_t)depth_idx < pRenderPassBegin->clearValueCount &&
-       pRenderPassBegin->pClearValues) {
-      bool clr_d = (rp->load_ops[depth_idx] == VK_ATTACHMENT_LOAD_OP_CLEAR);
-      bool clr_s = (rp->stencil_load_ops[depth_idx] == VK_ATTACHMENT_LOAD_OP_CLEAR);
-      const VkClearDepthStencilValue *ds = &pRenderPassBegin->pClearValues[depth_idx].depthStencil;
-      if ((clr_d || (clr_s && dimg->format == VK_FORMAT_D24_UNORM_S8_UINT)) &&
-          dimg->format != VK_FORMAT_S8_UINT) {
-         uint32_t val = tu_a5xx_pack_clear_depth_dword(dimg->format, ds->depth, ds->stencil);
-         if (dimg->depth_linear) {
-            tu_a5xx_clear_image_rect_cpu_dw_cmd(cmd, &cmd->cs, dimg, ra_x, ra_y, ra_w, ra_h, val);
-         } else {
-            uint32_t zs_mask = 0;
-            if (clr_d) zs_mask |= 0x1u;
-            if (clr_s && dimg->format == VK_FORMAT_D24_UNORM_S8_UINT) zs_mask |= 0x2u;
-            ndw = tu_a5xx_hw_emit_clear_zs_rect(tmp, ra_x, ra_y, ra_w, ra_h,
-                                                val, zs_mask, cmd->device->global_bo->iova);
+   if (rp && pRenderPassBegin->pClearValues) {
+      bool depth_dirty = false;
+      bool any_cleared = false;
+      for (uint32_t a = 0; a < fb->attachment_count && a < rp->attachment_count &&
+           a < pRenderPassBegin->clearValueCount; a++) {
+         if (!fb->attachments[a] || !fb->attachments[a]->image ||
+             !fb->attachments[a]->image->is_depth)
+            continue;
+         struct tu_a5xx_image *adimg = fb->attachments[a]->image;
+         bool clr_d = (rp->load_ops[a] == VK_ATTACHMENT_LOAD_OP_CLEAR);
+         bool clr_s = (rp->stencil_load_ops[a] == VK_ATTACHMENT_LOAD_OP_CLEAR);
+         if (!clr_d && !clr_s)
+            continue;
+         const VkClearDepthStencilValue *ds = &pRenderPassBegin->pClearValues[a].depthStencil;
+         if ((clr_d || (clr_s && adimg->format == VK_FORMAT_D24_UNORM_S8_UINT)) &&
+             adimg->format != VK_FORMAT_S8_UINT) {
+            uint32_t val = tu_a5xx_pack_clear_depth_dword(adimg->format, ds->depth, ds->stencil);
+            if (adimg->depth_linear) {
+               tu_a5xx_clear_image_rect_cpu_dw_cmd(cmd, &cmd->cs, adimg, ra_x, ra_y, ra_w, ra_h, val);
+            } else {
+               if ((int)a != depth_idx) {
+                  uint32_t dfmt = tu_a5xx_hw_vk_to_depth_fmt((uint32_t)adimg->format);
+                  uint32_t dsize = adimg->format == VK_FORMAT_D32_SFLOAT_S8_UINT
+                                      ? adimg->stencil_offset : adimg->size;
+                  ndw = tu_a5xx_hw_emit_depth_buf(tmp, dfmt, adimg->iova, adimg->pitch, dsize);
+                  tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+                  depth_dirty = true;
+               }
+               uint32_t zs_mask = 0;
+               if (clr_d) zs_mask |= 0x1u;
+               if (clr_s && adimg->format == VK_FORMAT_D24_UNORM_S8_UINT) zs_mask |= 0x2u;
+               ndw = tu_a5xx_hw_emit_clear_zs_rect(tmp, ra_x, ra_y, ra_w, ra_h,
+                                                   val, zs_mask, cmd->device->global_bo->iova);
+               tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+            }
+            any_cleared = true;
+         }
+         if (clr_s && adimg->has_separate_stencil) {
+            uint32_t sb = ds->stencil & 0xffu;
+            uint32_t sval = sb | (sb << 8) | (sb << 16) | (sb << 24);
+            uint32_t dwords = adimg->stencil_size / 4u;
+            uint64_t dst = adimg->stencil_iova;
+            uint32_t ctmp[2 + 64];
+            while (dwords > 0) {
+               uint32_t chunk = MIN2(dwords, 64u);
+               unsigned cndw = tu_a5xx_hw_emit_mem_write(ctmp, dst, sval, chunk);
+               tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
+               dst += (uint64_t)chunk * 4u;
+               dwords -= chunk;
+            }
+            any_cleared = true;
+         }
+      }
+      if (depth_dirty && dimg) {
+         uint32_t dfmt = tu_a5xx_hw_vk_to_depth_fmt((uint32_t)dimg->format);
+         uint32_t dsize = dimg->format == VK_FORMAT_D32_SFLOAT_S8_UINT
+                             ? dimg->stencil_offset : dimg->size;
+         uint64_t diova = dimg->iova;
+         uint32_t dpitch = dimg->pitch;
+         if (dimg->format == VK_FORMAT_S8_UINT) {
+            dfmt = 4; /* DEPTH5_32 */
+            uint32_t dsamp = dimg->samples > 1u ? dimg->samples : 1u;
+            dpitch = ALIGN_POT(fb->width * 4u * dsamp, 128u);
+            dsize = dpitch * ALIGN_POT(fb->height, 32u);
+            diova = tu_a5xx_get_staging_iova(cmd->device, dsize);
+         }
+         ndw = tu_a5xx_hw_emit_depth_buf(tmp, dfmt, diova, dpitch, dsize);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         if (dimg->has_separate_stencil) {
+            ndw = tu_a5xx_hw_emit_stencil_buf(tmp, dimg->stencil_iova,
+                                              dimg->stencil_pitch,
+                                              dimg->stencil_size);
             tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
          }
       }
-      if (clr_s && dimg->has_separate_stencil) {
-         uint32_t sb = ds->stencil & 0xffu;
-         uint32_t sval = sb | (sb << 8) | (sb << 16) | (sb << 24);
-         uint32_t dwords = dimg->stencil_size / 4u;
-         uint64_t dst = dimg->stencil_iova;
-         uint32_t ctmp[2 + 64];
-         while (dwords > 0) {
-            uint32_t chunk = MIN2(dwords, 64u);
-            unsigned cndw = tu_a5xx_hw_emit_mem_write(ctmp, dst, sval, chunk);
-            tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
-            dst += (uint64_t)chunk * 4u;
-            dwords -= chunk;
-         }
-      }
-      if (clr_d || clr_s) {
+      if (any_cleared) {
          ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       }
