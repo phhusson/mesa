@@ -3124,6 +3124,10 @@ vk_topo_to_primtype(uint32_t topo)
    case 3: return DI_PT_TRILIST;
    case 4: return DI_PT_TRISTRIP;
    case 5: return DI_PT_TRIFAN;
+   case 6: return DI_PT_LINE_ADJ;
+   case 7: return DI_PT_LINESTRIP_ADJ;
+   case 8: return DI_PT_TRI_ADJ;
+   case 9: return DI_PT_TRISTRIP_ADJ;
    default: return DI_PT_TRILIST;
    }
 }
