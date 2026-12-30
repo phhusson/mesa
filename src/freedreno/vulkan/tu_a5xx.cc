@@ -1287,6 +1287,120 @@ tu_a5xx_ensure_memcpy_cs(struct tu_device *device)
    return true;
 }
 
+static struct tu_device *tu_a5xx_fill_pat_dev = NULL;
+static struct tu_suballoc_bo tu_a5xx_fill_pat_bo;
+static struct tu_a5xx_cs_prog tu_a5xx_fill_pat_prog;
+static uint32_t tu_a5xx_fill_pat_pc_reg;
+static uint32_t tu_a5xx_fill_pat_imm_base_reg;
+static uint32_t tu_a5xx_fill_pat_imm_sz_dw;
+static uint32_t tu_a5xx_fill_pat_imm_values[64];
+static bool tu_a5xx_fill_pat_ready = false;
+
+static bool
+tu_a5xx_ensure_fill_pat_cs(struct tu_device *device)
+{
+   if (tu_a5xx_fill_pat_ready && tu_a5xx_fill_pat_dev == device)
+      return true;
+   tu_a5xx_fill_pat_ready = false;
+   tu_a5xx_fill_pat_dev = device;
+
+   nir_builder b = nir_builder_init_simple_shader(
+      MESA_SHADER_COMPUTE, ir3_get_compiler_options(device->compiler),
+      "a5xx_fill_pat_2d");
+   b.shader->info.workgroup_size[0] = 8;
+   b.shader->info.workgroup_size[1] = 8;
+   b.shader->info.workgroup_size[2] = 1;
+   b.shader->info.num_ssbos = 1;
+
+   /* pc0 = (w, h, pitch_dw, ndw_px), pc1 = pat[0..3] */
+   nir_def *pc0 = nir_load_const_ir3(&b, 4, 32, nir_imm_int(&b, 0), .base = 0);
+   nir_def *pc1 = nir_load_const_ir3(&b, 4, 32, nir_imm_int(&b, 0), .base = 4);
+   nir_def *w = nir_channel(&b, pc0, 0);
+   nir_def *h = nir_channel(&b, pc0, 1);
+   nir_def *pitch_dw = nir_channel(&b, pc0, 2);
+   nir_def *ndw_px = nir_channel(&b, pc0, 3);
+   nir_def *wgid = nir_load_workgroup_id(&b);
+   nir_def *lid = nir_load_local_invocation_id(&b);
+   nir_def *gx = nir_iadd(&b, nir_imul_imm(&b, nir_channel(&b, wgid, 0), 8),
+                          nir_channel(&b, lid, 0));
+   nir_def *gy = nir_iadd(&b, nir_imul_imm(&b, nir_channel(&b, wgid, 1), 8),
+                          nir_channel(&b, lid, 1));
+   nir_push_if(&b, nir_iand(&b, nir_ult(&b, gx, w), nir_ult(&b, gy, h)));
+   nir_def *base_dw = nir_iadd(&b, nir_imul(&b, gy, pitch_dw),
+                               nir_imul(&b, gx, ndw_px));
+   nir_def *off = nir_ishl_imm(&b, base_dw, 2);
+   nir_push_if(&b, nir_ieq_imm(&b, ndw_px, 4));
+   nir_store_ssbo(&b, pc1, nir_imm_int(&b, 0), off, .write_mask = 0xf, .align_mul = 4);
+   nir_push_else(&b, NULL);
+   nir_push_if(&b, nir_ieq_imm(&b, ndw_px, 2));
+   nir_def *v2 = nir_vec2(&b, nir_channel(&b, pc1, 0), nir_channel(&b, pc1, 1));
+   nir_store_ssbo(&b, v2, nir_imm_int(&b, 0), off, .write_mask = 0x3, .align_mul = 4);
+   nir_push_else(&b, NULL);
+   nir_store_ssbo(&b, nir_channel(&b, pc1, 0), nir_imm_int(&b, 0), off,
+                  .write_mask = 0x1, .align_mul = 4);
+   nir_pop_if(&b, NULL);
+   nir_pop_if(&b, NULL);
+   nir_pop_if(&b, NULL);
+
+   NIR_PASS(_, b.shader, nir_lower_system_values);
+   NIR_PASS(_, b.shader, nir_lower_compute_system_values, NULL);
+
+   struct ir3_shader_options opts = {};
+   opts.push_consts_type = IR3_PUSH_CONSTS_PER_STAGE;
+   opts.push_consts_dwords = 8;
+   ir3_const_alloc(&opts.const_allocs, IR3_CONST_ALLOC_PUSH_CONSTS, 2, 4);
+   struct ir3_shader *sh = ir3_shader_from_nir(device->compiler, b.shader, &opts);
+   if (!sh)
+      return false;
+   struct ir3_shader_key key = {};
+   struct ir3_shader_variant *v = ir3_shader_create_variant(sh, &key, false);
+   if (!v) {
+      ir3_shader_destroy(sh);
+      return false;
+   }
+   uint32_t bin_bytes = v->info.sizedwords * 4;
+   VkResult res = tu_suballoc_bo_alloc(&tu_a5xx_fill_pat_bo, &device->pipeline_suballoc,
+                                       MAX2(bin_bytes, v->info.size), 128);
+   if (res != VK_SUCCESS) {
+      ir3_shader_destroy(sh);
+      return false;
+   }
+   memcpy(tu_suballoc_bo_map(&tu_a5xx_fill_pat_bo), v->bin, bin_bytes);
+   memset(&tu_a5xx_fill_pat_prog, 0, sizeof(tu_a5xx_fill_pat_prog));
+   tu_a5xx_fill_pat_prog.shader_iova = tu_a5xx_fill_pat_bo.iova;
+   tu_a5xx_fill_pat_prog.instrlen = v->instrlen;
+   tu_a5xx_fill_pat_prog.constlen = ALIGN_POT(v->constlen, 4);
+   tu_a5xx_fill_pat_prog.max_reg = v->info.max_reg;
+   tu_a5xx_fill_pat_prog.max_half_reg = v->info.max_half_reg;
+   tu_a5xx_fill_pat_prog.branchstack = ir3_shader_branchstack_hw(v);
+   tu_a5xx_fill_pat_prog.wgid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_WORKGROUP_ID);
+   tu_a5xx_fill_pat_prog.localid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_LOCAL_INVOCATION_ID);
+   tu_a5xx_fill_pat_prog.local_size[0] = 8;
+   tu_a5xx_fill_pat_prog.local_size[1] = 8;
+   tu_a5xx_fill_pat_prog.local_size[2] = 1;
+   tu_a5xx_fill_pat_prog.double_threadsize = v->info.double_threadsize;
+   tu_a5xx_fill_pat_prog.has_ssbo = true;
+   const struct ir3_const_state *const_state = ir3_const_state(v);
+   tu_a5xx_fill_pat_pc_reg = const_state->allocs.consts[IR3_CONST_ALLOC_PUSH_CONSTS].offset_vec4 * 4;
+   tu_a5xx_fill_pat_imm_base_reg = 0;
+   tu_a5xx_fill_pat_imm_sz_dw = 0;
+   memset(tu_a5xx_fill_pat_imm_values, 0, sizeof(tu_a5xx_fill_pat_imm_values));
+   {
+      uint32_t base = const_state->allocs.max_const_offset_vec4;
+      int sz_vec4 = (int)DIV_ROUND_UP(v->imm_state.count, 4);
+      sz_vec4 = MIN2(sz_vec4 + (int)base, (int)v->constlen) - (int)base;
+      if (sz_vec4 > 0) {
+         tu_a5xx_fill_pat_imm_base_reg = base * 4;
+         tu_a5xx_fill_pat_imm_sz_dw = ALIGN_POT((uint32_t)sz_vec4 * 4, 4);
+         memcpy(tu_a5xx_fill_pat_imm_values, v->imm_state.values,
+                MIN2(v->imm_state.count, 64u) * sizeof(uint32_t));
+      }
+   }
+   ir3_shader_destroy(sh);
+   tu_a5xx_fill_pat_ready = true;
+   return true;
+}
+
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdCopyBuffer(VkCommandBuffer commandBuffer,
                       VkBuffer srcBuffer,
@@ -4005,6 +4119,96 @@ tu_a5xx_clear_image_rect_cpu_dw_cmd(struct tu_cmd_buffer *cmd,
 static bool tu_a5xx_vk_fmt_is_srgb(VkFormat fmt);
 
 static void
+tu_a5xx_fill_pat_cs_setup(struct tu_device *device, struct tu_cs *cs,
+                          uint32_t w, uint32_t h, uint32_t pitch,
+                          uint32_t ndw_px, const uint32_t dw[4])
+{
+   uint32_t tmp[64];
+   unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, device->global_bo->iova);
+   tu_a5xx_emit_dwords(cs, tmp, ndw);
+   ndw = tu_a5xx_hw_emit_cs_program(tmp, &tu_a5xx_fill_pat_prog);
+   tu_a5xx_emit_dwords(cs, tmp, ndw);
+   if (tu_a5xx_fill_pat_imm_sz_dw > 0) {
+      unsigned cndw = tu_a5xx_hw_emit_cs_consts(
+         tmp, tu_a5xx_fill_pat_imm_base_reg, tu_a5xx_fill_pat_imm_sz_dw,
+         tu_a5xx_fill_pat_imm_values);
+      tu_a5xx_emit_dwords(cs, tmp, cndw);
+   }
+   uint32_t pc[8] = { w, h, pitch / 4u, ndw_px, dw[0], dw[1], dw[2], dw[3] };
+   ndw = tu_a5xx_hw_emit_cs_consts(tmp, tu_a5xx_fill_pat_pc_reg, 8, pc);
+   tu_a5xx_emit_dwords(cs, tmp, ndw);
+}
+
+static void
+tu_a5xx_fill_pat_cs_slice(struct tu_cs *cs, uint64_t dst, uint64_t sz,
+                          uint32_t w, uint32_t h)
+{
+   uint32_t tmp[64];
+   uint64_t saddrs[1] = { dst };
+   uint32_t ssizes[1] = { (uint32_t)MIN2(sz, (uint64_t)UINT32_MAX) };
+   unsigned ndw = tu_a5xx_hw_emit_cs_ssbos(tmp, 1, saddrs, ssizes);
+   tu_a5xx_emit_dwords(cs, tmp, ndw);
+   ndw = tu_a5xx_hw_emit_cs_dispatch(tmp, tu_a5xx_fill_pat_prog.local_size,
+                                     DIV_ROUND_UP(w, 8u), DIV_ROUND_UP(h, 8u), 1u);
+   tu_a5xx_emit_dwords(cs, tmp, ndw);
+   ndw = tu_a5xx_hw_emit_wfi(tmp);
+   tu_a5xx_emit_dwords(cs, tmp, ndw);
+}
+
+static bool
+tu_a5xx_clear_image_fmt_rect_cs(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+                                struct tu_a5xx_image *img,
+                                uint32_t w, uint32_t h, uint32_t slices,
+                                uint64_t base_iova, uint64_t slice_stride,
+                                uint32_t pitch, const VkClearColorValue *c)
+{
+   if (!cmd || img->samples > 1u || (uint64_t)w * h < 64u || (pitch & 3u) != 0u)
+      return false;
+   if (img->format != VK_FORMAT_R16G16B16A16_SFLOAT &&
+       img->format != VK_FORMAT_R16G16B16A16_UNORM &&
+       img->format != VK_FORMAT_R16G16B16A16_SNORM &&
+       img->format != VK_FORMAT_R16G16B16A16_UINT &&
+       img->format != VK_FORMAT_R16G16B16A16_SINT)
+      return false;
+   if (!tu_a5xx_ensure_fill_pat_cs(cmd->device))
+      return false;
+   float r = c->float32[0], g = c->float32[1], b = c->float32[2], a = c->float32[3];
+   uint32_t dw[4] = {};
+   switch (img->format) {
+   case VK_FORMAT_R16G16B16A16_UINT:
+   case VK_FORMAT_R16G16B16A16_SINT:
+      dw[0] = (c->uint32[0] & 0xffffu) | ((c->uint32[1] & 0xffffu) << 16);
+      dw[1] = (c->uint32[2] & 0xffffu) | ((c->uint32[3] & 0xffffu) << 16);
+      break;
+   case VK_FORMAT_R16G16B16A16_UNORM:
+      dw[0] = tu_a5xx_pack_unorm16(r) | (tu_a5xx_pack_unorm16(g) << 16);
+      dw[1] = tu_a5xx_pack_unorm16(b) | (tu_a5xx_pack_unorm16(a) << 16);
+      break;
+   case VK_FORMAT_R16G16B16A16_SNORM:
+      dw[0] = tu_a5xx_pack_snorm16(r) | (tu_a5xx_pack_snorm16(g) << 16);
+      dw[1] = tu_a5xx_pack_snorm16(b) | (tu_a5xx_pack_snorm16(a) << 16);
+      break;
+   case VK_FORMAT_R16G16B16A16_SFLOAT:
+      dw[0] = (uint32_t)_mesa_float_to_half(r) | ((uint32_t)_mesa_float_to_half(g) << 16);
+      dw[1] = (uint32_t)_mesa_float_to_half(b) | ((uint32_t)_mesa_float_to_half(a) << 16);
+      break;
+   default:
+      return false;
+   }
+   tu_a5xx_fill_pat_cs_setup(cmd->device, cs, w, h, pitch, 2u, dw);
+   uint64_t sz = (uint64_t)h * pitch;
+   for (uint32_t s = 0; s < slices; s++) {
+      tu_a5xx_fill_pat_cs_slice(cs, base_iova + (uint64_t)s * slice_stride, sz, w, h);
+   }
+   uint32_t tmp[16];
+   unsigned ndw = tu_a5xx_hw_emit_cache_flush_ts(tmp, cmd->device->global_bo->iova, 0);
+   tu_a5xx_emit_dwords(cs, tmp, ndw);
+   ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+   tu_a5xx_emit_dwords(cs, tmp, ndw);
+   return true;
+}
+
+static void
 tu_a5xx_clear_image_fmt_rect(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
                              struct tu_a5xx_image *img,
                              uint32_t rx, uint32_t ry,
@@ -4262,6 +4466,35 @@ tu_a5xx_clear_image_fmt_rect(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
       return;
    }
    uint32_t nsamp = img->samples > 1u ? img->samples : 1u;
+   if (cmd && nsamp == 1u && (uint64_t)w * h >= 64u && (img->pitch & 3u) == 0u &&
+       tu_a5xx_ensure_fill_pat_cs(cmd->device)) {
+      uint32_t tmp[64];
+      uint64_t dst = img->iova + (uint64_t)ry * img->pitch + (uint64_t)rx * (ndw_px * 4u);
+      uint64_t sz = (uint64_t)h * img->pitch;
+      unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
+      tu_a5xx_emit_dwords(cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_cs_program(tmp, &tu_a5xx_fill_pat_prog);
+      tu_a5xx_emit_dwords(cs, tmp, ndw);
+      if (tu_a5xx_fill_pat_imm_sz_dw > 0) {
+         unsigned cndw = tu_a5xx_hw_emit_cs_consts(
+            tmp, tu_a5xx_fill_pat_imm_base_reg, tu_a5xx_fill_pat_imm_sz_dw,
+            tu_a5xx_fill_pat_imm_values);
+         tu_a5xx_emit_dwords(cs, tmp, cndw);
+      }
+      uint32_t pc[8] = { w, h, img->pitch / 4u, ndw_px, dw[0], dw[1], dw[2], dw[3] };
+      ndw = tu_a5xx_hw_emit_cs_consts(tmp, tu_a5xx_fill_pat_pc_reg, 8, pc);
+      tu_a5xx_emit_dwords(cs, tmp, ndw);
+      uint64_t saddrs[1] = { dst };
+      uint32_t ssizes[1] = { (uint32_t)MIN2(sz, (uint64_t)UINT32_MAX) };
+      ndw = tu_a5xx_hw_emit_cs_ssbos(tmp, 1, saddrs, ssizes);
+      tu_a5xx_emit_dwords(cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_cs_dispatch(tmp, tu_a5xx_fill_pat_prog.local_size,
+                                        DIV_ROUND_UP(w, 8u), DIV_ROUND_UP(h, 8u), 1u);
+      tu_a5xx_emit_dwords(cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_cache_flush_ts(tmp, cmd->device->global_bo->iova, 0);
+      tu_a5xx_emit_dwords(cs, tmp, ndw);
+      return;
+   }
    uint32_t tmp[3 + 64];
    uint32_t max_px_pkt = 64u / ndw_px;
    for (uint32_t y = ry; y < ry + h; y++) {
@@ -9050,6 +9283,13 @@ tu_a5xx_CmdClearColorImage(VkCommandBuffer commandBuffer,
          uint32_t mp = img->mip_pitch[lvl] ? img->mip_pitch[lvl] : img->pitch;
          uint32_t msz = img->layer_size ? img->layer_size : img->size;
          uint32_t slices = img->is_3d ? MAX2(1u, img->depth >> lvl) : layers;
+         uint64_t base_iova = img->iova + img->mip_offset[lvl] +
+            (img->is_3d ? 0ull : (uint64_t)rg->baseArrayLayer * img->layer_size);
+         uint64_t slice_stride = img->is_3d ? img->mip_slice_size[lvl] : img->layer_size;
+         if (use_cpu_clear &&
+             tu_a5xx_clear_image_fmt_rect_cs(cmd, &cmd->cs, img, mw, mh, slices,
+                                             base_iova, slice_stride, mp, pColor))
+            continue;
          for (uint32_t s = 0; s < slices; s++) {
             uint64_t iova = img->iova + img->mip_offset[lvl] +
                (img->is_3d ? (uint64_t)s * img->mip_slice_size[lvl]
