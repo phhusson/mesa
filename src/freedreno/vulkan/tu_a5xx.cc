@@ -61,6 +61,7 @@ tu_a5xx_get_device_extensions(const struct tu_physical_device *device,
       .KHR_uniform_buffer_standard_layout = true,
       .KHR_vulkan_memory_model = true,
       .KHR_zero_initialize_workgroup_memory = true,
+      .EXT_custom_border_color = true,
       .EXT_depth_clip_enable = true,
       .EXT_extended_dynamic_state = true,
       .EXT_extended_dynamic_state2 = true,
@@ -159,6 +160,8 @@ tu_a5xx_get_features(struct tu_physical_device *pdevice,
    features->extendedDynamicState3LogicOpEnable = true;
    features->depthClipEnable = true;
    features->nullDescriptor = true;
+   features->customBorderColors = true;
+   features->customBorderColorWithoutFormat = true;
 }
 
 void
@@ -234,6 +237,7 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
    props->maxDrawIndirectCount = UINT32_MAX;
    props->maxSamplerLodBias = 4095.0f / 256.0f;
    props->maxSamplerAnisotropy = 16.0f;
+   props->maxCustomBorderColorSamplers = TU_BORDER_COLOR_COUNT;
    props->maxViewports = 1;
    props->maxViewportDimensions[0] = MAX_VIEWPORT_SIZE;
    props->maxViewportDimensions[1] = MAX_VIEWPORT_SIZE;
@@ -1479,6 +1483,32 @@ tu_a5xx_CreateSampler(VkDevice _device,
    s->aniso_enable = pCreateInfo->anisotropyEnable;
    s->max_aniso = pCreateInfo->maxAnisotropy;
    s->border_color = (uint32_t)pCreateInfo->borderColor;
+   if (pCreateInfo->borderColor == VK_BORDER_COLOR_FLOAT_CUSTOM_EXT ||
+       pCreateInfo->borderColor == VK_BORDER_COLOR_INT_CUSTOM_EXT) {
+      const VkSamplerCustomBorderColorCreateInfoEXT *custom_bc =
+         vk_find_struct_const(pCreateInfo->pNext,
+                              SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT);
+      if (custom_bc) {
+         mtx_lock(&device->mutex);
+         uint32_t border_color_index = BITSET_FFS(device->custom_border_color) - 1;
+         if (border_color_index >= TU_BORDER_COLOR_COUNT) {
+            mtx_unlock(&device->mutex);
+            vk_object_base_finish(&s->base);
+            vk_free2(&device->vk.alloc, pAllocator, s);
+            return vk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+         }
+         BITSET_CLEAR(device->custom_border_color, border_color_index);
+         mtx_unlock(&device->mutex);
+
+         bool is_int = (pCreateInfo->borderColor == VK_BORDER_COLOR_INT_CUSTOM_EXT);
+         tu6_pack_border_color(
+            &device->global_bo_map->bcolor[border_color_index],
+            &custom_bc->customBorderColor, is_int);
+         s->custom_border_color = true;
+         s->border_color_index = border_color_index;
+         s->border_color = border_color_index + TU_BORDER_COLOR_BUILTIN;
+      }
+   }
    *pSampler = tu_a5xx_sampler_to_handle(s);
    return VK_SUCCESS;
 }
@@ -1491,6 +1521,11 @@ tu_a5xx_DestroySampler(VkDevice _device, VkSampler _sampler,
    VK_FROM_HANDLE(tu_a5xx_sampler, s, _sampler);
    if (!s)
       return;
+   if (s->custom_border_color) {
+      mtx_lock(&device->mutex);
+      BITSET_SET(device->custom_border_color, s->border_color_index);
+      mtx_unlock(&device->mutex);
+   }
    vk_object_base_finish(&s->base);
    vk_free2(&device->vk.alloc, pAllocator, s);
 }

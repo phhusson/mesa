@@ -130,6 +130,8 @@ struct tu_a5xx_sampler {
    bool aniso_enable;
    float max_aniso;
    uint32_t border_color;
+   bool custom_border_color;
+   uint32_t border_color_index;
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_sampler, base,
                                VkSampler,
