@@ -1398,6 +1398,10 @@ vk_blend_factor(uint32_t f)
    case 12: return FACTOR_CONSTANT_ALPHA;
    case 13: return FACTOR_ONE_MINUS_CONSTANT_ALPHA;
    case 14: return FACTOR_SRC_ALPHA_SATURATE;
+   case 15: return FACTOR_SRC1_COLOR;
+   case 16: return FACTOR_ONE_MINUS_SRC1_COLOR;
+   case 17: return FACTOR_SRC1_ALPHA;
+   case 18: return FACTOR_ONE_MINUS_SRC1_ALPHA;
    default: return FACTOR_ONE;
    }
 }
@@ -1498,6 +1502,9 @@ tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
 {
    uint32_t *p = out;
    bool do_blend = enable && !logic_op_enable;
+   auto is_dual = [](uint32_t f) { return f >= 15u && f <= 18u; };
+   bool dual_src = do_blend &&
+      (is_dual(src_c) || is_dual(dst_c) || is_dual(src_a) || is_dual(dst_a));
    enum a3xx_rop_code rop = logic_op_enable ? vk_logic_op(logic_op) : ROP_COPY;
    /* Every ROP except CLEAR, COPY, COPY_INVERTED, SET reads the destination. */
    bool rop_reads_dst = logic_op_enable &&
@@ -1505,6 +1512,7 @@ tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
                         rop != ROP_COPY_INVERTED && rop != ROP_SET;
    emit_pkt4(&p, REG_A5XX_RB_BLEND_CNTL, 1);
    *p++ = A5XX_RB_BLEND_CNTL_ENABLE_BLEND((do_blend || rop_reads_dst) ? 1u : 0u) |
+          (dual_src ? A5XX_RB_BLEND_CNTL_DUAL_COLOR_IN_ENABLE : 0u) |
           (alpha_to_coverage ? A5XX_RB_BLEND_CNTL_ALPHA_TO_COVERAGE : 0u) |
           (alpha_to_one ? A5XX_RB_BLEND_CNTL_ALPHA_TO_ONE : 0u) |
           A5XX_RB_BLEND_CNTL_SAMPLE_MASK(sample_mask & 0xffffu);
@@ -1532,6 +1540,9 @@ tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
       if (i < mrt_count)
          rcomp |= (wm << (i * 4u));
    }
+   /* dual source blending has an extra fs output in the 2nd slot */
+   if (dual_src)
+      rcomp |= A5XX_RB_RENDER_COMPONENTS_RT1(0xf);
    emit_pkt4(&p, REG_A5XX_RB_RENDER_COMPONENTS, 1);
    *p++ = rcomp;
 
@@ -1564,6 +1575,7 @@ tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
 
    emit_pkt4(&p, REG_A5XX_SP_BLEND_CNTL, 1);
    *p++ = A5XX_SP_BLEND_CNTL_ENABLE_BLEND((do_blend || rop_reads_dst) ? 1u : 0u) |
+          (dual_src ? A5XX_SP_BLEND_CNTL_DUAL_COLOR_IN_ENABLE : 0u) |
           (alpha_to_coverage ? A5XX_SP_BLEND_CNTL_ALPHA_TO_COVERAGE : 0u) |
           A5XX_SP_BLEND_CNTL_UNK8;
 
@@ -1581,16 +1593,20 @@ tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
 extern "C" unsigned
 tu_a5xx_hw_emit_fs_output_cntl(uint32_t *out, uint32_t mrt_count,
                                bool writes_pos, uint32_t posz_regid,
-                               bool writes_smask, uint32_t smask_regid)
+                               bool writes_smask, uint32_t smask_regid,
+                               bool dual_src_blend)
 {
    uint32_t *p = out;
+   uint32_t nr = dual_src_blend ? 2u : mrt_count;
    emit_pkt4(&p, REG_A5XX_RB_FS_OUTPUT_CNTL, 1);
-   *p++ = A5XX_RB_FS_OUTPUT_CNTL_MRT(mrt_count) |
+   *p++ = A5XX_RB_FS_OUTPUT_CNTL_MRT(nr) |
+          (dual_src_blend ? A5XX_RB_FS_OUTPUT_CNTL_DUAL_COLOR_IN_ENABLE : 0u) |
           (writes_pos ? A5XX_RB_FS_OUTPUT_CNTL_FRAG_WRITES_Z : 0u) |
           (writes_smask ? A5XX_RB_FS_OUTPUT_CNTL_FRAG_WRITES_SAMPMASK : 0u);
 
    emit_pkt4(&p, REG_A5XX_SP_FS_OUTPUT_CNTL, 1);
-   *p++ = A5XX_SP_FS_OUTPUT_CNTL_MRT(mrt_count) |
+   *p++ = A5XX_SP_FS_OUTPUT_CNTL_MRT(nr) |
+          (dual_src_blend ? A5XX_SP_FS_OUTPUT_CNTL_DUAL_COLOR_IN_ENABLE : 0u) |
           A5XX_SP_FS_OUTPUT_CNTL_DEPTH_REGID(writes_pos ? posz_regid : (63u << 2)) |
           A5XX_SP_FS_OUTPUT_CNTL_SAMPLEMASK_REGID(writes_smask ? smask_regid : (63u << 2));
    return (unsigned)(p - out);

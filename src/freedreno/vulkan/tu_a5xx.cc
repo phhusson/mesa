@@ -90,6 +90,7 @@ tu_a5xx_get_features(struct tu_physical_device *pdevice,
    features->robustBufferAccess = true;
    features->imageCubeArray = true;
    features->independentBlend = true;
+   features->dualSrcBlend = true;
    features->sampleRateShading = true;
    features->logicOp = true;
    features->multiDrawIndirect = true;
@@ -6447,14 +6448,18 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
          ? st->logic_op_enable : pipe->logic_op_enable;
       bool blend_en = st->has_dyn_blend_enable
          ? st->blend_enable : pipe->blend_enable;
+      uint32_t bsrc_c = st->has_dyn_blend_eq ? st->blend_src_c : pipe->blend_src_c;
+      uint32_t bdst_c = st->has_dyn_blend_eq ? st->blend_dst_c : pipe->blend_dst_c;
+      uint32_t bop_c  = st->has_dyn_blend_eq ? st->blend_op_c  : pipe->blend_op_c;
+      uint32_t bsrc_a = st->has_dyn_blend_eq ? st->blend_src_a : pipe->blend_src_a;
+      uint32_t bdst_a = st->has_dyn_blend_eq ? st->blend_dst_a : pipe->blend_dst_a;
+      uint32_t bop_a  = st->has_dyn_blend_eq ? st->blend_op_a  : pipe->blend_op_a;
+      auto is_dual_f = [](uint32_t f) { return f >= 15u && f <= 18u; };
+      bool dual_src = blend_en && !logic_op_en &&
+         (is_dual_f(bsrc_c) || is_dual_f(bdst_c) || is_dual_f(bsrc_a) || is_dual_f(bdst_a));
       ndw = tu_a5xx_hw_emit_blend_mrt0(
          tmp, blend_en && !logic_op_en,
-         st->has_dyn_blend_eq ? st->blend_src_c : pipe->blend_src_c,
-         st->has_dyn_blend_eq ? st->blend_dst_c : pipe->blend_dst_c,
-         st->has_dyn_blend_eq ? st->blend_op_c : pipe->blend_op_c,
-         st->has_dyn_blend_eq ? st->blend_src_a : pipe->blend_src_a,
-         st->has_dyn_blend_eq ? st->blend_dst_a : pipe->blend_dst_a,
-         st->has_dyn_blend_eq ? st->blend_op_a : pipe->blend_op_a,
+         bsrc_c, bdst_c, bop_c, bsrc_a, bdst_a, bop_a,
          st->has_dyn_color_write_mask ? st->color_write_mask : pipe->color_write_mask,
          st->has_dyn_blend_constants ? st->blend_constants : pipe->blend_constants,
          logic_op_en && !st->mrt0_no_logic_op,
@@ -6468,7 +6473,8 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_fs_output_cntl(tmp, st->mrt_count,
                                            pipe->fs_writes_pos, pipe->fs_posz_regid,
-                                           pipe->fs_writes_smask, pipe->fs_smask_regid);
+                                           pipe->fs_writes_smask, pipe->fs_smask_regid,
+                                           dual_src);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       tu_a5xx_emit_pipe_vp_sc(&cmd->cs, st, pipe);
       ndw = tu_a5xx_hw_emit_depth_clip(tmp, dclamp, dclip);
