@@ -444,6 +444,7 @@ tu_a5xx_get_device_extensions(const struct tu_physical_device *device,
 #endif
       .EXT_external_memory_dma_buf = true,
       .EXT_host_query_reset = true,
+      .EXT_pipeline_creation_cache_control = true,
    };
 }
 
