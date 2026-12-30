@@ -935,7 +935,8 @@ tu_a5xx_hw_emit_stencil_buf(uint32_t *out, uint64_t stencil_iova,
 
 extern "C" unsigned
 tu_a5xx_hw_emit_depth_state(uint32_t *out, bool test_enable,
-                            bool write_enable, uint32_t compare_op)
+                            bool write_enable, uint32_t compare_op,
+                            bool depth_clamp_enable)
 {
    uint32_t *p = out;
    uint32_t val = A5XX_RB_DEPTH_CNTL_ZFUNC((enum adreno_compare_func)compare_op);
@@ -946,7 +947,25 @@ tu_a5xx_hw_emit_depth_state(uint32_t *out, bool test_enable,
    }
    if (write_enable)
       val |= A5XX_RB_DEPTH_CNTL_Z_WRITE_ENABLE;
+   if (depth_clamp_enable)
+      val |= A5XX_RB_DEPTH_CNTL_Z_CLAMP_ENABLE;
    emit_pkt4(&p, REG_A5XX_RB_DEPTH_CNTL, 1);
+   *p++ = val;
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_depth_clip(uint32_t *out, bool depth_clamp,
+                           bool depth_clip_enable)
+{
+   uint32_t *p = out;
+   uint32_t val = A5XX_GRAS_CL_CNTL_ZERO_GB_SCALE_Z;
+   if (depth_clamp)
+      val |= A5XX_GRAS_CL_CNTL_Z_CLAMP_ENABLE;
+   if (!depth_clip_enable)
+      val |= A5XX_GRAS_CL_CNTL_ZNEAR_CLIP_DISABLE |
+             A5XX_GRAS_CL_CNTL_ZFAR_CLIP_DISABLE;
+   emit_pkt4(&p, REG_A5XX_GRAS_CL_CNTL, 1);
    *p++ = val;
    return (unsigned)(p - out);
 }

@@ -180,7 +180,10 @@ unsigned tu_a5xx_hw_emit_stencil_buf(uint32_t *out, uint64_t stencil_iova,
 
 /* Emit RB_DEPTH_CNTL from VkPipelineDepthStencilStateCreateInfo. */
 unsigned tu_a5xx_hw_emit_depth_state(uint32_t *out, bool test_enable,
-                                     bool write_enable, uint32_t compare_op);
+                                     bool write_enable, uint32_t compare_op,
+                                     bool depth_clamp_enable);
+unsigned tu_a5xx_hw_emit_depth_clip(uint32_t *out, bool depth_clamp,
+                                    bool depth_clip_enable);
 
 struct tu_a5xx_stencil_op_state {
    uint32_t fail_op;

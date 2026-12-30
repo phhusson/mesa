@@ -418,7 +418,7 @@ tu_a5xx_CmdBlitImage2(VkCommandBuffer commandBuffer,
                                             diova, dpitch, dsize);
             tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
-            ndw = tu_a5xx_hw_emit_depth_state(tmp, false, false, VK_COMPARE_OP_ALWAYS);
+            ndw = tu_a5xx_hw_emit_depth_state(tmp, false, false, VK_COMPARE_OP_ALWAYS, false);
             tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
             ndw = tu_a5xx_hw_emit_stencil_state(tmp, false, NULL, NULL);
             tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);

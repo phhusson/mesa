@@ -60,6 +60,7 @@ tu_a5xx_get_device_extensions(const struct tu_physical_device *device,
       .KHR_uniform_buffer_standard_layout = true,
       .KHR_vulkan_memory_model = true,
       .KHR_zero_initialize_workgroup_memory = true,
+      .EXT_depth_clip_enable = true,
       .EXT_extended_dynamic_state = true,
       .EXT_extended_dynamic_state2 = true,
       .EXT_extended_dynamic_state3 = true,
@@ -91,7 +92,7 @@ tu_a5xx_get_features(struct tu_physical_device *pdevice,
    features->sampleRateShading = true;
    features->logicOp = true;
    features->multiDrawIndirect = true;
-   features->depthClamp = false;
+   features->depthClamp = true;
    features->depthBiasClamp = true;
    features->fillModeNonSolid = true;
    features->largePoints = true;
@@ -144,6 +145,8 @@ tu_a5xx_get_features(struct tu_physical_device *pdevice,
    features->extendedDynamicState2 = true;
    features->extendedDynamicState2LogicOp = true;
    features->extendedDynamicState3PolygonMode = true;
+   features->extendedDynamicState3DepthClampEnable = true;
+   features->extendedDynamicState3DepthClipEnable = true;
    features->extendedDynamicState3SampleMask = true;
    features->extendedDynamicState3AlphaToCoverageEnable = true;
    features->extendedDynamicState3AlphaToOneEnable = true;
@@ -151,6 +154,7 @@ tu_a5xx_get_features(struct tu_physical_device *pdevice,
    features->extendedDynamicState3ColorBlendEquation = true;
    features->extendedDynamicState3ColorWriteMask = true;
    features->extendedDynamicState3LogicOpEnable = true;
+   features->depthClipEnable = true;
    features->nullDescriptor = true;
 }
 
@@ -3412,6 +3416,16 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          : false;
       pipe->cull_mode = ci->pRasterizationState
          ? (uint32_t)ci->pRasterizationState->cullMode : 0u;
+      pipe->depth_clamp_enable = ci->pRasterizationState
+         ? ci->pRasterizationState->depthClampEnable : false;
+      {
+         const VkPipelineRasterizationDepthClipStateCreateInfoEXT *dc =
+            ci->pRasterizationState
+               ? vk_find_struct_const(ci->pRasterizationState->pNext,
+                                      PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT)
+               : NULL;
+         pipe->depth_clip_enable = dc ? dc->depthClipEnable : !pipe->depth_clamp_enable;
+      }
       pipe->polygon_mode = ci->pRasterizationState
          ? (uint32_t)ci->pRasterizationState->polygonMode : 0u;
       pipe->front_cw = ci->pRasterizationState
@@ -6014,6 +6028,24 @@ tu_a5xx_CmdSetDepthBiasEnable(VkCommandBuffer commandBuffer, VkBool32 enable)
 }
 
 static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetDepthClampEnableEXT(VkCommandBuffer commandBuffer, VkBool32 enable)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   st->has_dyn_depth_clamp_enable = true;
+   st->depth_clamp_enable = !!enable;
+   st->gfx_dirty = true;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetDepthClipEnableEXT(VkCommandBuffer commandBuffer, VkBool32 enable)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   st->has_dyn_depth_clip_enable = true;
+   st->depth_clip_enable = !!enable;
+   st->gfx_dirty = true;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdSetRasterizerDiscardEnable(VkCommandBuffer commandBuffer, VkBool32 enable)
 {
    (void)commandBuffer;
@@ -6390,11 +6422,16 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
          st->has_dyn_depth_bias ? st->depth_bias_clamp : pipe->depth_bias_clamp,
          st->has_dyn_depth_bias ? st->depth_bias_slope : pipe->depth_bias_slope);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      bool dclamp = st->has_dyn_depth_clamp_enable
+         ? st->depth_clamp_enable : pipe->depth_clamp_enable;
+      bool dclip = st->has_dyn_depth_clip_enable
+         ? st->depth_clip_enable : pipe->depth_clip_enable;
       ndw = tu_a5xx_hw_emit_depth_state(
          tmp,
          st->has_dyn_depth_test ? st->depth_test_enable : pipe->depth_test_enable,
          st->has_dyn_depth_write ? st->depth_write_enable : pipe->depth_write_enable,
-         st->has_dyn_depth_compare ? st->depth_compare_op : pipe->depth_compare_op);
+         st->has_dyn_depth_compare ? st->depth_compare_op : pipe->depth_compare_op,
+         dclamp);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       tu_a5xx_emit_pipe_stencil(&cmd->cs, st, pipe);
       uint32_t mrt_masks = st->has_dyn_color_write_mask
@@ -6432,6 +6469,8 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
                                            pipe->fs_writes_smask, pipe->fs_smask_regid);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       tu_a5xx_emit_pipe_vp_sc(&cmd->cs, st, pipe);
+      ndw = tu_a5xx_hw_emit_depth_clip(tmp, dclamp, dclip);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       if (pipe->vs_variant)
          tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->vs_variant, false);
       if (pipe->fs_variant)
@@ -6879,6 +6918,8 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->CmdSetStencilTestEnable = tu_a5xx_CmdSetStencilTestEnable;
    dispatch_table->CmdSetStencilOp = tu_a5xx_CmdSetStencilOp;
    dispatch_table->CmdSetDepthBiasEnable = tu_a5xx_CmdSetDepthBiasEnable;
+   dispatch_table->CmdSetDepthClampEnableEXT = tu_a5xx_CmdSetDepthClampEnableEXT;
+   dispatch_table->CmdSetDepthClipEnableEXT = tu_a5xx_CmdSetDepthClipEnableEXT;
    dispatch_table->CmdSetRasterizerDiscardEnable = tu_a5xx_CmdSetRasterizerDiscardEnable;
    dispatch_table->CmdSetPrimitiveRestartEnable = tu_a5xx_CmdSetPrimitiveRestartEnable;
    dispatch_table->CmdSetLogicOpEXT = tu_a5xx_CmdSetLogicOpEXT;
