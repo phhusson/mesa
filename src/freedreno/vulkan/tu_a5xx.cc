@@ -105,6 +105,9 @@ VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_pipeline_layout, base,
 
 struct tu_a5xx_descriptor_pool {
    struct vk_object_base base;
+   uint32_t max_sets;
+   uint32_t used_sets;
+   struct list_head sets;
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_descriptor_pool, base,
                                VkDescriptorPool,
@@ -134,6 +137,7 @@ VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_sampler, base,
 
 struct tu_a5xx_descriptor_set {
    struct vk_object_base base;
+   struct list_head link;
    const struct tu_a5xx_descriptor_set_layout *layout;
    uint64_t ssbo_addrs[TU_A5XX_MAX_SSBOS];
    uint32_t ssbo_sizes[TU_A5XX_MAX_SSBOS];
@@ -870,7 +874,7 @@ tu_a5xx_CmdEndQuery(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(tu_query_pool, pool, queryPool);
    if (!pool || !pool->bo || pool->vk.query_type != VK_QUERY_TYPE_OCCLUSION)
       return;
-   uint32_t tmp[32];
+   uint32_t tmp[64];
    unsigned ndw = tu_a5xx_hw_emit_occlusion_end(
       tmp, tu_a5xx_query_occ_begin_iova(pool, query),
       tu_a5xx_query_occ_end_iova(pool, query),
@@ -1503,8 +1507,23 @@ tu_a5xx_CreateDescriptorPool(VkDevice _device,
       return VK_ERROR_OUT_OF_HOST_MEMORY;
    vk_object_base_init(&device->vk, &pool->base,
                        VK_OBJECT_TYPE_DESCRIPTOR_POOL);
+   pool->max_sets = pCreateInfo->maxSets;
+   pool->used_sets = 0;
+   list_inithead(&pool->sets);
    *pDescriptorPool = tu_a5xx_descriptor_pool_to_handle(pool);
    return VK_SUCCESS;
+}
+
+static void
+tu_a5xx_pool_free_all_sets(struct tu_device *device,
+                           struct tu_a5xx_descriptor_pool *pool)
+{
+   list_for_each_entry_safe(struct tu_a5xx_descriptor_set, set, &pool->sets, link) {
+      list_del(&set->link);
+      vk_object_base_finish(&set->base);
+      vk_free(&device->vk.alloc, set);
+   }
+   pool->used_sets = 0;
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -1516,6 +1535,7 @@ tu_a5xx_DestroyDescriptorPool(VkDevice _device,
    VK_FROM_HANDLE(tu_a5xx_descriptor_pool, pool, _pool);
    if (!pool)
       return;
+   tu_a5xx_pool_free_all_sets(device, pool);
    vk_object_base_finish(&pool->base);
    vk_free2(&device->vk.alloc, pAllocator, pool);
 }
@@ -1525,6 +1545,10 @@ tu_a5xx_ResetDescriptorPool(VkDevice _device,
                             VkDescriptorPool _pool,
                             VkDescriptorPoolResetFlags flags)
 {
+   VK_FROM_HANDLE(tu_device, device, _device);
+   VK_FROM_HANDLE(tu_a5xx_descriptor_pool, pool, _pool);
+   if (pool)
+      tu_a5xx_pool_free_all_sets(device, pool);
    return VK_SUCCESS;
 }
 
@@ -1534,6 +1558,9 @@ tu_a5xx_AllocateDescriptorSets(VkDevice _device,
                                VkDescriptorSet *pDescriptorSets)
 {
    VK_FROM_HANDLE(tu_device, device, _device);
+   VK_FROM_HANDLE(tu_a5xx_descriptor_pool, pool, pAllocateInfo->descriptorPool);
+   if (pool && pAllocateInfo->descriptorSetCount > pool->max_sets - pool->used_sets)
+      return vk_error(device, VK_ERROR_OUT_OF_POOL_MEMORY);
    for (uint32_t i = 0; i < pAllocateInfo->descriptorSetCount; i++) {
       VK_FROM_HANDLE(tu_a5xx_descriptor_set_layout, dsl, pAllocateInfo->pSetLayouts[i]);
       struct tu_a5xx_descriptor_set *set =
@@ -1552,8 +1579,14 @@ tu_a5xx_AllocateDescriptorSets(VkDevice _device,
       set->samp_count = dsl ? dsl->total_samp : 0;
       if (dsl && dsl->has_immutable_samplers)
          memcpy(set->samplers, dsl->immutable_samplers, sizeof(set->samplers));
+      if (pool)
+         list_addtail(&set->link, &pool->sets);
+      else
+         list_inithead(&set->link);
       pDescriptorSets[i] = tu_a5xx_descriptor_set_to_handle(set);
    }
+   if (pool)
+      pool->used_sets += pAllocateInfo->descriptorSetCount;
    return VK_SUCCESS;
 }
 
@@ -1564,10 +1597,16 @@ tu_a5xx_FreeDescriptorSets(VkDevice _device,
                            const VkDescriptorSet *pDescriptorSets)
 {
    VK_FROM_HANDLE(tu_device, device, _device);
+   VK_FROM_HANDLE(tu_a5xx_descriptor_pool, pool, descriptorPool);
    for (uint32_t i = 0; i < descriptorSetCount; i++) {
       VK_FROM_HANDLE(tu_a5xx_descriptor_set, set, pDescriptorSets[i]);
       if (!set)
          continue;
+      if (pool) {
+         list_del(&set->link);
+         if (pool->used_sets > 0)
+            pool->used_sets--;
+      }
       vk_object_base_finish(&set->base);
       vk_free(&device->vk.alloc, set);
    }
