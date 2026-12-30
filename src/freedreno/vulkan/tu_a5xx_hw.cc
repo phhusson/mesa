@@ -1077,7 +1077,7 @@ tu_a5xx_hw_emit_sysmem_prep(uint32_t *out, uint32_t num_sp_cores,
           A5XX_RB_CNTL_BYPASS;
 
    emit_pkt4(&p, REG_A5XX_GRAS_SC_WINDOW_SCISSOR_TL, 2);
-   if (color_iova != 0) {
+   if (width > 0 && height > 0) {
       *p++ = A5XX_GRAS_SC_WINDOW_SCISSOR_TL_X(0) |
              A5XX_GRAS_SC_WINDOW_SCISSOR_TL_Y(0);
       *p++ = A5XX_GRAS_SC_WINDOW_SCISSOR_BR_X(width - 1) |
