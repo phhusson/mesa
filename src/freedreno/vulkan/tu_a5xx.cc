@@ -27,6 +27,7 @@ tu_a5xx_get_device_extensions(const struct tu_physical_device *device,
 {
    *ext = (struct vk_device_extension_table) {
       .KHR_bind_memory2 = true,
+      .KHR_buffer_device_address = true,
       .KHR_copy_commands2 = true,
       .KHR_create_renderpass2 = true,
       .KHR_dedicated_allocation = true,
@@ -85,17 +86,24 @@ tu_a5xx_get_features(struct tu_physical_device *pdevice,
 
    /* Vulkan 1.0 core */
    features->robustBufferAccess = true;
+   features->imageCubeArray = true;
    features->independentBlend = true;
+   features->sampleRateShading = true;
    features->logicOp = true;
+   features->multiDrawIndirect = true;
    features->depthClamp = false;
    features->depthBiasClamp = true;
    features->fillModeNonSolid = true;
+   features->largePoints = true;
+   features->wideLines = true;
    features->samplerAnisotropy = true;
    features->textureCompressionETC2 = true;
    features->textureCompressionASTC_LDR = true;
    features->occlusionQueryPrecise = false;
    features->vertexPipelineStoresAndAtomics = true;
    features->fragmentStoresAndAtomics = true;
+   features->shaderImageGatherExtended = true;
+   features->shaderStorageImageExtendedFormats = true;
    features->shaderUniformBufferArrayDynamicIndexing = true;
    features->shaderSampledImageArrayDynamicIndexing = true;
    features->shaderStorageBufferArrayDynamicIndexing = true;
@@ -111,6 +119,7 @@ tu_a5xx_get_features(struct tu_physical_device *pdevice,
    /* Vulkan 1.2 */
    features->samplerMirrorClampToEdge = true;
    features->timelineSemaphore = true;
+   features->bufferDeviceAddress = true;
    features->scalarBlockLayout = true;
    features->uniformBufferStandardLayout = true;
    features->vulkanMemoryModel = true;
@@ -207,9 +216,9 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
    props->maxComputeWorkGroupCount[0] = 65535;
    props->maxComputeWorkGroupCount[1] = 65535;
    props->maxComputeWorkGroupCount[2] = 65535;
-   props->maxComputeWorkGroupInvocations = 512;
-   props->maxComputeWorkGroupSize[0] = 512;
-   props->maxComputeWorkGroupSize[1] = 512;
+   props->maxComputeWorkGroupInvocations = 1024;
+   props->maxComputeWorkGroupSize[0] = 1024;
+   props->maxComputeWorkGroupSize[1] = 1024;
    props->maxComputeWorkGroupSize[2] = 64;
    props->subPixelPrecisionBits = 8;
    props->subTexelPrecisionBits = 8;
@@ -256,11 +265,11 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
    props->maxCombinedClipAndCullDistances = 8;
    props->discreteQueuePriorities = 2;
    props->pointSizeRange[0] = 1.0f;
-   props->pointSizeRange[1] = 1.0f;
+   props->pointSizeRange[1] = 4092.0f;
    props->lineWidthRange[0] = 1.0f;
-   props->lineWidthRange[1] = 1.0f;
-   props->pointSizeGranularity = 0.0f;
-   props->lineWidthGranularity = 0.0f;
+   props->lineWidthRange[1] = 127.5f;
+   props->pointSizeGranularity = 0.0625f;
+   props->lineWidthGranularity = 0.5f;
    props->strictLines = true;
    props->standardSampleLocations = true;
    props->optimalBufferCopyOffsetAlignment = 64;
