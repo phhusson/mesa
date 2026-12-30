@@ -505,6 +505,21 @@ unsigned tu_a5xx_hw_emit_so_buffer(uint32_t *out, uint32_t idx,
 unsigned tu_a5xx_hw_emit_so_end(uint32_t *out, uint32_t active_mask,
                                 const uint64_t flush_iova[4],
                                 const uint64_t counter_out_iova[4]);
+unsigned tu_a5xx_hw_emit_draw_auto(uint32_t *out, uint32_t prim_type,
+                                   uint32_t instance_count,
+                                   uint32_t first_instance,
+                                   uint64_t counter_iova,
+                                   uint32_t counter_offset,
+                                   uint32_t vertex_stride);
+unsigned tu_a5xx_hw_emit_xfb_query_begin(uint32_t *out, uint64_t begin_iova);
+unsigned tu_a5xx_hw_emit_xfb_query_end(uint32_t *out, uint64_t end_iova,
+                                       uint64_t begin_written_iova,
+                                       uint64_t begin_generated_iova,
+                                       uint64_t end_written_iova,
+                                       uint64_t end_generated_iova,
+                                       uint64_t result_written_iova,
+                                       uint64_t result_generated_iova,
+                                       uint64_t avail_iova);
 
 #ifdef __cplusplus
 }

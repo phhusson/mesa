@@ -2131,7 +2131,7 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
 
       emit_pkt4(&p, REG_A5XX_VPC_CNTL_0, 1);
       *p++ = A5XX_VPC_CNTL_0_STRIDE_IN_VPC(gs_stride) |
-             (prog->fs_total_in > 0 ? A5XX_VPC_CNTL_0_VARYING : 0) |
+             ((prog->fs_total_in > 0 || prog->so_enable) ? A5XX_VPC_CNTL_0_VARYING : 0) |
              0x10000;
    } else {
       emit_pkt4(&p, REG_A5XX_VPC_GS_SIV_CNTL, 1);
@@ -3626,6 +3626,100 @@ tu_a5xx_hw_emit_so_end(uint32_t *out, uint32_t active_mask,
    }
 
    emit_pkt4(&p, REG_A5XX_VPC_SO_BUF_CNTL, 1);
+   *p++ = 0;
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_draw_auto(uint32_t *out, uint32_t prim_type,
+                          uint32_t instance_count,
+                          uint32_t first_instance,
+                          uint64_t counter_iova,
+                          uint32_t counter_offset,
+                          uint32_t vertex_stride)
+{
+   uint32_t *p = out;
+   emit_pkt4(&p, REG_A5XX_VFD_INDEX_OFFSET, 2);
+   *p++ = 0;
+   *p++ = first_instance;
+   emit_pkt7(&p, CP_WAIT_MEM_WRITES, 0);
+   emit_pkt7(&p, CP_WAIT_FOR_ME, 0);
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+   emit_pkt7(&p, CP_DRAW_AUTO, 6);
+   *p++ = CP_DRAW_INDX_OFFSET_0_PRIM_TYPE(vk_topo_to_primtype(prim_type)) |
+          CP_DRAW_INDX_OFFSET_0_SOURCE_SELECT(DI_SRC_SEL_AUTO_XFB) |
+          CP_DRAW_INDX_OFFSET_0_VIS_CULL(IGNORE_VISIBILITY);
+   *p++ = instance_count;
+   *p++ = (uint32_t)(counter_iova & 0xffffffffu);
+   *p++ = (uint32_t)(counter_iova >> 32);
+   *p++ = counter_offset << 2;
+   *p++ = vertex_stride;
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_xfb_query_begin(uint32_t *out, uint64_t begin_iova)
+{
+   uint32_t *p = out;
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+   emit_pkt4(&p, REG_A5XX_VPC_SO_QUERY_BASE, 2);
+   *p++ = (uint32_t)(begin_iova & 0xffffffffu);
+   *p++ = (uint32_t)(begin_iova >> 32);
+   emit_pkt7(&p, CP_EVENT_WRITE, 1);
+   *p++ = WRITE_PRIMITIVE_COUNTS;
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_xfb_query_end(uint32_t *out, uint64_t end_iova,
+                              uint64_t begin_written_iova,
+                              uint64_t begin_generated_iova,
+                              uint64_t end_written_iova,
+                              uint64_t end_generated_iova,
+                              uint64_t result_written_iova,
+                              uint64_t result_generated_iova,
+                              uint64_t avail_iova)
+{
+   uint32_t *p = out;
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+   emit_pkt4(&p, REG_A5XX_VPC_SO_QUERY_BASE, 2);
+   *p++ = (uint32_t)(end_iova & 0xffffffffu);
+   *p++ = (uint32_t)(end_iova >> 32);
+   emit_pkt7(&p, CP_EVENT_WRITE, 1);
+   *p++ = WRITE_PRIMITIVE_COUNTS;
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+   emit_pkt7(&p, CP_WAIT_MEM_WRITES, 0);
+
+   /* result_written += end_written - begin_written */
+   emit_pkt7(&p, CP_MEM_TO_MEM, 9);
+   *p++ = CP_MEM_TO_MEM_0_DOUBLE | CP_MEM_TO_MEM_0_NEG_C;
+   *p++ = (uint32_t)(result_written_iova & 0xffffffffu);
+   *p++ = (uint32_t)(result_written_iova >> 32);
+   *p++ = (uint32_t)(result_written_iova & 0xffffffffu);
+   *p++ = (uint32_t)(result_written_iova >> 32);
+   *p++ = (uint32_t)(end_written_iova & 0xffffffffu);
+   *p++ = (uint32_t)(end_written_iova >> 32);
+   *p++ = (uint32_t)(begin_written_iova & 0xffffffffu);
+   *p++ = (uint32_t)(begin_written_iova >> 32);
+
+   /* result_generated += end_generated - begin_generated */
+   emit_pkt7(&p, CP_MEM_TO_MEM, 9);
+   *p++ = CP_MEM_TO_MEM_0_DOUBLE | CP_MEM_TO_MEM_0_NEG_C;
+   *p++ = (uint32_t)(result_generated_iova & 0xffffffffu);
+   *p++ = (uint32_t)(result_generated_iova >> 32);
+   *p++ = (uint32_t)(result_generated_iova & 0xffffffffu);
+   *p++ = (uint32_t)(result_generated_iova >> 32);
+   *p++ = (uint32_t)(end_generated_iova & 0xffffffffu);
+   *p++ = (uint32_t)(end_generated_iova >> 32);
+   *p++ = (uint32_t)(begin_generated_iova & 0xffffffffu);
+   *p++ = (uint32_t)(begin_generated_iova >> 32);
+
+   emit_pkt7(&p, CP_WAIT_MEM_WRITES, 0);
+   emit_pkt7(&p, CP_MEM_WRITE, 4);
+   *p++ = (uint32_t)(avail_iova & 0xffffffffu);
+   *p++ = (uint32_t)(avail_iova >> 32);
+   *p++ = 1;
    *p++ = 0;
    return (unsigned)(p - out);
 }

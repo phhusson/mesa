@@ -291,7 +291,7 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
    props->maxTransformFeedbackStreamDataSize = 512;
    props->maxTransformFeedbackBufferDataSize = 512;
    props->maxTransformFeedbackBufferDataStride = 512;
-   props->transformFeedbackQueries = false;
+   props->transformFeedbackQueries = true;
    props->transformFeedbackStreamsLinesTriangles = false;
    props->transformFeedbackRasterizationStreamSelect = false;
    props->transformFeedbackDraw = false;
@@ -708,6 +708,35 @@ tu_a5xx_GetQueryPoolResults(VkDevice _device, VkQueryPool queryPool,
    uint8_t *dst = (uint8_t *)pData;
    bool is64 = (flags & VK_QUERY_RESULT_64_BIT) != 0;
    bool with_avail = (flags & VK_QUERY_RESULT_WITH_AVAILABILITY_BIT) != 0;
+   if (pool->vk.query_type == VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT) {
+      uint32_t elem_sz = is64 ? 8u : 4u;
+      for (uint32_t i = 0; i < queryCount; i++) {
+         uint32_t q = firstQuery + i;
+         uint8_t *slot = (uint8_t *)pool->bo->map + (uint64_t)q * pool->query_stride;
+         uint64_t avail = *(volatile uint64_t *)slot;
+         uint64_t written = *(volatile uint64_t *)(slot + 8u);
+         uint64_t generated = *(volatile uint64_t *)(slot + 16u);
+         uint8_t *out = dst + (uint64_t)i * stride;
+         if (avail || (flags & VK_QUERY_RESULT_PARTIAL_BIT)) {
+            if (is64) {
+               *(uint64_t *)(out + 0u) = written;
+               *(uint64_t *)(out + 8u) = generated;
+            } else {
+               *(uint32_t *)(out + 0u) = (uint32_t)written;
+               *(uint32_t *)(out + 4u) = (uint32_t)generated;
+            }
+         } else {
+            res = VK_NOT_READY;
+         }
+         if (with_avail) {
+            if (is64)
+               *(uint64_t *)(out + 2u * elem_sz) = avail ? 1u : 0u;
+            else
+               *(uint32_t *)(out + 2u * elem_sz) = avail ? 1u : 0u;
+         }
+      }
+      return res;
+   }
    bool wait = (flags & VK_QUERY_RESULT_WAIT_BIT) != 0;
    bool partial = (flags & VK_QUERY_RESULT_PARTIAL_BIT) != 0;
    uint32_t res_off = pool->vk.query_type == VK_QUERY_TYPE_OCCLUSION ? 24u : 8u;
@@ -770,6 +799,16 @@ tu_a5xx_CmdBeginQueryIndexedEXT(VkCommandBuffer commandBuffer,
                                 VkQueryPool queryPool, uint32_t query,
                                 VkQueryControlFlags flags, uint32_t index)
 {
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_query_pool, pool, queryPool);
+   if (pool && pool->bo &&
+       pool->vk.query_type == VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT) {
+      uint64_t begin_iova = pool->bo->iova + (uint64_t)query * pool->query_stride + 32u;
+      uint32_t tmp[16];
+      unsigned ndw = tu_a5xx_hw_emit_xfb_query_begin(tmp, begin_iova);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      return;
+   }
    (void)index;
    tu_a5xx_CmdBeginQuery(commandBuffer, queryPool, query, flags);
 }
@@ -779,6 +818,24 @@ tu_a5xx_CmdEndQueryIndexedEXT(VkCommandBuffer commandBuffer,
                               VkQueryPool queryPool, uint32_t query,
                               uint32_t index)
 {
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_query_pool, pool, queryPool);
+   if (pool && pool->bo &&
+       pool->vk.query_type == VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT) {
+      uint32_t stream = MIN2(index, 3u);
+      uint64_t base = pool->bo->iova + (uint64_t)query * pool->query_stride;
+      uint64_t end_iova = base + 96u;
+      uint64_t bw = base + 32u + stream * 16u;
+      uint64_t bg = bw + 8u;
+      uint64_t ew = base + 96u + stream * 16u;
+      uint64_t eg = ew + 8u;
+      uint64_t rw = base + 8u;
+      uint64_t rg = base + 16u;
+      uint32_t tmp[64];
+      unsigned ndw = tu_a5xx_hw_emit_xfb_query_end(tmp, end_iova, bw, bg, ew, eg, rw, rg, base);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      return;
+   }
    (void)index;
    tu_a5xx_CmdEndQuery(commandBuffer, queryPool, query);
 }
@@ -803,6 +860,29 @@ tu_a5xx_CmdCopyQueryPoolResults(VkCommandBuffer commandBuffer,
       uint64_t src_val = tu_a5xx_query_result_iova(pool, q);
       uint64_t src_avail = tu_a5xx_query_avail_iova(pool, q);
       uint64_t dst_addr = buf->vk.device_address + dstOffset + (uint64_t)i * stride;
+      if (pool->vk.query_type == VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT) {
+         uint32_t elem_sz = is64 ? 8u : 4u;
+         for (uint32_t k = 0; k < 2u; k++) {
+            uint64_t sv = src_val + k * 8u;
+            uint64_t dv = dst_addr + k * elem_sz;
+            unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, dv, sv);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+            if (is64) {
+               ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, dv + 4u, sv + 4u);
+               tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+            }
+         }
+         if (with_avail) {
+            uint64_t adst = dst_addr + 2u * elem_sz;
+            unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, adst, src_avail);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+            if (is64) {
+               ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, adst + 4u, src_avail + 4u);
+               tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+            }
+         }
+         continue;
+      }
       unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, dst_addr, src_val);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       if (is64) {
@@ -4093,6 +4173,30 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          gp->gs_flags_regid = ir3_find_output_regid(gsv, VARYING_SLOT_GS_VERTEX_FLAGS_IR3);
          assert(gp->gs_flags_regid != (63u << 2));
          gp->gs_header_regid = ir3_find_sysval_regid(gsv, SYSTEM_VALUE_GS_HEADER_IR3);
+         if (gsv->stream_output.num_outputs > 0) {
+            const struct ir3_stream_output_info *strmout = &gsv->stream_output;
+            for (unsigned k = 0; k < strmout->num_outputs; k++) {
+               const struct ir3_stream_output *out = &strmout->output[k];
+               gl_varying_slot slot = (gl_varying_slot)out->location;
+               unsigned idx;
+               for (idx = 0; idx < l.cnt; idx++) {
+                  if (l.var[idx].slot == slot)
+                     break;
+               }
+               if (idx == l.cnt) {
+                  uint32_t regid = ir3_find_output_regid(gsv, slot);
+                  if (regid != (63u << 2)) {
+                     unsigned mask = 0;
+                     for (unsigned m = k; m < strmout->num_outputs; m++) {
+                        const struct ir3_stream_output *om = &strmout->output[m];
+                        if ((gl_varying_slot)om->location == slot)
+                           mask |= ((1u << om->num_components) - 1u) << om->start_component;
+                     }
+                     ir3_link_add(&l, slot, regid, mask, l.max_loc);
+                  }
+               }
+            }
+         }
          uint32_t gs_pos_regid = ir3_find_output_regid(gsv, VARYING_SLOT_POS);
          gp->gs_pos_loc = 0xffu;
          if (gs_pos_regid != (63u << 2)) {
@@ -4132,6 +4236,51 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
                gp->gs_clip0_loc = l.var[k].loc;
             if (l.var[k].slot == VARYING_SLOT_CLIP_DIST1)
                gp->gs_clip1_loc = l.var[k].loc;
+         }
+         if (gsv->stream_output.num_outputs > 0) {
+            const struct ir3_stream_output_info *strmout = &gsv->stream_output;
+            unsigned prog_cnt = DIV_ROUND_UP(l.max_loc, 2u);
+            if (prog_cnt > 32u)
+               prog_cnt = 32u;
+            memset(gp->so_prog, 0, sizeof(gp->so_prog));
+            for (unsigned k = 0; k < strmout->num_outputs; k++) {
+               const struct ir3_stream_output *out = &strmout->output[k];
+               gl_varying_slot slot = (gl_varying_slot)out->location;
+               unsigned idx;
+               for (idx = 0; idx < l.cnt; idx++) {
+                  if (l.var[idx].slot == slot)
+                     break;
+               }
+               if (idx == l.cnt)
+                  continue;
+               for (unsigned j = 0; j < out->num_components; j++) {
+                  unsigned c = j + out->start_component;
+                  unsigned loc = l.var[idx].loc + c;
+                  unsigned off = j + out->dst_offset;
+                  if (loc / 2u >= 32u)
+                     continue;
+                  if (loc < 128u)
+                     gp->varmask[loc / 32u] |= 1u << (loc % 32u);
+                  if (loc & 1u) {
+                     gp->so_prog[loc / 2u] |= (1u << 23) |
+                                              ((out->output_buffer & 3u) << 12) |
+                                              ((off & 0x1ffu) << 14);
+                  } else {
+                     gp->so_prog[loc / 2u] |= (1u << 11) |
+                                              ((out->output_buffer & 3u) << 0) |
+                                              ((off & 0x1ffu) << 2);
+                  }
+               }
+            }
+            gp->so_enable = true;
+            gp->so_prog_cnt = prog_cnt;
+            gp->so_buf_cntl = (1u << 15) |
+                              (strmout->stride[0] > 0 ? (1u << 0) : 0u) |
+                              (strmout->stride[1] > 0 ? (1u << 3) : 0u) |
+                              (strmout->stride[2] > 0 ? (1u << 6) : 0u) |
+                              (strmout->stride[3] > 0 ? (1u << 9) : 0u);
+            for (unsigned k = 0; k < 4; k++)
+               gp->so_stride[k] = strmout->stride[k];
          }
          gp->gs_out_cnt = MIN2(l.cnt, 32u);
          gp->gs_max_loc = l.max_loc;
@@ -6994,6 +7143,39 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
 
 
 static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdDrawIndirectByteCountEXT(VkCommandBuffer commandBuffer,
+                                    uint32_t instanceCount,
+                                    uint32_t firstInstance,
+                                    VkBuffer counterBuffer,
+                                    VkDeviceSize counterBufferOffset,
+                                    uint32_t counterOffset,
+                                    uint32_t vertexStride)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_buffer, cbuf, counterBuffer);
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
+   if (!st || !st->gfx_pipeline || !cbuf)
+      return;
+   struct tu_a5xx_pipeline *pipe = st->gfx_pipeline;
+   uint32_t tmp[256];
+
+   tu_a5xx_emit_draw_state(cmd, st, pipe);
+   tu_a5xx_emit_vs_driver_params(&cmd->cs, pipe->vs_variant,
+                                 0, firstInstance, false);
+
+   uint32_t topo = st->has_dyn_topology ? st->topology : pipe->topology;
+   unsigned ndw = tu_a5xx_hw_emit_draw_auto(tmp, topo, instanceCount,
+                                            firstInstance,
+                                            cbuf->vk.device_address + counterBufferOffset,
+                                            counterOffset, vertexStride);
+   if (pipe->gfx_hw_prog.has_gs) {
+      st->gmem_has_gs = true;
+      tu_a5xx_hw_set_draw_gs_enable(tmp, ndw);
+   }
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdBindTransformFeedbackBuffersEXT(VkCommandBuffer commandBuffer,
                                            uint32_t firstBinding,
                                            uint32_t bindingCount,
@@ -7682,6 +7864,7 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->CmdBindTransformFeedbackBuffersEXT = tu_a5xx_CmdBindTransformFeedbackBuffersEXT;
    dispatch_table->CmdBeginTransformFeedbackEXT = tu_a5xx_CmdBeginTransformFeedbackEXT;
    dispatch_table->CmdEndTransformFeedbackEXT = tu_a5xx_CmdEndTransformFeedbackEXT;
+   dispatch_table->CmdDrawIndirectByteCountEXT = tu_a5xx_CmdDrawIndirectByteCountEXT;
 }
 
 VkResult
