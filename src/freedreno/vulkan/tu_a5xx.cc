@@ -6858,8 +6858,10 @@ tu_a5xx_CmdSetRasterizerDiscardEnable(VkCommandBuffer commandBuffer, VkBool32 en
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdSetPrimitiveRestartEnable(VkCommandBuffer commandBuffer, VkBool32 enable)
 {
-   (void)commandBuffer;
-   (void)enable;
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   st->has_dyn_primitive_restart = true;
+   st->primitive_restart_enable = !!enable;
+   st->gfx_dirty = true;
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -7213,7 +7215,10 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
 {
    uint32_t tmp[512];
    if (st->gfx_dirty) {
-      unsigned ndw = tu_a5xx_hw_emit_gfx_program(tmp, &pipe->gfx_hw_prog);
+      struct tu_a5xx_gfx_prog prog = pipe->gfx_hw_prog;
+      if (st->has_dyn_primitive_restart)
+         prog.primitive_restart = st->primitive_restart_enable;
+      unsigned ndw = tu_a5xx_hw_emit_gfx_program(tmp, &prog);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_raster(
          tmp,
@@ -7862,7 +7867,13 @@ tu_a5xx_CmdDrawIndirect(VkCommandBuffer commandBuffer,
       }
       unsigned ndw = tu_a5xx_hw_emit_draw_indirect(
          tmp, st->has_dyn_topology ? st->topology : pipe->topology, iova);
-      if (pipe->gfx_hw_prog.has_gs) {
+      if (pipe->gfx_hw_prog.has_tess) {
+         st->gmem_has_gs = true;
+         uint32_t ptype = (pipe->gfx_hw_prog.tess_mode == IR3_TESS_QUADS) ? 0u :
+                          (pipe->gfx_hw_prog.tess_mode == IR3_TESS_TRIANGLES) ? 1u : 2u;
+         tu_a5xx_hw_set_draw_tess_enable(tmp, ndw, pipe->gfx_hw_prog.has_gs,
+                                         ptype, pipe->gfx_hw_prog.tess_patch_control_points);
+      } else if (pipe->gfx_hw_prog.has_gs) {
          st->gmem_has_gs = true;
          tu_a5xx_hw_set_draw_gs_enable(tmp, ndw);
       }
@@ -7918,7 +7929,13 @@ tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
       unsigned ndw = tu_a5xx_hw_emit_draw_indexed_indirect(
          tmp, st->has_dyn_topology ? st->topology : pipe->topology,
          st->idx_buf_iova, max_indices, is_u16, iova);
-      if (pipe->gfx_hw_prog.has_gs) {
+      if (pipe->gfx_hw_prog.has_tess) {
+         st->gmem_has_gs = true;
+         uint32_t ptype = (pipe->gfx_hw_prog.tess_mode == IR3_TESS_QUADS) ? 0u :
+                          (pipe->gfx_hw_prog.tess_mode == IR3_TESS_TRIANGLES) ? 1u : 2u;
+         tu_a5xx_hw_set_draw_tess_enable(tmp, ndw, pipe->gfx_hw_prog.has_gs,
+                                         ptype, pipe->gfx_hw_prog.tess_patch_control_points);
+      } else if (pipe->gfx_hw_prog.has_gs) {
          st->gmem_has_gs = true;
          tu_a5xx_hw_set_draw_gs_enable(tmp, ndw);
       }

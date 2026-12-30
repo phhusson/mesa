@@ -390,6 +390,8 @@ struct tu_a5xx_cmd_state {
    bool front_cw;
    bool has_dyn_topology;
    uint32_t topology;
+   bool has_dyn_primitive_restart;
+   bool primitive_restart_enable;
    bool has_dyn_depth_test;
    bool depth_test_enable;
    bool has_dyn_depth_write;
