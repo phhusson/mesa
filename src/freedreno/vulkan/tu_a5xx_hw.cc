@@ -1681,13 +1681,13 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
    uint32_t vs_instrlen = gs_buf ? prog->vs.instrlen : 0;
    uint32_t gs_instrlen = gs_buf ? prog->gs.instrlen : 0;
    uint32_t fs_instrlen = 0;
-   uint32_t vs_constlen = prog->vs.constlen / 4;
-   uint32_t gs_constlen = prog->has_gs ? (prog->gs.constlen / 4) : 0;
-   uint32_t fs_constlen = prog->fs.constlen / 4;
+   uint32_t vs_constlen = MAX2(prog->vs.constlen / 4, 2u);
+   uint32_t gs_constlen = prog->has_gs ? MAX2(prog->gs.constlen / 4, 2u) : 0;
+   uint32_t fs_constlen = MAX2(prog->fs.constlen / 4, 2u);
    enum a3xx_threadsize fssz = prog->fs.double_threadsize ? FOUR_QUADS : TWO_QUADS;
 
-   uint32_t fs_constoff = vs_constlen;
-   uint32_t gs_constoff = vs_constlen + fs_constlen;
+   uint32_t gs_constoff = vs_constlen;
+   uint32_t fs_constoff = vs_constlen + gs_constlen;
    uint32_t gs_instroff = prog->has_gs ? (gs_buf ? vs_instrlen : 30u) : 0;
    uint32_t fs_instroff = prog->has_gs ? (gs_buf ? (vs_instrlen + gs_instrlen) : 38u) : 0;
    /* Emit WFI before FS shader preload */

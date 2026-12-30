@@ -6709,8 +6709,6 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       if (pipe->vs_variant)
          tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->vs_variant, false);
-      if (pipe->gs_variant)
-         tu_a5xx_emit_xs_immediates(&cmd->cs, pipe->gs_variant, 3);
       if (pipe->fs_variant)
          tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->fs_variant, true);
       if (pipe->gs_variant && pipe->vs_variant) {
@@ -6726,21 +6724,42 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
             ndw = tu_a5xx_hw_emit_xs_consts(tmp, 0, off, 4u, params);
             tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
          }
+         /* Pack GS primitive_param, primitive_map, and immediates contiguously from c0. */
+         uint32_t gs_consts[128] = {};
+         uint32_t max_dw = 0;
          if (gs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].size_vec4 > 0) {
             uint32_t off = gs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].offset_vec4 * 4u;
-            params[0] = vs->output_size * MAX2(1u, vs->view_count) * v_in * 4u;
-            ndw = tu_a5xx_hw_emit_xs_consts(tmp, 3, off, 4u, params);
-            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+            if (off + 4u <= ARRAY_SIZE(gs_consts)) {
+               gs_consts[off + 0] = vs->output_size * MAX2(1u, vs->view_count) * v_in * 4u;
+               gs_consts[off + 1] = vs_stride;
+               max_dw = MAX2(max_dw, off + 4u);
+            }
          }
          if (gs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_MAP].size_vec4 > 0) {
             uint32_t off = gs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_MAP].offset_vec4 * 4u;
             uint32_t map_dw = ALIGN_POT(gsv->input_size, 4u);
-            if (map_dw > 0) {
-               uint32_t map_max = gs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_MAP].size_vec4 * 4u;
-               map_dw = MIN2(map_dw, map_max);
-               uint32_t map_vals[64] = {};
-               memcpy(map_vals, vs->output_loc, MIN2(sizeof(map_vals), sizeof(vs->output_loc)));
-               ndw = tu_a5xx_hw_emit_xs_consts(tmp, 3, off, MIN2(map_dw, 64u), map_vals);
+            uint32_t map_max = gs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_MAP].size_vec4 * 4u;
+            map_dw = MIN2(map_dw, map_max);
+            if (map_dw > 0 && off + map_dw <= ARRAY_SIZE(gs_consts)) {
+               memcpy(gs_consts + off, vs->output_loc,
+                      MIN2(map_dw * 4u, sizeof(vs->output_loc)));
+               max_dw = MAX2(max_dw, off + map_dw);
+            }
+         }
+         if (gsv->imm_state.count > 0) {
+            uint32_t off = gs_cs->allocs.max_const_offset_vec4 * 4u;
+            uint32_t imm_dw = MIN2(gsv->imm_state.count,
+                                   off < ARRAY_SIZE(gs_consts) ? (uint32_t)ARRAY_SIZE(gs_consts) - off : 0u);
+            if (imm_dw > 0) {
+               memcpy(gs_consts + off, gsv->imm_state.values, imm_dw * 4u);
+               max_dw = MAX2(max_dw, off + imm_dw);
+            }
+         }
+         if (max_dw > 0) {
+            uint32_t total_dw = MIN2(ALIGN_POT(max_dw, 16u), (uint32_t)ARRAY_SIZE(gs_consts));
+            for (uint32_t off = 0; off < total_dw; off += 64u) {
+               uint32_t chunk = MIN2(total_dw - off, 64u);
+               ndw = tu_a5xx_hw_emit_xs_consts(tmp, 3, off, chunk, gs_consts + off);
                tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
             }
          }
