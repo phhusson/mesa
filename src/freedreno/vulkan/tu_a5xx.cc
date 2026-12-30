@@ -542,9 +542,9 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
    props->maxComputeWorkGroupCount[0] = 65535;
    props->maxComputeWorkGroupCount[1] = 65535;
    props->maxComputeWorkGroupCount[2] = 65535;
-   props->maxComputeWorkGroupInvocations = 1024;
-   props->maxComputeWorkGroupSize[0] = 1024;
-   props->maxComputeWorkGroupSize[1] = 1024;
+   props->maxComputeWorkGroupInvocations = 512;
+   props->maxComputeWorkGroupSize[0] = 512;
+   props->maxComputeWorkGroupSize[1] = 512;
    props->maxComputeWorkGroupSize[2] = 64;
    props->subPixelPrecisionBits = 8;
    props->subTexelPrecisionBits = 8;
