@@ -5286,44 +5286,61 @@ tu_a5xx_bind_subpass_mrts(struct tu_cmd_buffer *cmd,
    struct tu_a5xx_image *mrts[8] = {};
    uint32_t mrt_count = 0;
 
+   uint32_t valid_mask = 0;
    if (rp && subpass < rp->subpass_count) {
-      for (uint32_t c = 0; c < rp->subpasses[subpass].color_count; c++) {
+      uint32_t cc = MIN2(rp->subpasses[subpass].color_count, 8u);
+      for (uint32_t c = 0; c < cc; c++) {
          int32_t att = rp->subpasses[subpass].color_att[c];
          if (att >= 0 && (uint32_t)att < fb->attachment_count &&
              fb->attachments[att] && fb->attachments[att]->image &&
              !fb->attachments[att]->image->is_depth) {
-            mrt_ivs[mrt_count] = fb->attachments[att];
-            mrts[mrt_count++] = fb->attachments[att]->image;
+            mrt_ivs[c] = fb->attachments[att];
+            mrts[c] = fb->attachments[att]->image;
+            valid_mask |= (1u << c);
          }
       }
+      mrt_count = cc;
    } else {
       for (uint32_t i = 0; i < fb->attachment_count && mrt_count < 8u; i++) {
          if (fb->attachments[i] && fb->attachments[i]->image &&
              !fb->attachments[i]->image->is_depth) {
             mrt_ivs[mrt_count] = fb->attachments[i];
-            mrts[mrt_count++] = fb->attachments[i]->image;
+            mrts[mrt_count] = fb->attachments[i]->image;
+            valid_mask |= (1u << mrt_count);
+            mrt_count++;
          }
       }
    }
+   st->mrt_valid_mask = valid_mask;
 
    if (mrt_count > 0) {
-      uint32_t rb_fmt = 0, swap = 0;
-      VkFormat m0_fmt = mrt_ivs[0]->format;
-      tu_a5xx_hw_vk_to_rb_fmt((uint32_t)m0_fmt, &rb_fmt, &swap);
-      ndw = tu_a5xx_hw_emit_color_rt0(tmp, rb_fmt, swap,
-                                      tu_a5xx_vk_fmt_is_srgb(m0_fmt),
-                                      tu_a5xx_iv_iova(mrt_ivs[0]),
-                                      tu_a5xx_iv_pitch(mrt_ivs[0]), mrts[0]->size);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      for (uint32_t m = 1; m < mrt_count; m++) {
-         uint32_t mfmt = 0, mswap = 0;
-         VkFormat mm_fmt = mrt_ivs[m]->format;
-         tu_a5xx_hw_vk_to_rb_fmt((uint32_t)mm_fmt, &mfmt, &mswap);
-         ndw = tu_a5xx_hw_emit_mrt_slot(tmp, m, mfmt, mswap,
-                                        tu_a5xx_vk_fmt_is_srgb(mm_fmt),
-                                        tu_a5xx_iv_iova(mrt_ivs[m]),
-                                        tu_a5xx_iv_pitch(mrt_ivs[m]), mrts[m]->size);
+      if (mrts[0]) {
+         uint32_t rb_fmt = 0, swap = 0;
+         VkFormat m0_fmt = mrt_ivs[0]->format;
+         tu_a5xx_hw_vk_to_rb_fmt((uint32_t)m0_fmt, &rb_fmt, &swap);
+         ndw = tu_a5xx_hw_emit_color_rt0(tmp, rb_fmt, swap,
+                                         tu_a5xx_vk_fmt_is_srgb(m0_fmt),
+                                         tu_a5xx_iv_iova(mrt_ivs[0]),
+                                         tu_a5xx_iv_pitch(mrt_ivs[0]), mrts[0]->size);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      } else {
+         ndw = tu_a5xx_hw_emit_color_rt0(tmp, 0xff, 0, false, 0, 0, 0);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      }
+      for (uint32_t m = 1; m < mrt_count; m++) {
+         if (mrts[m]) {
+            uint32_t mfmt = 0, mswap = 0;
+            VkFormat mm_fmt = mrt_ivs[m]->format;
+            tu_a5xx_hw_vk_to_rb_fmt((uint32_t)mm_fmt, &mfmt, &mswap);
+            ndw = tu_a5xx_hw_emit_mrt_slot(tmp, m, mfmt, mswap,
+                                           tu_a5xx_vk_fmt_is_srgb(mm_fmt),
+                                           tu_a5xx_iv_iova(mrt_ivs[m]),
+                                           tu_a5xx_iv_pitch(mrt_ivs[m]), mrts[m]->size);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         } else {
+            ndw = tu_a5xx_hw_emit_mrt_slot(tmp, m, 0xff, 0, false, 0, 0, 0);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         }
       }
    } else {
       ndw = tu_a5xx_hw_emit_color_rt0(tmp, 0xff, 0, false, 0, 0, 0);
@@ -5408,16 +5425,18 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
    int color_idxs[8];
    if (rp && rp->subpass_count > 0) {
       const auto *sp = &rp->subpasses[0];
-      for (uint32_t c = 0; c < sp->color_count; c++) {
+      uint32_t cc = MIN2(sp->color_count, 8u);
+      for (uint32_t c = 0; c < cc; c++) {
          int32_t ca = sp->color_att[c];
-         if (ca < 0 || (uint32_t)ca >= fb->attachment_count)
+         if (ca < 0 || (uint32_t)ca >= fb->attachment_count ||
+             !fb->attachments[ca] || !fb->attachments[ca]->image) {
+            color_idxs[c] = -1;
             continue;
-         if (!fb->attachments[ca] || !fb->attachments[ca]->image)
-            continue;
+         }
+         color_idxs[c] = ca;
          if (color_idx < 0) color_idx = ca;
-         if (color_count < 8u)
-            color_idxs[color_count++] = ca;
       }
+      color_count = cc;
       if (sp->depth_att >= 0 && (uint32_t)sp->depth_att < fb->attachment_count &&
           fb->attachments[sp->depth_att] && fb->attachments[sp->depth_att]->image) {
          depth_idx = sp->depth_att;
@@ -5535,6 +5554,7 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
             (dimg->format == VK_FORMAT_D24_UNORM_S8_UINT) ? 0x3u : 0x1u;
       }
       st->mrt_count = 1u;
+      st->mrt_valid_mask = 1u;
       st->mrt0_no_logic_op = (cimg &&
                               (tu_a5xx_vk_fmt_is_srgb(cfmt) ||
                                vk_format_is_float(cfmt)));
@@ -5565,12 +5585,17 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
       cimg ? cimg->size : 0, cimg ? tu_a5xx_vk_fmt_is_bgra(cfmt) : false);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
-   if (cimg) {
+   if (color_count > 0 && color_idxs[0] >= 0 &&
+       fb->attachments[color_idxs[0]] && fb->attachments[color_idxs[0]]->image) {
+      const struct tu_a5xx_image_view *c0iv = fb->attachments[color_idxs[0]];
+      struct tu_a5xx_image *c0img = c0iv->image;
+      VkFormat c0fmt = c0iv->format;
       uint32_t rb_fmt = 0, swap = 0;
-      tu_a5xx_hw_vk_to_rb_fmt((uint32_t)cfmt, &rb_fmt, &swap);
+      tu_a5xx_hw_vk_to_rb_fmt((uint32_t)c0fmt, &rb_fmt, &swap);
       ndw = tu_a5xx_hw_emit_color_rt0(tmp, rb_fmt, swap,
-                                      tu_a5xx_vk_fmt_is_srgb(cfmt),
-                                      c_iova, c_pitch, cimg->size);
+                                      tu_a5xx_vk_fmt_is_srgb(c0fmt),
+                                      tu_a5xx_iv_iova(c0iv),
+                                      tu_a5xx_iv_pitch(c0iv), c0img->size);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    } else {
       ndw = tu_a5xx_hw_emit_color_rt0(tmp, 0xff, 0, false, 0, 0, 0);
@@ -5579,15 +5604,21 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
 
    if (color_count > 1u) {
       for (uint32_t m = 1; m < color_count; m++) {
-         const struct tu_a5xx_image_view *miv = fb->attachments[color_idxs[m]];
-         struct tu_a5xx_image *mi = miv->image;
-         VkFormat m_vk_fmt = miv->format;
-         uint32_t mfmt = 0, mswap = 0;
-         tu_a5xx_hw_vk_to_rb_fmt((uint32_t)m_vk_fmt, &mfmt, &mswap);
-         ndw = tu_a5xx_hw_emit_mrt_slot(tmp, m, mfmt, mswap,
-                                        tu_a5xx_vk_fmt_is_srgb(m_vk_fmt),
-                                        tu_a5xx_iv_iova(miv), tu_a5xx_iv_pitch(miv), mi->size);
-         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         if (color_idxs[m] >= 0 && fb->attachments[color_idxs[m]] &&
+             fb->attachments[color_idxs[m]]->image) {
+            const struct tu_a5xx_image_view *miv = fb->attachments[color_idxs[m]];
+            struct tu_a5xx_image *mi = miv->image;
+            VkFormat m_vk_fmt = miv->format;
+            uint32_t mfmt = 0, mswap = 0;
+            tu_a5xx_hw_vk_to_rb_fmt((uint32_t)m_vk_fmt, &mfmt, &mswap);
+            ndw = tu_a5xx_hw_emit_mrt_slot(tmp, m, mfmt, mswap,
+                                           tu_a5xx_vk_fmt_is_srgb(m_vk_fmt),
+                                           tu_a5xx_iv_iova(miv), tu_a5xx_iv_pitch(miv), mi->size);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         } else {
+            ndw = tu_a5xx_hw_emit_mrt_slot(tmp, m, 0xff, 0, false, 0, 0, 0);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         }
       }
       ndw = tu_a5xx_hw_emit_mrt_count(tmp, color_count);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
@@ -5598,6 +5629,11 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    }
    st->mrt_count = color_count;
+   st->mrt_valid_mask = 0;
+   for (uint32_t mi = 0; mi < color_count && mi < 8u; mi++)
+      if (color_idxs[mi] >= 0 && fb->attachments[color_idxs[mi]] &&
+          fb->attachments[color_idxs[mi]]->image)
+         st->mrt_valid_mask |= (1u << mi);
    st->mrt0_no_logic_op = (cimg &&
                            (tu_a5xx_vk_fmt_is_srgb(cfmt) ||
                             vk_format_is_float(cfmt)));
@@ -7280,7 +7316,8 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
          ? st->mrt_write_masks : pipe->mrt_write_masks;
       uint32_t valid_mrt_masks = 0;
       for (uint32_t mi = 0; mi < 8u; mi++) {
-         if (pipe->gfx_hw_prog.color_regid[mi] != (63u << 2))
+         if ((st->mrt_valid_mask & (1u << mi)) &&
+             pipe->gfx_hw_prog.color_regid[mi] != (63u << 2))
             valid_mrt_masks |= ((mrt_masks >> (mi * 4u)) & 0xfu) << (mi * 4u);
       }
       bool logic_op_en = st->has_dyn_logic_op_enable

@@ -361,6 +361,7 @@ struct tu_a5xx_cmd_state {
    VkRect2D rp_area;
    uint32_t cur_subpass;
    uint32_t mrt_count;
+   uint32_t mrt_valid_mask;
    bool mrt0_no_logic_op;
    bool has_stencil;
    bool cs_dirty;
