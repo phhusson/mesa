@@ -9,6 +9,7 @@
 #include "tu_event.h"
 #include "tu_buffer_view.h"
 #include "tu_query_pool.h"
+#include "vk_descriptor_update_template.h"
 #include "tu_a5xx_hw.h"
 
 #include "tu_buffer.h"
@@ -1836,6 +1837,55 @@ tu_a5xx_UpdateDescriptorSets(VkDevice _device,
                 !dst->layout->immutable_samplers[di])
                dst->samplers[di] = src->samplers[si];
          }
+      }
+   }
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_UpdateDescriptorSetWithTemplate(
+   VkDevice _device,
+   VkDescriptorSet descriptorSet,
+   VkDescriptorUpdateTemplate descriptorUpdateTemplate,
+   const void *pData)
+{
+   VK_FROM_HANDLE(vk_descriptor_update_template, templ, descriptorUpdateTemplate);
+   if (!templ)
+      return;
+   const uint8_t *base = (const uint8_t *)pData;
+   for (uint32_t i = 0; i < templ->entry_count; i++) {
+      const struct vk_descriptor_template_entry *e = &templ->entries[i];
+      for (uint32_t j = 0; j < e->array_count; j++) {
+         const void *ptr = base + e->offset + (size_t)j * e->stride;
+         VkWriteDescriptorSet wr = {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = descriptorSet,
+            .dstBinding = e->binding,
+            .dstArrayElement = e->array_element + j,
+            .descriptorCount = 1,
+            .descriptorType = e->type,
+         };
+         switch (e->type) {
+         case VK_DESCRIPTOR_TYPE_SAMPLER:
+         case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
+         case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+         case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
+         case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT:
+            wr.pImageInfo = (const VkDescriptorImageInfo *)ptr;
+            break;
+         case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+         case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
+            wr.pTexelBufferView = (const VkBufferView *)ptr;
+            break;
+         case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+         case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+         case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
+         case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC:
+            wr.pBufferInfo = (const VkDescriptorBufferInfo *)ptr;
+            break;
+         default:
+            continue;
+         }
+         tu_a5xx_UpdateDescriptorSets(_device, 1, &wr, 0, NULL);
       }
    }
 }
@@ -9438,6 +9488,7 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->AllocateDescriptorSets = tu_a5xx_AllocateDescriptorSets;
    dispatch_table->FreeDescriptorSets = tu_a5xx_FreeDescriptorSets;
    dispatch_table->UpdateDescriptorSets = tu_a5xx_UpdateDescriptorSets;
+   dispatch_table->UpdateDescriptorSetWithTemplate = tu_a5xx_UpdateDescriptorSetWithTemplate;
    dispatch_table->CreateComputePipelines = tu_a5xx_CreateComputePipelines;
    dispatch_table->CreateGraphicsPipelines = tu_a5xx_CreateGraphicsPipelines;
    dispatch_table->DestroyPipeline = tu_a5xx_DestroyPipeline;
