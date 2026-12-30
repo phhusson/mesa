@@ -2230,6 +2230,8 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
    }
    if (prog->samp_id_regid != (63u << 2))
       rc1 |= A5XX_RB_RENDER_CONTROL1_SAMPLEID;
+   if (prog->fs_sample_shading)
+      rc1 |= A5XX_RB_RENDER_CONTROL1_SAMPLEMODE(3);
 
    emit_pkt4(&p, REG_A5XX_GRAS_CNTL, 1);
    *p++ = ij_cntl;

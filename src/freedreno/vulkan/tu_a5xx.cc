@@ -4072,6 +4072,10 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
       gp->fragcoord_compmask = fs ? fs->fragcoord_compmask : 0;
       gp->fs_need_pixlod = fs ? fs->need_pixlod : false;
       gp->fs_need_full_quad = fs ? fs->need_full_quad : false;
+      gp->fs_sample_shading =
+         (fs && fs->sample_shading) ||
+         (ci->pMultisampleState && ci->pMultisampleState->sampleShadingEnable &&
+          ci->pMultisampleState->minSampleShading > 0.0f);
       gp->ij_regid[0] = fs ? ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_PERSP_PIXEL) : (63u << 2);
       gp->ij_regid[1] = fs ? ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_LINEAR_PIXEL) : (63u << 2);
       gp->ij_regid[2] = fs ? ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_PERSP_CENTROID) : (63u << 2);
@@ -5334,6 +5338,11 @@ tu_a5xx_bind_subpass_mrts(struct tu_cmd_buffer *cmd,
       if (datt >= 0 && (uint32_t)datt < fb->attachment_count &&
           fb->attachments[datt] && fb->attachments[datt]->image)
          dimg = fb->attachments[datt]->image;
+   }
+   {
+      uint32_t msaa_samples = (mrt_count > 0 && mrts[0]) ? mrts[0]->samples : (dimg ? dimg->samples : 1u);
+      ndw = tu_a5xx_hw_emit_msaa(tmp, msaa_samples);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    }
    if (dimg) {
       uint32_t dfmt = tu_a5xx_hw_vk_to_depth_fmt((uint32_t)dimg->format);
