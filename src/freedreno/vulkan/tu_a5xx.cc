@@ -2421,10 +2421,21 @@ tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
                sis_depth = !img->depth_linear;
             } else if (img->format == VK_FORMAT_D24_UNORM_S8_UINT) {
                sfmt = (uint32_t)VK_FORMAT_R8G8B8A8_UINT;
-               cr = VK_COMPONENT_SWIZZLE_A;
-               cg = VK_COMPONENT_SWIZZLE_ZERO;
-               cb = VK_COMPONENT_SWIZZLE_ZERO;
-               ca = VK_COMPONENT_SWIZZLE_ONE;
+               auto remap_d24s8 = [](uint32_t c, uint32_t ident) -> uint32_t {
+                  if (c == VK_COMPONENT_SWIZZLE_IDENTITY)
+                     c = ident;
+                  switch (c) {
+                  case VK_COMPONENT_SWIZZLE_R: return VK_COMPONENT_SWIZZLE_A;
+                  case VK_COMPONENT_SWIZZLE_G:
+                  case VK_COMPONENT_SWIZZLE_B: return VK_COMPONENT_SWIZZLE_ZERO;
+                  case VK_COMPONENT_SWIZZLE_A: return VK_COMPONENT_SWIZZLE_ONE;
+                  default: return c;
+                  }
+               };
+               cr = remap_d24s8(cr, VK_COMPONENT_SWIZZLE_R);
+               cg = remap_d24s8(cg, VK_COMPONENT_SWIZZLE_G);
+               cb = remap_d24s8(cb, VK_COMPONENT_SWIZZLE_B);
+               ca = remap_d24s8(ca, VK_COMPONENT_SWIZZLE_A);
             }
          }
          unsigned ndw = tu_a5xx_hw_emit_sampled_image(
