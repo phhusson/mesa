@@ -6821,7 +6821,6 @@ tu_a5xx_emit_indirect_draw_one(struct tu_cmd_buffer *cmd,
       hndw += tu_a5xx_hw_emit_cond_write_lt(hdr + hndw, count_iova, draw_idx + 1u,
                                             scratch_draw + 4u, 0u);
       hndw += tu_a5xx_hw_emit_cache_flush_ts(hdr + hndw, cmd->device->global_bo->iova, 0);
-      hndw += tu_a5xx_hw_emit_ccu_invalidate(hdr + hndw); /* CP_WAIT_FOR_ME */
       tu_a5xx_emit_dwords(&cmd->cs, hdr, hndw);
       draw_iova = scratch_draw;
    }
