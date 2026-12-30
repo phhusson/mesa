@@ -1497,6 +1497,46 @@ tu_a5xx_FreeDescriptorSets(VkDevice _device,
    return VK_SUCCESS;
 }
 
+static void
+tu_a5xx_swizzle_border_color(VkFormat fmt, VkClearColorValue *color)
+{
+   /* A5xx TPL1 applies texture SWAP/SWIZ and packed-format channel order to
+    * custom border colors read from bcolor[]. Pre-permute using the inverse.
+    */
+   uint32_t orig[4];
+   memcpy(orig, color, sizeof(orig));
+   switch (fmt) {
+   case VK_FORMAT_B8G8R8A8_UNORM:
+   case VK_FORMAT_B8G8R8A8_SNORM:
+   case VK_FORMAT_B8G8R8A8_SRGB:
+   case VK_FORMAT_B8G8R8A8_UINT:
+   case VK_FORMAT_B8G8R8A8_SINT:
+   case VK_FORMAT_R5G6B5_UNORM_PACK16:
+   case VK_FORMAT_R5G5B5A1_UNORM_PACK16:
+   case VK_FORMAT_A1R5G5B5_UNORM_PACK16:
+   case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
+   case VK_FORMAT_A2R10G10B10_UINT_PACK32:
+      color->uint32[0] = orig[2];
+      color->uint32[2] = orig[0];
+      break;
+   case VK_FORMAT_R4G4B4A4_UNORM_PACK16:
+      color->uint32[0] = orig[3];
+      color->uint32[1] = orig[2];
+      color->uint32[2] = orig[1];
+      color->uint32[3] = orig[0];
+      break;
+   case VK_FORMAT_B4G4R4A4_UNORM_PACK16:
+      /* HW outputs (G, B, A, R); inverse is (A, R, G, B). */
+      color->uint32[0] = orig[3];
+      color->uint32[1] = orig[0];
+      color->uint32[2] = orig[1];
+      color->uint32[3] = orig[2];
+      break;
+   default:
+      break;
+   }
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL
 tu_a5xx_CreateSampler(VkDevice _device,
                       const VkSamplerCreateInfo *pCreateInfo,
@@ -1544,9 +1584,12 @@ tu_a5xx_CreateSampler(VkDevice _device,
          mtx_unlock(&device->mutex);
 
          bool is_int = (pCreateInfo->borderColor == VK_BORDER_COLOR_INT_CUSTOM_EXT);
+         VkClearColorValue color = custom_bc->customBorderColor;
+         if (custom_bc->format != VK_FORMAT_UNDEFINED)
+            tu_a5xx_swizzle_border_color(custom_bc->format, &color);
          tu6_pack_border_color(
             &device->global_bo_map->bcolor[border_color_index],
-            &custom_bc->customBorderColor, is_int);
+            &color, is_int);
          s->custom_border_color = true;
          s->border_color_index = border_color_index;
          s->border_color = border_color_index + TU_BORDER_COLOR_BUILTIN;
