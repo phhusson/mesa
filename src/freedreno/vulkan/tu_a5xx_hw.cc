@@ -130,6 +130,12 @@ tu_a5xx_hw_emit_preamble(uint32_t *out, uint32_t gpu_id,
    *p++ = 0x00000000;
    emit_pkt4(&p, REG_A5XX_VPC_SO_BUF_CNTL, 1);
    *p++ = 0x00000000;
+   for (unsigned i = 0; i < 4; i++) {
+      emit_pkt4(&p, REG_A5XX_VPC_SO_BUFFER_BASE(i), 7);
+      *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0;
+   }
+   emit_pkt4(&p, REG_A5XX_VPC_SO_MAPPING_WPTR, 1);
+   *p++ = A5XX_VPC_SO_MAPPING_WPTR_RESET;
    emit_pkt4(&p, REG_A5XX_PC_GS_LAYERED, 1);
    *p++ = 0x00000000;
    emit_pkt4(&p, REG_A5XX_SP_HS_CTRL_REG0, 1);
@@ -1071,10 +1077,17 @@ tu_a5xx_hw_emit_sysmem_prep(uint32_t *out, uint32_t num_sp_cores,
           A5XX_RB_CNTL_BYPASS;
 
    emit_pkt4(&p, REG_A5XX_GRAS_SC_WINDOW_SCISSOR_TL, 2);
-   *p++ = A5XX_GRAS_SC_WINDOW_SCISSOR_TL_X(0) |
-          A5XX_GRAS_SC_WINDOW_SCISSOR_TL_Y(0);
-   *p++ = A5XX_GRAS_SC_WINDOW_SCISSOR_BR_X(width - 1) |
-          A5XX_GRAS_SC_WINDOW_SCISSOR_BR_Y(height - 1);
+   if (color_iova != 0) {
+      *p++ = A5XX_GRAS_SC_WINDOW_SCISSOR_TL_X(0) |
+             A5XX_GRAS_SC_WINDOW_SCISSOR_TL_Y(0);
+      *p++ = A5XX_GRAS_SC_WINDOW_SCISSOR_BR_X(width - 1) |
+             A5XX_GRAS_SC_WINDOW_SCISSOR_BR_Y(height - 1);
+   } else {
+      *p++ = A5XX_GRAS_SC_WINDOW_SCISSOR_TL_X(1) |
+             A5XX_GRAS_SC_WINDOW_SCISSOR_TL_Y(1);
+      *p++ = A5XX_GRAS_SC_WINDOW_SCISSOR_BR_X(0) |
+             A5XX_GRAS_SC_WINDOW_SCISSOR_BR_Y(0);
+   }
 
    emit_pkt4(&p, REG_A5XX_RB_RESOLVE_CNTL_1, 2);
    *p++ = A5XX_RB_RESOLVE_CNTL_1_X(0) | A5XX_RB_RESOLVE_CNTL_1_Y(0);
@@ -1106,7 +1119,7 @@ tu_a5xx_hw_emit_sysmem_prep(uint32_t *out, uint32_t num_sp_cores,
    }
 
    emit_pkt4(&p, REG_A5XX_SP_FS_MRT_REG(0), 1);
-   *p++ = A5XX_SP_FS_MRT_REG_COLOR_FORMAT(RB5_R8G8B8A8_UNORM);
+   *p++ = (color_iova != 0) ? A5XX_SP_FS_MRT_REG_COLOR_FORMAT(RB5_R8G8B8A8_UNORM) : 0;
 
    emit_pkt4(&p, REG_A5XX_RB_MRT_FLAG_BUFFER(0), 4);
    *p++ = 0;
@@ -1839,7 +1852,7 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
 
    emit_pkt4(&p, REG_A5XX_VPC_CNTL_0, 1);
    *p++ = A5XX_VPC_CNTL_0_STRIDE_IN_VPC(prog->max_loc) |
-          (prog->fs_total_in > 0 ? A5XX_VPC_CNTL_0_VARYING : 0) |
+          ((prog->fs_total_in > 0 || prog->so_enable) ? A5XX_VPC_CNTL_0_VARYING : 0) |
           0x10000;
 
    emit_pkt4(&p, REG_A5XX_SP_FS_OBJ_START, 6);
@@ -2138,6 +2151,24 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
       *p++ = (uint32_t)(prog->fs.shader_iova & 0xffffffffu) |
              CP_LOAD_STATE4_1_STATE_TYPE(ST4_SHADER);
       *p++ = (uint32_t)(prog->fs.shader_iova >> 32);
+   }
+
+   if (prog->so_enable) {
+      emit_pkt4(&p, REG_A5XX_VPC_SO_BUF_CNTL, 1);
+      *p++ = prog->so_buf_cntl;
+      for (unsigned i = 0; i < 4; i++) {
+         emit_pkt4(&p, REG_A5XX_VPC_SO_BUFFER_STRIDE(i), 1);
+         *p++ = prog->so_stride[i];
+      }
+      emit_pkt4(&p, REG_A5XX_VPC_SO_MAPPING_WPTR, 1);
+      *p++ = A5XX_VPC_SO_MAPPING_WPTR_RESET;
+      for (unsigned i = 0; i < prog->so_prog_cnt; i++) {
+         emit_pkt4(&p, REG_A5XX_VPC_SO_PROG, 1);
+         *p++ = prog->so_prog[i];
+      }
+   } else {
+      emit_pkt4(&p, REG_A5XX_VPC_SO_BUF_CNTL, 1);
+      *p++ = 0;
    }
 
    emit_pkt4(&p, REG_A5XX_TPL1_VS_TEX_COUNT, 1);
@@ -3510,5 +3541,91 @@ tu_a5xx_hw_emit_gmem_fini(uint32_t *out, uint32_t num_sp_cores, uint64_t ts_addr
    *p++ = PC_CCU_INVALIDATE_COLOR;
    emit_pkt4(&p, REG_A5XX_RB_CCU_CNTL, 1);
    *p++ = A5XX_RB_CCU_CNTL_COLOR_OFFSET(32u * num_sp_cores);
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_so_override(uint32_t *out, bool disable)
+{
+   uint32_t *p = out;
+   emit_pkt4(&p, REG_A5XX_VPC_SO_OVERRIDE, 1);
+   *p++ = disable ? A5XX_VPC_SO_OVERRIDE_SO_DISABLE : 0;
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_so_buf_cntl(uint32_t *out, uint32_t buf_cntl)
+{
+   uint32_t *p = out;
+   emit_pkt4(&p, REG_A5XX_VPC_SO_BUF_CNTL, 1);
+   *p++ = buf_cntl;
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_so_buffer(uint32_t *out, uint32_t idx,
+                          uint64_t base_iova, uint32_t size,
+                          uint32_t offset, uint64_t flush_iova,
+                          uint64_t counter_in_iova, bool has_counter_in)
+{
+   uint32_t *p = out;
+   emit_pkt4(&p, REG_A5XX_VPC_SO_BUFFER_BASE(idx), 3);
+   *p++ = (uint32_t)(base_iova & 0xffffffffu);
+   *p++ = (uint32_t)(base_iova >> 32);
+   *p++ = size;
+
+   if (has_counter_in) {
+      emit_pkt7(&p, CP_MEM_TO_REG, 3);
+      *p++ = CP_MEM_TO_REG_0_REG(REG_A5XX_VPC_SO_BUFFER_OFFSET(idx)) |
+             CP_MEM_TO_REG_0_WAIT_CACHE_FLUSH |
+             CP_MEM_TO_REG_0_CNT(0);
+      *p++ = (uint32_t)(counter_in_iova & 0xffffffffu);
+      *p++ = (uint32_t)(counter_in_iova >> 32);
+   } else {
+      emit_pkt4(&p, REG_A5XX_VPC_SO_BUFFER_OFFSET(idx), 1);
+      *p++ = offset;
+   }
+
+   emit_pkt4(&p, REG_A5XX_VPC_SO_FLUSH_BASE(idx), 2);
+   *p++ = (uint32_t)(flush_iova & 0xffffffffu);
+   *p++ = (uint32_t)(flush_iova >> 32);
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_so_end(uint32_t *out, uint32_t active_mask,
+                       const uint64_t flush_iova[4],
+                       const uint64_t counter_out_iova[4])
+{
+   uint32_t *p = out;
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+   for (unsigned i = 0; i < 4; i++) {
+      if (!(active_mask & (1u << i)))
+         continue;
+      emit_pkt7(&p, CP_EVENT_WRITE, 1);
+      *p++ = FLUSH_SO_0 + i;
+   }
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+
+   for (unsigned i = 0; i < 4; i++) {
+      if (!(active_mask & (1u << i)) || !counter_out_iova[i])
+         continue;
+      emit_pkt7(&p, CP_MEM_TO_REG, 3);
+      *p++ = CP_MEM_TO_REG_0_REG(REG_A5XX_VPC_SO_BUFFER_OFFSET(i)) |
+             CP_MEM_TO_REG_0_SHIFT_BY_2 |
+             CP_MEM_TO_REG_0_WAIT_CACHE_FLUSH |
+             CP_MEM_TO_REG_0_CNT(0);
+      *p++ = (uint32_t)(flush_iova[i] & 0xffffffffu);
+      *p++ = (uint32_t)(flush_iova[i] >> 32);
+
+      emit_pkt7(&p, CP_REG_TO_MEM, 3);
+      *p++ = CP_REG_TO_MEM_0_REG(REG_A5XX_VPC_SO_BUFFER_OFFSET(i)) |
+             CP_REG_TO_MEM_0_CNT(1);
+      *p++ = (uint32_t)(counter_out_iova[i] & 0xffffffffu);
+      *p++ = (uint32_t)(counter_out_iova[i] >> 32);
+   }
+
+   emit_pkt4(&p, REG_A5XX_VPC_SO_BUF_CNTL, 1);
+   *p++ = 0;
    return (unsigned)(p - out);
 }

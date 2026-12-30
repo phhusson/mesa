@@ -102,6 +102,12 @@ struct tu_a5xx_gfx_prog {
    uint8_t cull_mask;
    uint8_t clip0_loc;
    uint8_t clip1_loc;
+   /* Transform feedback (stream out) state */
+   bool so_enable;
+   uint32_t so_buf_cntl;
+   uint32_t so_stride[4];
+   uint32_t so_prog[32];
+   uint32_t so_prog_cnt;
 };
 
 /* Returns number of dwords written into out. Max 64 dwords. */
@@ -487,6 +493,18 @@ unsigned tu_a5xx_hw_emit_gmem_tile_resolve(uint32_t *out, bool is_depth,
                                            uint64_t ts_addr);
 unsigned tu_a5xx_hw_emit_gmem_fini(uint32_t *out, uint32_t num_sp_cores,
                                   uint64_t ts_addr);
+
+/* Transform feedback (stream out) helpers. */
+unsigned tu_a5xx_hw_emit_so_override(uint32_t *out, bool disable);
+unsigned tu_a5xx_hw_emit_so_buf_cntl(uint32_t *out, uint32_t buf_cntl);
+unsigned tu_a5xx_hw_emit_so_buffer(uint32_t *out, uint32_t idx,
+                                   uint64_t base_iova, uint32_t size,
+                                   uint32_t offset, uint64_t flush_iova,
+                                   uint64_t counter_in_iova,
+                                   bool has_counter_in);
+unsigned tu_a5xx_hw_emit_so_end(uint32_t *out, uint32_t active_mask,
+                                const uint64_t flush_iova[4],
+                                const uint64_t counter_out_iova[4]);
 
 #ifdef __cplusplus
 }

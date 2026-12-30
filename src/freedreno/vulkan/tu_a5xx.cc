@@ -4,6 +4,7 @@
  */
 
 #include "tu_a5xx_internal.h"
+#include "nir/nir_xfb_info.h"
 
 struct tu_a5xx_cmd_state *
 tu_a5xx_get_cmd_state(VkCommandBuffer commandBuffer, bool create)
@@ -78,6 +79,7 @@ tu_a5xx_get_device_extensions(const struct tu_physical_device *device,
       .EXT_shader_demote_to_helper_invocation = true,
       .EXT_subgroup_size_control = true,
       .EXT_texel_buffer_alignment = true,
+      .EXT_transform_feedback = true,
       .EXT_ycbcr_2plane_444_formats = true,
    };
 }
@@ -164,6 +166,8 @@ tu_a5xx_get_features(struct tu_physical_device *pdevice,
    features->nullDescriptor = true;
    features->customBorderColors = true;
    features->customBorderColorWithoutFormat = true;
+   features->transformFeedback = true;
+   features->geometryStreams = false;
 
    /* VK_EXT_descriptor_indexing */
    features->descriptorIndexing = true;
@@ -281,6 +285,16 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
    props->maxSamplerLodBias = 4095.0f / 256.0f;
    props->maxSamplerAnisotropy = 16.0f;
    props->maxCustomBorderColorSamplers = TU_BORDER_COLOR_COUNT;
+   props->maxTransformFeedbackStreams = 1;
+   props->maxTransformFeedbackBuffers = 4;
+   props->maxTransformFeedbackBufferSize = UINT32_MAX;
+   props->maxTransformFeedbackStreamDataSize = 512;
+   props->maxTransformFeedbackBufferDataSize = 512;
+   props->maxTransformFeedbackBufferDataStride = 512;
+   props->transformFeedbackQueries = false;
+   props->transformFeedbackStreamsLinesTriangles = false;
+   props->transformFeedbackRasterizationStreamSelect = false;
+   props->transformFeedbackDraw = false;
    props->maxViewports = 1;
    props->maxViewportDimensions[0] = MAX_VIEWPORT_SIZE;
    props->maxViewportDimensions[1] = MAX_VIEWPORT_SIZE;
@@ -389,7 +403,7 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
 void
 tu_a5xx_emit_preamble(struct tu_device *device, struct tu_cs *cs)
 {
-   uint32_t tmp[96];
+   uint32_t tmp[256];
    unsigned ndw = tu_a5xx_hw_emit_preamble(tmp, device->physical_device->dev_id.gpu_id,
                                            device->physical_device->info->highest_bank_bit);
    tu_a5xx_emit_dwords(cs, tmp, ndw);
@@ -3760,6 +3774,9 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          ir3_nir_lower_io_vars_to_temporaries(nir);
          nir_assign_io_var_locations(nir, nir_var_shader_in);
          nir_assign_io_var_locations(nir, nir_var_shader_out);
+         if (nir->info.stage == MESA_SHADER_VERTEX ||
+             nir->info.stage == MESA_SHADER_GEOMETRY)
+            nir_shader_gather_xfb_info(nir);
          if (nir->info.stage == MESA_SHADER_GEOMETRY)
             NIR_PASS(_, nir, ir3_nir_lower_gs);
          ir3_nir_lower_io(nir);
@@ -3927,6 +3944,33 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
             }
          }
       }
+      /* Add any VS transform feedback outputs not already linked by FS
+       * BEFORE POS/PSIZ so VPC_PACK.NUMNONPOSVAR covers them. Union the
+       * component mask across all streamout entries targeting each slot. */
+      if (vs && vs->stream_output.num_outputs > 0) {
+         const struct ir3_stream_output_info *strmout = &vs->stream_output;
+         for (unsigned k = 0; k < strmout->num_outputs; k++) {
+            const struct ir3_stream_output *out = &strmout->output[k];
+            gl_varying_slot slot = (gl_varying_slot)out->location;
+            unsigned idx;
+            for (idx = 0; idx < l.cnt; idx++) {
+               if (l.var[idx].slot == slot)
+                  break;
+            }
+            if (idx == l.cnt) {
+               uint32_t regid = ir3_find_output_regid(vs, slot);
+               if (regid != (63u << 2)) {
+                  unsigned mask = 0;
+                  for (unsigned m = k; m < strmout->num_outputs; m++) {
+                     const struct ir3_stream_output *om = &strmout->output[m];
+                     if ((gl_varying_slot)om->location == slot)
+                        mask |= ((1u << om->num_components) - 1u) << om->start_component;
+                  }
+                  ir3_link_add(&l, slot, regid, mask, l.max_loc);
+               }
+            }
+         }
+      }
       gp->pos_loc = l.max_loc;
       if (gp->pos_regid != (63u << 2))
          ir3_link_add(&l, VARYING_SLOT_POS, gp->pos_regid, 0xf, l.max_loc);
@@ -3959,6 +4003,53 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          gp->clip1_loc = l.max_loc;
          ir3_link_add(&l, VARYING_SLOT_CLIP_DIST1, clip1_regid,
                       clip_cull_mask >> 4, l.max_loc);
+      }
+
+      /* Build VPC_SO_PROG from final linkage map. */
+      if (vs && vs->stream_output.num_outputs > 0) {
+         const struct ir3_stream_output_info *strmout = &vs->stream_output;
+         unsigned prog_cnt = DIV_ROUND_UP(l.max_loc, 2u);
+         if (prog_cnt > 32u)
+            prog_cnt = 32u;
+         memset(gp->so_prog, 0, sizeof(gp->so_prog));
+         for (unsigned k = 0; k < strmout->num_outputs; k++) {
+            const struct ir3_stream_output *out = &strmout->output[k];
+            gl_varying_slot slot = (gl_varying_slot)out->location;
+            unsigned idx;
+            for (idx = 0; idx < l.cnt; idx++) {
+               if (l.var[idx].slot == slot)
+                  break;
+            }
+            if (idx == l.cnt)
+               continue;
+            for (unsigned j = 0; j < out->num_components; j++) {
+               unsigned c = j + out->start_component;
+               unsigned loc = l.var[idx].loc + c;
+               unsigned off = j + out->dst_offset; /* in dwords */
+               if (loc / 2u >= 32u)
+                  continue;
+               if (loc < 128u)
+                  gp->varmask[loc / 32u] |= 1u << (loc % 32u);
+               if (loc & 1u) {
+                  gp->so_prog[loc / 2u] |= (1u << 23) /* B_EN */ |
+                                           ((out->output_buffer & 3u) << 12) /* B_BUF */ |
+                                           ((off & 0x1ffu) << 14) /* B_OFF (shr=2) */;
+               } else {
+                  gp->so_prog[loc / 2u] |= (1u << 11) /* A_EN */ |
+                                           ((out->output_buffer & 3u) << 0) /* A_BUF */ |
+                                           ((off & 0x1ffu) << 2) /* A_OFF (shr=2) */;
+               }
+            }
+         }
+         gp->so_enable = true;
+         gp->so_prog_cnt = prog_cnt;
+         gp->so_buf_cntl = (1u << 15) /* STREAM_ENABLE(0x1) */ |
+                           (strmout->stride[0] > 0 ? (1u << 0) : 0u) |
+                           (strmout->stride[1] > 0 ? (1u << 3) : 0u) |
+                           (strmout->stride[2] > 0 ? (1u << 6) : 0u) |
+                           (strmout->stride[3] > 0 ? (1u << 9) : 0u);
+         for (unsigned k = 0; k < 4; k++)
+            gp->so_stride[k] = strmout->stride[k];
       }
       gp->vs_out_cnt = MIN2(l.cnt, 32u);
       gp->max_loc = l.max_loc;
@@ -4925,7 +5016,7 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
    st->gfx_dirty = true;
    st->vtx_dirty = true;
 
-   if (!fb || fb->attachment_count == 0)
+   if (!fb)
       return;
 
    int color_idx = -1, depth_idx = -1;
@@ -4968,8 +5059,27 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
    uint32_t tmp[256];
    /* Prep with color image if present, else depth image dimensions */
    struct tu_a5xx_image *ref = cimg ? cimg : dimg;
-   if (!ref)
+   if (!ref) {
+      st->mrt_count = 0;
+      uint32_t w = fb->width ? fb->width : 1u;
+      uint32_t h = fb->height ? fb->height : 1u;
+      unsigned ndw = tu_a5xx_hw_emit_sysmem_prep(
+         tmp, cmd->device->physical_device->info->num_sp_cores,
+         w, h, 0, 0, 0, false);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      if (!st->has_vp) {
+         st->vp_x = 0.0f; st->vp_y = 0.0f;
+         st->vp_w = (float)w; st->vp_h = (float)h;
+         st->vp_min_z = 0.0f; st->vp_max_z = 1.0f;
+         st->sc_x = 0; st->sc_y = 0;
+         st->sc_w = w; st->sc_h = h;
+      }
+      ndw = tu_a5xx_hw_emit_viewport_scissor(
+         tmp, st->vp_x, st->vp_y, st->vp_w, st->vp_h,
+         st->vp_min_z, st->vp_max_z, st->sc_x, st->sc_y, st->sc_w, st->sc_h);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       return;
+   }
 
    /* GMEM tile-based rendering fast path for large single-color (+ optional depth) passes */
    const struct tu_a5xx_image_view *civ = color_idx >= 0 ? fb->attachments[color_idx] : NULL;
@@ -5016,6 +5126,7 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
       st->gmem_clear_color = false;
       st->gmem_clear_rgba = 0;
       st->gmem_has_gs = false;
+      st->gmem_has_xfb = false;
       if (rp && (uint32_t)color_idx < rp->attachment_count &&
           rp->load_ops[color_idx] == VK_ATTACHMENT_LOAD_OP_CLEAR &&
           (uint32_t)color_idx < pRenderPassBegin->clearValueCount &&
@@ -5617,8 +5728,28 @@ tu_a5xx_CmdBeginRendering(VkCommandBuffer commandBuffer,
 
    /* Allocate attachments: [0..ccount-1] color, [ccount..2*ccount-1] resolve (if any), last ds (if any) */
    uint32_t max_atts = ccount * 2u + (has_ds ? 1u : 0u);
-   if (max_atts == 0)
+   if (max_atts == 0) {
+      VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+      uint32_t tmp[256];
+      uint32_t w = pRenderingInfo->renderArea.extent.width ? pRenderingInfo->renderArea.extent.width : 1u;
+      uint32_t h = pRenderingInfo->renderArea.extent.height ? pRenderingInfo->renderArea.extent.height : 1u;
+      unsigned ndw = tu_a5xx_hw_emit_sysmem_prep(
+         tmp, cmd->device->physical_device->info->num_sp_cores,
+         w, h, 0, 0, 0, false);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      if (!st->has_vp) {
+         st->vp_x = 0.0f; st->vp_y = 0.0f;
+         st->vp_w = (float)w; st->vp_h = (float)h;
+         st->vp_min_z = 0.0f; st->vp_max_z = 1.0f;
+         st->sc_x = 0; st->sc_y = 0;
+         st->sc_w = w; st->sc_h = h;
+      }
+      ndw = tu_a5xx_hw_emit_viewport_scissor(
+         tmp, st->vp_x, st->vp_y, st->vp_w, st->vp_h,
+         st->vp_min_z, st->vp_max_z, st->sc_x, st->sc_y, st->sc_w, st->sc_h);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       return;
+   }
 
    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
    struct tu_a5xx_render_pass *rp = (struct tu_a5xx_render_pass *)calloc(1, sizeof(*rp));
@@ -5756,7 +5887,8 @@ tu_a5xx_CmdEndRenderPass(VkCommandBuffer commandBuffer)
       uint32_t depth_gmem_base = bw * bh * 4u;
 
       const char *hwbin_env = getenv("TU_A5XX_HWBIN");
-      bool allow_vsc = (!hwbin_env || hwbin_env[0] != '0') && !st->gmem_has_gs;
+      bool allow_vsc = (!hwbin_env || hwbin_env[0] != '0') &&
+                       !st->gmem_has_gs && !st->gmem_has_xfb;
       uint32_t nbins_x = DIV_ROUND_UP(w, bw);
       uint32_t nbins_y = DIV_ROUND_UP(h, bh);
       uint32_t pipe_w = DIV_ROUND_UP(nbins_x, 4u);
@@ -5863,6 +5995,11 @@ tu_a5xx_CmdEndRenderPass(VkCommandBuffer commandBuffer)
                tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
             }
 
+            if (st->gmem_has_xfb) {
+               ndw = tu_a5xx_hw_emit_so_override(tmp, (tx != 0 || ty != 0));
+               tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+            }
+
             for (uint32_t e = 0; e < st->gmem_rp_cs.entry_count; e++) {
                const struct tu_cs_entry *ent = &st->gmem_rp_cs.entries[e];
                const uint32_t *dw =
@@ -5885,6 +6022,11 @@ tu_a5xx_CmdEndRenderPass(VkCommandBuffer commandBuffer)
             ndw = tu_a5xx_hw_emit_gmem_tile_resolve(tmp, false, ts_addr);
             tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
          }
+      }
+
+      if (st->gmem_has_xfb) {
+         ndw = tu_a5xx_hw_emit_so_override(tmp, false);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       }
 
       ndw = tu_a5xx_hw_emit_gmem_fini(
@@ -6851,6 +6993,114 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
 
 
 
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdBindTransformFeedbackBuffersEXT(VkCommandBuffer commandBuffer,
+                                           uint32_t firstBinding,
+                                           uint32_t bindingCount,
+                                           const VkBuffer *pBuffers,
+                                           const VkDeviceSize *pOffsets,
+                                           const VkDeviceSize *pSizes)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   for (uint32_t i = 0; i < bindingCount; i++) {
+      uint32_t b = firstBinding + i;
+      if (b >= 4)
+         break;
+      VK_FROM_HANDLE(tu_buffer, buf, pBuffers[i]);
+      if (buf) {
+         uint64_t off = pOffsets ? pOffsets[i] : 0;
+         uint64_t max_sz = buf->vk.size > off ? (buf->vk.size - off) : 0;
+         uint64_t sz = (pSizes && pSizes[i] != VK_WHOLE_SIZE) ? pSizes[i] : max_sz;
+         st->xfb_buf_iova[b] = buf->vk.device_address;
+         st->xfb_buf_offset[b] = (uint32_t)MIN2(off, (uint64_t)UINT32_MAX);
+         st->xfb_buf_size[b] = (uint32_t)MIN2(off + sz, (uint64_t)UINT32_MAX);
+      } else {
+         st->xfb_buf_iova[b] = 0;
+         st->xfb_buf_offset[b] = 0;
+         st->xfb_buf_size[b] = 0;
+      }
+   }
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdBeginTransformFeedbackEXT(VkCommandBuffer commandBuffer,
+                                     uint32_t firstCounterBuffer,
+                                     uint32_t counterBufferCount,
+                                     const VkBuffer *pCounterBuffers,
+                                     const VkDeviceSize *pCounterBufferOffsets)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   uint32_t tmp[64];
+   uint32_t active_mask = 0;
+
+   for (unsigned i = 0; i < 4; i++) {
+      if (!st->xfb_buf_iova[i])
+         continue;
+      active_mask |= (1u << i);
+      uint64_t flush_iova = cmd->device->global_bo->iova + 1024u + i * 32u;
+      uint64_t counter_in_iova = 0;
+      bool has_counter_in = false;
+      if (pCounterBuffers && i >= firstCounterBuffer &&
+          (i - firstCounterBuffer) < counterBufferCount) {
+         uint32_t ci = i - firstCounterBuffer;
+         if (pCounterBuffers[ci] != VK_NULL_HANDLE) {
+            VK_FROM_HANDLE(tu_buffer, cbuf, pCounterBuffers[ci]);
+            uint64_t coff = pCounterBufferOffsets ? pCounterBufferOffsets[ci] : 0;
+            counter_in_iova = cbuf->vk.device_address + coff;
+            has_counter_in = true;
+         }
+      }
+      unsigned ndw = tu_a5xx_hw_emit_so_buffer(tmp, i,
+                                               st->xfb_buf_iova[i],
+                                               st->xfb_buf_size[i],
+                                               st->xfb_buf_offset[i],
+                                               flush_iova,
+                                               counter_in_iova,
+                                               has_counter_in);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   }
+
+   st->xfb_active = true;
+   st->xfb_active_mask = active_mask;
+   st->gmem_has_xfb = true;
+   st->gfx_dirty = true;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdEndTransformFeedbackEXT(VkCommandBuffer commandBuffer,
+                                   uint32_t firstCounterBuffer,
+                                   uint32_t counterBufferCount,
+                                   const VkBuffer *pCounterBuffers,
+                                   const VkDeviceSize *pCounterBufferOffsets)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   uint32_t tmp[64];
+   uint64_t flush_iova[4] = {};
+   uint64_t counter_out_iova[4] = {};
+
+   for (unsigned i = 0; i < 4; i++) {
+      flush_iova[i] = cmd->device->global_bo->iova + 1024u + i * 32u;
+      if (pCounterBuffers && i >= firstCounterBuffer &&
+          (i - firstCounterBuffer) < counterBufferCount) {
+         uint32_t ci = i - firstCounterBuffer;
+         if (pCounterBuffers[ci] != VK_NULL_HANDLE) {
+            VK_FROM_HANDLE(tu_buffer, cbuf, pCounterBuffers[ci]);
+            uint64_t coff = pCounterBufferOffsets ? pCounterBufferOffsets[ci] : 0;
+            counter_out_iova[i] = cbuf->vk.device_address + coff;
+         }
+      }
+   }
+
+   unsigned ndw = tu_a5xx_hw_emit_so_end(tmp, st->xfb_active_mask,
+                                         flush_iova, counter_out_iova);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+
+   st->xfb_active = false;
+   st->xfb_active_mask = 0;
+}
+
 void
 tu_a5xx_copy_image_region(struct tu_cmd_buffer *cmd,
                           struct tu_a5xx_image *src,
@@ -7429,6 +7679,9 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->CmdDrawIndexedIndirect = tu_a5xx_CmdDrawIndexedIndirect;
    dispatch_table->CmdDrawIndirectCount = tu_a5xx_CmdDrawIndirectCount;
    dispatch_table->CmdDrawIndexedIndirectCount = tu_a5xx_CmdDrawIndexedIndirectCount;
+   dispatch_table->CmdBindTransformFeedbackBuffersEXT = tu_a5xx_CmdBindTransformFeedbackBuffersEXT;
+   dispatch_table->CmdBeginTransformFeedbackEXT = tu_a5xx_CmdBeginTransformFeedbackEXT;
+   dispatch_table->CmdEndTransformFeedbackEXT = tu_a5xx_CmdEndTransformFeedbackEXT;
 }
 
 VkResult

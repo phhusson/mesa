@@ -434,6 +434,14 @@ struct tu_a5xx_cmd_state {
    uint32_t gmem_width, gmem_height;
    uint32_t gmem_bin_w, gmem_bin_h;
    bool gmem_has_gs;
+   bool gmem_has_xfb;
+   bool xfb_active;
+   uint32_t xfb_active_mask;
+   uint64_t xfb_buf_iova[4];
+   uint32_t xfb_buf_size[4];
+   uint32_t xfb_buf_offset[4];
+   uint64_t xfb_counter_iova[4];
+   bool xfb_has_counter[4];
    uint32_t gmem_rb_fmt, gmem_swap;
    bool gmem_srgb;
    uint32_t gmem_depth_fmt, gmem_depth_cpp;
