@@ -3779,6 +3779,8 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
                   dyn_vp = true;
                if (ci->pDynamicState->pDynamicStates[d] == VK_DYNAMIC_STATE_SCISSOR)
                   dyn_sc = true;
+               if (ci->pDynamicState->pDynamicStates[d] == VK_DYNAMIC_STATE_LINE_WIDTH)
+                  pipe->dyn_line_width = true;
             }
          }
          if (!dyn_vp && ci->pViewportState->viewportCount > 0 &&
@@ -6679,6 +6681,15 @@ tu_a5xx_CmdBindVertexBuffers(VkCommandBuffer commandBuffer,
 }
 
 static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetLineWidth(VkCommandBuffer commandBuffer, float lineWidth)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   st->has_dyn_line_width = true;
+   st->line_width = lineWidth;
+   st->gfx_dirty = true;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdSetCullMode(VkCommandBuffer commandBuffer, VkCullModeFlags cullMode)
 {
    struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
@@ -7224,7 +7235,7 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
          tmp,
          st->has_dyn_cull_mode ? st->cull_mode : pipe->cull_mode,
          st->has_dyn_front_face ? st->front_cw : pipe->front_cw,
-         pipe->line_width,
+         (pipe->dyn_line_width && st->has_dyn_line_width) ? st->line_width : pipe->line_width,
          st->has_dyn_depth_bias_enable ? st->depth_bias_enable : pipe->depth_bias_enable,
          st->has_dyn_polygon_mode ? st->polygon_mode : pipe->polygon_mode);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
@@ -8216,6 +8227,7 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->CmdBindVertexBuffers = tu_a5xx_CmdBindVertexBuffers;
    dispatch_table->CmdBindVertexBuffers2 = tu_a5xx_CmdBindVertexBuffers2;
    dispatch_table->CmdSetCullMode = tu_a5xx_CmdSetCullMode;
+   dispatch_table->CmdSetLineWidth = tu_a5xx_CmdSetLineWidth;
    dispatch_table->CmdSetFrontFace = tu_a5xx_CmdSetFrontFace;
    dispatch_table->CmdSetPrimitiveTopology = tu_a5xx_CmdSetPrimitiveTopology;
    dispatch_table->CmdSetViewportWithCount = tu_a5xx_CmdSetViewportWithCount;

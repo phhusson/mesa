@@ -301,6 +301,7 @@ struct tu_a5xx_pipeline {
    uint32_t polygon_mode;
    bool front_cw;
    float line_width;
+   bool dyn_line_width;
    bool depth_bias_enable;
    float depth_bias_constant;
    float depth_bias_clamp;
@@ -388,6 +389,8 @@ struct tu_a5xx_cmd_state {
    uint32_t cull_mode;
    bool has_dyn_front_face;
    bool front_cw;
+   bool has_dyn_line_width;
+   float line_width;
    bool has_dyn_topology;
    uint32_t topology;
    bool has_dyn_primitive_restart;
