@@ -1197,22 +1197,68 @@ tu_a5xx_CmdUpdateBuffer(VkCommandBuffer commandBuffer,
    tu_a5xx_emit_dwords(cs, tmp, ndw);
 }
 
-static struct tu_device *tu_a5xx_memcpy_dev = NULL;
-static struct tu_suballoc_bo tu_a5xx_memcpy_bo;
-static struct tu_a5xx_cs_prog tu_a5xx_memcpy_prog;
-static uint32_t tu_a5xx_memcpy_pc_reg;
-static uint32_t tu_a5xx_memcpy_imm_base_reg;
-static uint32_t tu_a5xx_memcpy_imm_sz_dw;
-static uint32_t tu_a5xx_memcpy_imm_values[64];
-static bool tu_a5xx_memcpy_ready = false;
+struct tu_a5xx_cs_cache_entry {
+   struct tu_suballoc_bo bo;
+   struct tu_a5xx_cs_prog prog;
+   uint32_t pc_reg;
+   uint32_t imm_base_reg;
+   uint32_t imm_sz_dw;
+   uint32_t imm_values[64];
+   bool ready;
+};
+
+enum tu_a5xx_resolve_mode {
+   TU_RESOLVE_UNORM8_4 = 0,
+   TU_RESOLVE_UNORM8_2,
+   TU_RESOLVE_UNORM8_1,
+   TU_RESOLVE_SNORM8_4,
+   TU_RESOLVE_SNORM8_2,
+   TU_RESOLVE_SNORM8_1,
+   TU_RESOLVE_SRGB8_4,
+   TU_RESOLVE_UNORM16_4,
+   TU_RESOLVE_UNORM16_1,
+   TU_RESOLVE_SNORM16_4,
+   TU_RESOLVE_SNORM16_1,
+   TU_RESOLVE_F16_4,
+   TU_RESOLVE_F16_1,
+   TU_RESOLVE_F32,
+   TU_RESOLVE_SAMPLE0_32,
+   TU_RESOLVE_SAMPLE0_16,
+   TU_RESOLVE_SAMPLE0_8,
+   TU_RESOLVE_RGB565,
+   TU_RESOLVE_A2RGB10,
+   TU_RESOLVE_MODE_COUNT,
+};
+
+struct tu_a5xx_device_state {
+   struct tu_a5xx_cs_cache_entry memcpy_cs;
+   struct tu_a5xx_cs_cache_entry fill_pat_cs;
+   struct tu_a5xx_cs_cache_entry d24s8_mask_cs;
+   struct tu_a5xx_cs_cache_entry s8_merge_cs;
+   struct tu_a5xx_cs_cache_entry s8_cs;
+   struct tu_a5xx_cs_cache_entry msaa_resolve_cs[TU_RESOLVE_MODE_COUNT][2];
+
+   struct tu_suballoc_bo dummy_fs_bo;
+   bool dummy_fs_ready;
+
+   struct tu_bo *vsc_size_bo;
+   struct tu_bo *vsc_pipe_bo;
+
+   struct tu_bo *staging_bo;
+   uint64_t staging_size;
+};
+
+static inline struct tu_a5xx_device_state *
+tu_a5xx_dev_state(struct tu_device *device)
+{
+   return (struct tu_a5xx_device_state *)device->a5xx_state;
+}
 
 static bool
 tu_a5xx_ensure_memcpy_cs(struct tu_device *device)
 {
-   if (tu_a5xx_memcpy_ready && tu_a5xx_memcpy_dev == device)
+   if (tu_a5xx_dev_state(device)->memcpy_cs.ready)
       return true;
-   tu_a5xx_memcpy_ready = false;
-   tu_a5xx_memcpy_dev = device;
 
    nir_builder b = nir_builder_init_simple_shader(
       MESA_SHADER_COMPUTE, ir3_get_compiler_options(device->compiler),
@@ -1250,64 +1296,54 @@ tu_a5xx_ensure_memcpy_cs(struct tu_device *device)
       return false;
    }
    uint32_t bin_bytes = v->info.sizedwords * 4;
-   VkResult res = tu_suballoc_bo_alloc(&tu_a5xx_memcpy_bo, &device->pipeline_suballoc,
+   VkResult res = tu_suballoc_bo_alloc(&tu_a5xx_dev_state(device)->memcpy_cs.bo, &device->pipeline_suballoc,
                                        MAX2(bin_bytes, v->info.size), 128);
    if (res != VK_SUCCESS) {
       ir3_shader_destroy(sh);
       return false;
    }
-   memcpy(tu_suballoc_bo_map(&tu_a5xx_memcpy_bo), v->bin, bin_bytes);
-   memset(&tu_a5xx_memcpy_prog, 0, sizeof(tu_a5xx_memcpy_prog));
-   tu_a5xx_memcpy_prog.shader_iova = tu_a5xx_memcpy_bo.iova;
-   tu_a5xx_memcpy_prog.instrlen = v->instrlen;
-   tu_a5xx_memcpy_prog.constlen = ALIGN_POT(v->constlen, 4);
-   tu_a5xx_memcpy_prog.max_reg = v->info.max_reg;
-   tu_a5xx_memcpy_prog.max_half_reg = v->info.max_half_reg;
-   tu_a5xx_memcpy_prog.branchstack = ir3_shader_branchstack_hw(v);
-   tu_a5xx_memcpy_prog.wgid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_WORKGROUP_ID);
-   tu_a5xx_memcpy_prog.localid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_LOCAL_INVOCATION_ID);
-   tu_a5xx_memcpy_prog.local_size[0] = 64;
-   tu_a5xx_memcpy_prog.local_size[1] = 1;
-   tu_a5xx_memcpy_prog.local_size[2] = 1;
-   tu_a5xx_memcpy_prog.double_threadsize = v->info.double_threadsize;
-   tu_a5xx_memcpy_prog.has_ssbo = true;
+   memcpy(tu_suballoc_bo_map(&tu_a5xx_dev_state(device)->memcpy_cs.bo), v->bin, bin_bytes);
+   memset(&tu_a5xx_dev_state(device)->memcpy_cs.prog, 0, sizeof(tu_a5xx_dev_state(device)->memcpy_cs.prog));
+   tu_a5xx_dev_state(device)->memcpy_cs.prog.shader_iova = tu_a5xx_dev_state(device)->memcpy_cs.bo.iova;
+   tu_a5xx_dev_state(device)->memcpy_cs.prog.instrlen = v->instrlen;
+   tu_a5xx_dev_state(device)->memcpy_cs.prog.constlen = ALIGN_POT(v->constlen, 4);
+   tu_a5xx_dev_state(device)->memcpy_cs.prog.max_reg = v->info.max_reg;
+   tu_a5xx_dev_state(device)->memcpy_cs.prog.max_half_reg = v->info.max_half_reg;
+   tu_a5xx_dev_state(device)->memcpy_cs.prog.branchstack = ir3_shader_branchstack_hw(v);
+   tu_a5xx_dev_state(device)->memcpy_cs.prog.wgid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_WORKGROUP_ID);
+   tu_a5xx_dev_state(device)->memcpy_cs.prog.localid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_LOCAL_INVOCATION_ID);
+   tu_a5xx_dev_state(device)->memcpy_cs.prog.local_size[0] = 64;
+   tu_a5xx_dev_state(device)->memcpy_cs.prog.local_size[1] = 1;
+   tu_a5xx_dev_state(device)->memcpy_cs.prog.local_size[2] = 1;
+   tu_a5xx_dev_state(device)->memcpy_cs.prog.double_threadsize = v->info.double_threadsize;
+   tu_a5xx_dev_state(device)->memcpy_cs.prog.has_ssbo = true;
    const struct ir3_const_state *const_state = ir3_const_state(v);
-   tu_a5xx_memcpy_pc_reg = const_state->allocs.consts[IR3_CONST_ALLOC_PUSH_CONSTS].offset_vec4 * 4;
-   tu_a5xx_memcpy_imm_base_reg = 0;
-   tu_a5xx_memcpy_imm_sz_dw = 0;
-   memset(tu_a5xx_memcpy_imm_values, 0, sizeof(tu_a5xx_memcpy_imm_values));
+   tu_a5xx_dev_state(device)->memcpy_cs.pc_reg = const_state->allocs.consts[IR3_CONST_ALLOC_PUSH_CONSTS].offset_vec4 * 4;
+   tu_a5xx_dev_state(device)->memcpy_cs.imm_base_reg = 0;
+   tu_a5xx_dev_state(device)->memcpy_cs.imm_sz_dw = 0;
+   memset(tu_a5xx_dev_state(device)->memcpy_cs.imm_values, 0, sizeof(tu_a5xx_dev_state(device)->memcpy_cs.imm_values));
    {
       uint32_t base = const_state->allocs.max_const_offset_vec4;
       int sz_vec4 = (int)DIV_ROUND_UP(v->imm_state.count, 4);
       sz_vec4 = MIN2(sz_vec4 + (int)base, (int)v->constlen) - (int)base;
       if (sz_vec4 > 0) {
-         tu_a5xx_memcpy_imm_base_reg = base * 4;
-         tu_a5xx_memcpy_imm_sz_dw = ALIGN_POT((uint32_t)sz_vec4 * 4, 4);
-         memcpy(tu_a5xx_memcpy_imm_values, v->imm_state.values,
+         tu_a5xx_dev_state(device)->memcpy_cs.imm_base_reg = base * 4;
+         tu_a5xx_dev_state(device)->memcpy_cs.imm_sz_dw = ALIGN_POT((uint32_t)sz_vec4 * 4, 4);
+         memcpy(tu_a5xx_dev_state(device)->memcpy_cs.imm_values, v->imm_state.values,
                 MIN2(v->imm_state.count, 64u) * sizeof(uint32_t));
       }
    }
    ir3_shader_destroy(sh);
-   tu_a5xx_memcpy_ready = true;
+   tu_a5xx_dev_state(device)->memcpy_cs.ready = true;
    return true;
 }
 
-static struct tu_device *tu_a5xx_fill_pat_dev = NULL;
-static struct tu_suballoc_bo tu_a5xx_fill_pat_bo;
-static struct tu_a5xx_cs_prog tu_a5xx_fill_pat_prog;
-static uint32_t tu_a5xx_fill_pat_pc_reg;
-static uint32_t tu_a5xx_fill_pat_imm_base_reg;
-static uint32_t tu_a5xx_fill_pat_imm_sz_dw;
-static uint32_t tu_a5xx_fill_pat_imm_values[64];
-static bool tu_a5xx_fill_pat_ready = false;
 
 static bool
 tu_a5xx_ensure_fill_pat_cs(struct tu_device *device)
 {
-   if (tu_a5xx_fill_pat_ready && tu_a5xx_fill_pat_dev == device)
+   if (tu_a5xx_dev_state(device)->fill_pat_cs.ready)
       return true;
-   tu_a5xx_fill_pat_ready = false;
-   tu_a5xx_fill_pat_dev = device;
 
    nir_builder b = nir_builder_init_simple_shader(
       MESA_SHADER_COMPUTE, ir3_get_compiler_options(device->compiler),
@@ -1364,45 +1400,45 @@ tu_a5xx_ensure_fill_pat_cs(struct tu_device *device)
       return false;
    }
    uint32_t bin_bytes = v->info.sizedwords * 4;
-   VkResult res = tu_suballoc_bo_alloc(&tu_a5xx_fill_pat_bo, &device->pipeline_suballoc,
+   VkResult res = tu_suballoc_bo_alloc(&tu_a5xx_dev_state(device)->fill_pat_cs.bo, &device->pipeline_suballoc,
                                        MAX2(bin_bytes, v->info.size), 128);
    if (res != VK_SUCCESS) {
       ir3_shader_destroy(sh);
       return false;
    }
-   memcpy(tu_suballoc_bo_map(&tu_a5xx_fill_pat_bo), v->bin, bin_bytes);
-   memset(&tu_a5xx_fill_pat_prog, 0, sizeof(tu_a5xx_fill_pat_prog));
-   tu_a5xx_fill_pat_prog.shader_iova = tu_a5xx_fill_pat_bo.iova;
-   tu_a5xx_fill_pat_prog.instrlen = v->instrlen;
-   tu_a5xx_fill_pat_prog.constlen = ALIGN_POT(v->constlen, 4);
-   tu_a5xx_fill_pat_prog.max_reg = v->info.max_reg;
-   tu_a5xx_fill_pat_prog.max_half_reg = v->info.max_half_reg;
-   tu_a5xx_fill_pat_prog.branchstack = ir3_shader_branchstack_hw(v);
-   tu_a5xx_fill_pat_prog.wgid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_WORKGROUP_ID);
-   tu_a5xx_fill_pat_prog.localid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_LOCAL_INVOCATION_ID);
-   tu_a5xx_fill_pat_prog.local_size[0] = 8;
-   tu_a5xx_fill_pat_prog.local_size[1] = 8;
-   tu_a5xx_fill_pat_prog.local_size[2] = 1;
-   tu_a5xx_fill_pat_prog.double_threadsize = v->info.double_threadsize;
-   tu_a5xx_fill_pat_prog.has_ssbo = true;
+   memcpy(tu_suballoc_bo_map(&tu_a5xx_dev_state(device)->fill_pat_cs.bo), v->bin, bin_bytes);
+   memset(&tu_a5xx_dev_state(device)->fill_pat_cs.prog, 0, sizeof(tu_a5xx_dev_state(device)->fill_pat_cs.prog));
+   tu_a5xx_dev_state(device)->fill_pat_cs.prog.shader_iova = tu_a5xx_dev_state(device)->fill_pat_cs.bo.iova;
+   tu_a5xx_dev_state(device)->fill_pat_cs.prog.instrlen = v->instrlen;
+   tu_a5xx_dev_state(device)->fill_pat_cs.prog.constlen = ALIGN_POT(v->constlen, 4);
+   tu_a5xx_dev_state(device)->fill_pat_cs.prog.max_reg = v->info.max_reg;
+   tu_a5xx_dev_state(device)->fill_pat_cs.prog.max_half_reg = v->info.max_half_reg;
+   tu_a5xx_dev_state(device)->fill_pat_cs.prog.branchstack = ir3_shader_branchstack_hw(v);
+   tu_a5xx_dev_state(device)->fill_pat_cs.prog.wgid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_WORKGROUP_ID);
+   tu_a5xx_dev_state(device)->fill_pat_cs.prog.localid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_LOCAL_INVOCATION_ID);
+   tu_a5xx_dev_state(device)->fill_pat_cs.prog.local_size[0] = 8;
+   tu_a5xx_dev_state(device)->fill_pat_cs.prog.local_size[1] = 8;
+   tu_a5xx_dev_state(device)->fill_pat_cs.prog.local_size[2] = 1;
+   tu_a5xx_dev_state(device)->fill_pat_cs.prog.double_threadsize = v->info.double_threadsize;
+   tu_a5xx_dev_state(device)->fill_pat_cs.prog.has_ssbo = true;
    const struct ir3_const_state *const_state = ir3_const_state(v);
-   tu_a5xx_fill_pat_pc_reg = const_state->allocs.consts[IR3_CONST_ALLOC_PUSH_CONSTS].offset_vec4 * 4;
-   tu_a5xx_fill_pat_imm_base_reg = 0;
-   tu_a5xx_fill_pat_imm_sz_dw = 0;
-   memset(tu_a5xx_fill_pat_imm_values, 0, sizeof(tu_a5xx_fill_pat_imm_values));
+   tu_a5xx_dev_state(device)->fill_pat_cs.pc_reg = const_state->allocs.consts[IR3_CONST_ALLOC_PUSH_CONSTS].offset_vec4 * 4;
+   tu_a5xx_dev_state(device)->fill_pat_cs.imm_base_reg = 0;
+   tu_a5xx_dev_state(device)->fill_pat_cs.imm_sz_dw = 0;
+   memset(tu_a5xx_dev_state(device)->fill_pat_cs.imm_values, 0, sizeof(tu_a5xx_dev_state(device)->fill_pat_cs.imm_values));
    {
       uint32_t base = const_state->allocs.max_const_offset_vec4;
       int sz_vec4 = (int)DIV_ROUND_UP(v->imm_state.count, 4);
       sz_vec4 = MIN2(sz_vec4 + (int)base, (int)v->constlen) - (int)base;
       if (sz_vec4 > 0) {
-         tu_a5xx_fill_pat_imm_base_reg = base * 4;
-         tu_a5xx_fill_pat_imm_sz_dw = ALIGN_POT((uint32_t)sz_vec4 * 4, 4);
-         memcpy(tu_a5xx_fill_pat_imm_values, v->imm_state.values,
+         tu_a5xx_dev_state(device)->fill_pat_cs.imm_base_reg = base * 4;
+         tu_a5xx_dev_state(device)->fill_pat_cs.imm_sz_dw = ALIGN_POT((uint32_t)sz_vec4 * 4, 4);
+         memcpy(tu_a5xx_dev_state(device)->fill_pat_cs.imm_values, v->imm_state.values,
                 MIN2(v->imm_state.count, 64u) * sizeof(uint32_t));
       }
    }
    ir3_shader_destroy(sh);
-   tu_a5xx_fill_pat_ready = true;
+   tu_a5xx_dev_state(device)->fill_pat_cs.ready = true;
    return true;
 }
 
@@ -1438,13 +1474,13 @@ tu_a5xx_CmdCopyBuffer(VkCommandBuffer commandBuffer,
       if (sz >= 256u && tu_a5xx_ensure_memcpy_cs(cmd->device)) {
          unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
          tu_a5xx_emit_dwords(cs, tmp, ndw);
-         ndw = tu_a5xx_hw_emit_cs_program(tmp, &tu_a5xx_memcpy_prog);
+         ndw = tu_a5xx_hw_emit_cs_program(tmp, &tu_a5xx_dev_state(cmd->device)->memcpy_cs.prog);
          tu_a5xx_emit_dwords(cs, tmp, ndw);
-         if (tu_a5xx_memcpy_imm_sz_dw > 0) {
+         if (tu_a5xx_dev_state(cmd->device)->memcpy_cs.imm_sz_dw > 0) {
             uint32_t const_buf[3 + 64];
             unsigned cndw = tu_a5xx_hw_emit_cs_consts(
-               const_buf, tu_a5xx_memcpy_imm_base_reg,
-               tu_a5xx_memcpy_imm_sz_dw, tu_a5xx_memcpy_imm_values);
+               const_buf, tu_a5xx_dev_state(cmd->device)->memcpy_cs.imm_base_reg,
+               tu_a5xx_dev_state(cmd->device)->memcpy_cs.imm_sz_dw, tu_a5xx_dev_state(cmd->device)->memcpy_cs.imm_values);
             tu_a5xx_emit_dwords(cs, const_buf, cndw);
          }
          uint64_t rem = sz / 4u;
@@ -1452,14 +1488,14 @@ tu_a5xx_CmdCopyBuffer(VkCommandBuffer commandBuffer,
          while (rem > 0) {
             uint32_t chunk = (uint32_t)MIN2(rem, 65535ull * 64ull);
             uint32_t pc[4] = { chunk, 0, 0, 0 };
-            ndw = tu_a5xx_hw_emit_cs_consts(tmp, tu_a5xx_memcpy_pc_reg, 4, pc);
+            ndw = tu_a5xx_hw_emit_cs_consts(tmp, tu_a5xx_dev_state(cmd->device)->memcpy_cs.pc_reg, 4, pc);
             tu_a5xx_emit_dwords(cs, tmp, ndw);
             uint64_t saddrs[2] = { sa + off, da + off };
             uint32_t ssizes[2] = { chunk * 4u, chunk * 4u };
             ndw = tu_a5xx_hw_emit_cs_ssbos(tmp, 2, saddrs, ssizes);
             tu_a5xx_emit_dwords(cs, tmp, ndw);
             uint32_t groups = DIV_ROUND_UP(chunk, 64u);
-            ndw = tu_a5xx_hw_emit_cs_dispatch(tmp, tu_a5xx_memcpy_prog.local_size, groups, 1, 1);
+            ndw = tu_a5xx_hw_emit_cs_dispatch(tmp, tu_a5xx_dev_state(cmd->device)->memcpy_cs.prog.local_size, groups, 1, 1);
             tu_a5xx_emit_dwords(cs, tmp, ndw);
             off += (uint64_t)chunk * 4u;
             rem -= chunk;
@@ -3994,24 +4030,20 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
       /* Link VS -> FS varyings */
       struct tu_a5xx_gfx_prog *gp = &pipe->gfx_hw_prog;
       if (!pipe->fs_variant) {
-         static struct tu_device *tu_a5xx_dummy_fs_dev = NULL;
-         static struct tu_suballoc_bo tu_a5xx_dummy_fs_bo;
-         static bool tu_a5xx_dummy_fs_ready = false;
-         if (!tu_a5xx_dummy_fs_ready || tu_a5xx_dummy_fs_dev != device) {
-            tu_a5xx_dummy_fs_ready = false;
-            tu_a5xx_dummy_fs_dev = device;
-            if (tu_suballoc_bo_alloc(&tu_a5xx_dummy_fs_bo,
+         struct tu_a5xx_device_state *ds = tu_a5xx_dev_state(device);
+         if (!ds->dummy_fs_ready) {
+            if (tu_suballoc_bo_alloc(&ds->dummy_fs_bo,
                                      &device->pipeline_suballoc,
                                      128, 128) == VK_SUCCESS) {
-               uint32_t *map = (uint32_t *)tu_suballoc_bo_map(&tu_a5xx_dummy_fs_bo);
+               uint32_t *map = (uint32_t *)tu_suballoc_bo_map(&ds->dummy_fs_bo);
                memset(map, 0, 128);
                map[0] = 0x00000000u;
                map[1] = 0x03000000u; /* end */
-               tu_a5xx_dummy_fs_ready = true;
+               ds->dummy_fs_ready = true;
             }
          }
-         if (tu_a5xx_dummy_fs_ready) {
-            gp->fs.shader_iova = tu_a5xx_dummy_fs_bo.iova;
+         if (ds->dummy_fs_ready) {
+            gp->fs.shader_iova = ds->dummy_fs_bo.iova;
             gp->fs.instrlen = 1;
             gp->fs.constlen = 0;
             gp->fs.max_reg = 0;
@@ -4286,16 +4318,16 @@ tu_a5xx_fill_pat_cs_setup(struct tu_device *device, struct tu_cs *cs,
    uint32_t tmp[64];
    unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, device->global_bo->iova);
    tu_a5xx_emit_dwords(cs, tmp, ndw);
-   ndw = tu_a5xx_hw_emit_cs_program(tmp, &tu_a5xx_fill_pat_prog);
+   ndw = tu_a5xx_hw_emit_cs_program(tmp, &tu_a5xx_dev_state(device)->fill_pat_cs.prog);
    tu_a5xx_emit_dwords(cs, tmp, ndw);
-   if (tu_a5xx_fill_pat_imm_sz_dw > 0) {
+   if (tu_a5xx_dev_state(device)->fill_pat_cs.imm_sz_dw > 0) {
       unsigned cndw = tu_a5xx_hw_emit_cs_consts(
-         tmp, tu_a5xx_fill_pat_imm_base_reg, tu_a5xx_fill_pat_imm_sz_dw,
-         tu_a5xx_fill_pat_imm_values);
+         tmp, tu_a5xx_dev_state(device)->fill_pat_cs.imm_base_reg, tu_a5xx_dev_state(device)->fill_pat_cs.imm_sz_dw,
+         tu_a5xx_dev_state(device)->fill_pat_cs.imm_values);
       tu_a5xx_emit_dwords(cs, tmp, cndw);
    }
    uint32_t pc[8] = { w, h, pitch / 4u, ndw_px, dw[0], dw[1], dw[2], dw[3] };
-   ndw = tu_a5xx_hw_emit_cs_consts(tmp, tu_a5xx_fill_pat_pc_reg, 8, pc);
+   ndw = tu_a5xx_hw_emit_cs_consts(tmp, tu_a5xx_dev_state(device)->fill_pat_cs.pc_reg, 8, pc);
    tu_a5xx_emit_dwords(cs, tmp, ndw);
 }
 
@@ -4308,7 +4340,7 @@ tu_a5xx_fill_pat_cs_slice(struct tu_cs *cs, uint64_t dst, uint64_t sz,
    uint32_t ssizes[1] = { (uint32_t)MIN2(sz, (uint64_t)UINT32_MAX) };
    unsigned ndw = tu_a5xx_hw_emit_cs_ssbos(tmp, 1, saddrs, ssizes);
    tu_a5xx_emit_dwords(cs, tmp, ndw);
-   ndw = tu_a5xx_hw_emit_cs_dispatch(tmp, tu_a5xx_fill_pat_prog.local_size,
+   ndw = tu_a5xx_hw_emit_cs_dispatch(tmp, tu_a5xx_dev_state(cs->device)->fill_pat_cs.prog.local_size,
                                      DIV_ROUND_UP(w, 8u), DIV_ROUND_UP(h, 8u), 1u);
    tu_a5xx_emit_dwords(cs, tmp, ndw);
    ndw = tu_a5xx_hw_emit_wfi(tmp);
@@ -4633,22 +4665,22 @@ tu_a5xx_clear_image_fmt_rect(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
       uint64_t sz = (uint64_t)h * img->pitch;
       unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
       tu_a5xx_emit_dwords(cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_cs_program(tmp, &tu_a5xx_fill_pat_prog);
+      ndw = tu_a5xx_hw_emit_cs_program(tmp, &tu_a5xx_dev_state(cmd->device)->fill_pat_cs.prog);
       tu_a5xx_emit_dwords(cs, tmp, ndw);
-      if (tu_a5xx_fill_pat_imm_sz_dw > 0) {
+      if (tu_a5xx_dev_state(cmd->device)->fill_pat_cs.imm_sz_dw > 0) {
          unsigned cndw = tu_a5xx_hw_emit_cs_consts(
-            tmp, tu_a5xx_fill_pat_imm_base_reg, tu_a5xx_fill_pat_imm_sz_dw,
-            tu_a5xx_fill_pat_imm_values);
+            tmp, tu_a5xx_dev_state(cmd->device)->fill_pat_cs.imm_base_reg, tu_a5xx_dev_state(cmd->device)->fill_pat_cs.imm_sz_dw,
+            tu_a5xx_dev_state(cmd->device)->fill_pat_cs.imm_values);
          tu_a5xx_emit_dwords(cs, tmp, cndw);
       }
       uint32_t pc[8] = { w, h, img->pitch / 4u, ndw_px, dw[0], dw[1], dw[2], dw[3] };
-      ndw = tu_a5xx_hw_emit_cs_consts(tmp, tu_a5xx_fill_pat_pc_reg, 8, pc);
+      ndw = tu_a5xx_hw_emit_cs_consts(tmp, tu_a5xx_dev_state(cmd->device)->fill_pat_cs.pc_reg, 8, pc);
       tu_a5xx_emit_dwords(cs, tmp, ndw);
       uint64_t saddrs[1] = { dst };
       uint32_t ssizes[1] = { (uint32_t)MIN2(sz, (uint64_t)UINT32_MAX) };
       ndw = tu_a5xx_hw_emit_cs_ssbos(tmp, 1, saddrs, ssizes);
       tu_a5xx_emit_dwords(cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_cs_dispatch(tmp, tu_a5xx_fill_pat_prog.local_size,
+      ndw = tu_a5xx_hw_emit_cs_dispatch(tmp, tu_a5xx_dev_state(cmd->device)->fill_pat_cs.prog.local_size,
                                         DIV_ROUND_UP(w, 8u), DIV_ROUND_UP(h, 8u), 1u);
       tu_a5xx_emit_dwords(cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_cache_flush_ts(tmp, cmd->device->global_bo->iova, 0);
@@ -5560,33 +5592,26 @@ tu_a5xx_CmdNextSubpass2(VkCommandBuffer commandBuffer,
    tu_a5xx_CmdNextSubpass(commandBuffer, pSubpassBeginInfo ? pSubpassBeginInfo->contents : VK_SUBPASS_CONTENTS_INLINE);
 }
 
-static struct tu_device *tu_a5xx_vsc_dev = NULL;
-static struct tu_bo *tu_a5xx_vsc_size_bo = NULL;
-static struct tu_bo *tu_a5xx_vsc_pipe_bo = NULL;
 #define TU_A5XX_VSC_PIPE_STRIDE 0x10000u /* 64 KB per pipe, 1 MB total */
 
 static bool
 tu_a5xx_ensure_vsc_bos(struct tu_device *device)
 {
-   if (tu_a5xx_vsc_dev == device && tu_a5xx_vsc_size_bo && tu_a5xx_vsc_pipe_bo)
+   struct tu_a5xx_device_state *ds = tu_a5xx_dev_state(device);
+   if (ds->vsc_size_bo && ds->vsc_pipe_bo)
       return true;
-   if (tu_a5xx_vsc_dev) {
-      if (tu_a5xx_vsc_size_bo) tu_bo_finish(tu_a5xx_vsc_dev, tu_a5xx_vsc_size_bo);
-      if (tu_a5xx_vsc_pipe_bo) tu_bo_finish(tu_a5xx_vsc_dev, tu_a5xx_vsc_pipe_bo);
-   }
-   tu_a5xx_vsc_size_bo = NULL;
-   tu_a5xx_vsc_pipe_bo = NULL;
-   tu_a5xx_vsc_dev = device;
-   if (tu_bo_init_new(device, NULL, &tu_a5xx_vsc_size_bo, 4096u,
+   if (!ds->vsc_size_bo &&
+       tu_bo_init_new(device, NULL, &ds->vsc_size_bo, 4096u,
                       (enum tu_bo_alloc_flags)TU_BO_ALLOC_INTERNAL_RESOURCE,
                       "a5xx_vsc_size") != VK_SUCCESS)
       return false;
-   if (tu_bo_init_new(device, NULL, &tu_a5xx_vsc_pipe_bo,
+   if (!ds->vsc_pipe_bo &&
+       tu_bo_init_new(device, NULL, &ds->vsc_pipe_bo,
                       16u * TU_A5XX_VSC_PIPE_STRIDE,
                       (enum tu_bo_alloc_flags)TU_BO_ALLOC_INTERNAL_RESOURCE,
                       "a5xx_vsc_pipe") != VK_SUCCESS) {
-      tu_bo_finish(device, tu_a5xx_vsc_size_bo);
-      tu_a5xx_vsc_size_bo = NULL;
+      tu_bo_finish(device, ds->vsc_size_bo);
+      ds->vsc_size_bo = NULL;
       return false;
    }
    return true;
@@ -5741,8 +5766,8 @@ tu_a5xx_CmdEndRenderPass(VkCommandBuffer commandBuffer)
 
       if (use_vsc) {
          ndw = tu_a5xx_hw_emit_gmem_binning_init(
-            tmp, w, h, bw, bh, tu_a5xx_vsc_size_bo->iova,
-            pipes, tu_a5xx_vsc_pipe_bo->iova, TU_A5XX_VSC_PIPE_STRIDE);
+            tmp, w, h, bw, bh, tu_a5xx_dev_state(cmd->device)->vsc_size_bo->iova,
+            pipes, tu_a5xx_dev_state(cmd->device)->vsc_pipe_bo->iova, TU_A5XX_VSC_PIPE_STRIDE);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
          /* Replay recorded commands with IGNORE_VISIBILITY for binning pass. */
@@ -5799,8 +5824,8 @@ tu_a5xx_CmdEndRenderPass(VkCommandBuffer commandBuffer)
                }
                ndw = tu_a5xx_hw_emit_gmem_tile_prep_vsc(
                   tmp, tx, ty, x2, y2, pidx, psize, tile_n,
-                  tu_a5xx_vsc_pipe_bo->iova + (uint64_t)pidx * TU_A5XX_VSC_PIPE_STRIDE,
-                  tu_a5xx_vsc_size_bo->iova);
+                  tu_a5xx_dev_state(cmd->device)->vsc_pipe_bo->iova + (uint64_t)pidx * TU_A5XX_VSC_PIPE_STRIDE,
+                  tu_a5xx_dev_state(cmd->device)->vsc_size_bo->iova);
             } else {
                ndw = tu_a5xx_hw_emit_gmem_tile_prep(tmp, tx, ty, x2, y2);
             }
@@ -6299,18 +6324,12 @@ tu_a5xx_emit_pipe_vp_sc(struct tu_cs *cs,
    }
 }
 
-static VKAPI_ATTR void VKAPI_CALL
-tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
-                uint32_t vertexCount, uint32_t instanceCount,
-                uint32_t firstVertex, uint32_t firstInstance)
+static void
+tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
+                        struct tu_a5xx_cmd_state *st,
+                        struct tu_a5xx_pipeline *pipe)
 {
-   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
-   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
-   if (!st || !st->gfx_pipeline)
-      return;
-   struct tu_a5xx_pipeline *pipe = st->gfx_pipeline;
    uint32_t tmp[256];
-
    if (st->gfx_dirty) {
       unsigned ndw = tu_a5xx_hw_emit_gfx_program(tmp, &pipe->gfx_hw_prog);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
@@ -6364,6 +6383,21 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
    }
    tu_a5xx_emit_gfx_ubos(&cmd->cs, st);
    tu_a5xx_emit_gfx_ssbos(&cmd->cs, st);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
+                uint32_t vertexCount, uint32_t instanceCount,
+                uint32_t firstVertex, uint32_t firstInstance)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
+   if (!st || !st->gfx_pipeline)
+      return;
+   struct tu_a5xx_pipeline *pipe = st->gfx_pipeline;
+   uint32_t tmp[256];
+
+   tu_a5xx_emit_draw_state(cmd, st, pipe);
    tu_a5xx_emit_vs_driver_params(&cmd->cs, pipe->vs_variant,
                                  firstVertex, firstInstance, false);
 
@@ -7045,41 +7079,6 @@ tu_a5xx_CmdBlitImage(VkCommandBuffer commandBuffer,
    }
 }
 
-enum tu_a5xx_resolve_mode {
-   TU_RESOLVE_UNORM8_4 = 0,
-   TU_RESOLVE_UNORM8_2,
-   TU_RESOLVE_UNORM8_1,
-   TU_RESOLVE_SNORM8_4,
-   TU_RESOLVE_SNORM8_2,
-   TU_RESOLVE_SNORM8_1,
-   TU_RESOLVE_SRGB8_4,
-   TU_RESOLVE_UNORM16_4,
-   TU_RESOLVE_UNORM16_1,
-   TU_RESOLVE_SNORM16_4,
-   TU_RESOLVE_SNORM16_1,
-   TU_RESOLVE_F16_4,
-   TU_RESOLVE_F16_1,
-   TU_RESOLVE_F32,
-   TU_RESOLVE_SAMPLE0_32,
-   TU_RESOLVE_SAMPLE0_16,
-   TU_RESOLVE_SAMPLE0_8,
-   TU_RESOLVE_RGB565,
-   TU_RESOLVE_A2RGB10,
-   TU_RESOLVE_MODE_COUNT,
-};
-
-struct tu_a5xx_resolve_cs_entry {
-   struct tu_suballoc_bo bo;
-   struct tu_a5xx_cs_prog prog;
-   uint32_t pc_reg;
-   uint32_t imm_base_reg;
-   uint32_t imm_sz_dw;
-   uint32_t imm_values[64];
-   bool ready;
-};
-
-static struct tu_device *tu_a5xx_msaa_resolve_dev = NULL;
-static struct tu_a5xx_resolve_cs_entry tu_a5xx_msaa_resolve_cs[TU_RESOLVE_MODE_COUNT][2];
 
 static enum tu_a5xx_resolve_mode
 tu_a5xx_vk_to_resolve_mode(VkFormat fmt, uint32_t cpp, uint32_t *out_nwords, uint32_t *out_px_per_wg)
@@ -7345,11 +7344,8 @@ tu_a5xx_ensure_msaa_resolve_cs(struct tu_device *device,
 {
    if (mode >= TU_RESOLVE_MODE_COUNT || (v_idx != 0 && v_idx != 1))
       return false;
-   if (tu_a5xx_msaa_resolve_dev != device) {
-      memset(tu_a5xx_msaa_resolve_cs, 0, sizeof(tu_a5xx_msaa_resolve_cs));
-      tu_a5xx_msaa_resolve_dev = device;
-   }
-   struct tu_a5xx_resolve_cs_entry *e = &tu_a5xx_msaa_resolve_cs[mode][v_idx];
+   struct tu_a5xx_device_state *ds = tu_a5xx_dev_state(device);
+   struct tu_a5xx_cs_cache_entry *e = &ds->msaa_resolve_cs[mode][v_idx];
    if (e->ready)
       return true;
 
@@ -7511,7 +7507,7 @@ tu_a5xx_emit_msaa_resolve_region(struct tu_cmd_buffer *cmd,
    int v_idx = (src->samples == 2) ? 0 : 1;
    if (!tu_a5xx_ensure_msaa_resolve_cs(cmd->device, mode, v_idx))
       return false;
-   struct tu_a5xx_resolve_cs_entry *e = &tu_a5xx_msaa_resolve_cs[mode][v_idx];
+   struct tu_a5xx_cs_cache_entry *e = &tu_a5xx_dev_state(cmd->device)->msaa_resolve_cs[mode][v_idx];
 
    uint32_t smip = rg->srcSubresource.mipLevel;
    uint32_t dmip = rg->dstSubresource.mipLevel;
@@ -7833,17 +7829,17 @@ tu_a5xx_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
                uint32_t ctmp[64];
                unsigned cndw = tu_a5xx_hw_emit_sysmem_fini(ctmp, cmd->device->global_bo->iova);
                tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
-               cndw = tu_a5xx_hw_emit_cs_program(ctmp, &tu_a5xx_memcpy_prog);
+               cndw = tu_a5xx_hw_emit_cs_program(ctmp, &tu_a5xx_dev_state(cmd->device)->memcpy_cs.prog);
                tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
-               if (tu_a5xx_memcpy_imm_sz_dw > 0) {
+               if (tu_a5xx_dev_state(cmd->device)->memcpy_cs.imm_sz_dw > 0) {
                   uint32_t const_buf[3 + 64];
                   unsigned indw = tu_a5xx_hw_emit_cs_consts(
-                     const_buf, tu_a5xx_memcpy_imm_base_reg,
-                     tu_a5xx_memcpy_imm_sz_dw, tu_a5xx_memcpy_imm_values);
+                     const_buf, tu_a5xx_dev_state(cmd->device)->memcpy_cs.imm_base_reg,
+                     tu_a5xx_dev_state(cmd->device)->memcpy_cs.imm_sz_dw, tu_a5xx_dev_state(cmd->device)->memcpy_cs.imm_values);
                   tu_a5xx_emit_dwords(&cmd->cs, const_buf, indw);
                }
                uint32_t pc[4] = { row_dw, 0, 0, 0 };
-               cndw = tu_a5xx_hw_emit_cs_consts(ctmp, tu_a5xx_memcpy_pc_reg, 4, pc);
+               cndw = tu_a5xx_hw_emit_cs_consts(ctmp, tu_a5xx_dev_state(cmd->device)->memcpy_cs.pc_reg, 4, pc);
                tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
                uint32_t groups = DIV_ROUND_UP(row_dw, 64u);
                uint32_t ssizes[2] = { row_bytes, row_bytes };
@@ -7854,7 +7850,7 @@ tu_a5xx_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
                   };
                   cndw = tu_a5xx_hw_emit_cs_ssbos(ctmp, 2, saddrs, ssizes);
                   tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
-                  cndw = tu_a5xx_hw_emit_cs_dispatch(ctmp, tu_a5xx_memcpy_prog.local_size, groups, 1, 1);
+                  cndw = tu_a5xx_hw_emit_cs_dispatch(ctmp, tu_a5xx_dev_state(cmd->device)->memcpy_cs.prog.local_size, groups, 1, 1);
                   tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
                }
                cndw = tu_a5xx_hw_emit_cache_flush_ts(ctmp, cmd->device->global_bo->iova, 0);
@@ -7877,36 +7873,27 @@ tu_a5xx_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
 
-static struct tu_bo *tu_a5xx_staging_bo = NULL;
-static uint64_t tu_a5xx_staging_size = 0;
-static struct tu_device *tu_a5xx_staging_dev = NULL;
 
 static uint64_t
 tu_a5xx_get_staging_iova(struct tu_device *device, uint64_t need)
 {
-   if (tu_a5xx_staging_dev != device) {
-      if (tu_a5xx_staging_bo && tu_a5xx_staging_dev)
-         tu_bo_finish(tu_a5xx_staging_dev, tu_a5xx_staging_bo);
-      tu_a5xx_staging_bo = NULL;
-      tu_a5xx_staging_size = 0;
-      tu_a5xx_staging_dev = device;
-   }
-   if (!tu_a5xx_staging_bo || tu_a5xx_staging_size < need) {
-      if (tu_a5xx_staging_bo)
-         tu_bo_finish(device, tu_a5xx_staging_bo);
+   struct tu_a5xx_device_state *ds = tu_a5xx_dev_state(device);
+   if (!ds->staging_bo || ds->staging_size < need) {
+      if (ds->staging_bo)
+         tu_bo_finish(device, ds->staging_bo);
       uint64_t alloc_sz = ALIGN_POT(MAX2(need, 1024u * 1024u), 4096u);
       VkResult res = tu_bo_init_new(
-         device, NULL, &tu_a5xx_staging_bo, alloc_sz,
+         device, NULL, &ds->staging_bo, alloc_sz,
          (enum tu_bo_alloc_flags)(TU_BO_ALLOC_INTERNAL_RESOURCE),
          "a5xx_depth_staging");
       if (res != VK_SUCCESS) {
-         tu_a5xx_staging_bo = NULL;
-         tu_a5xx_staging_size = 0;
+         ds->staging_bo = NULL;
+         ds->staging_size = 0;
          return 0;
       }
-      tu_a5xx_staging_size = alloc_sz;
+      ds->staging_size = alloc_sz;
    }
-   return tu_a5xx_staging_bo->iova;
+   return ds->staging_bo->iova;
 }
 
 static void
@@ -7992,19 +7979,12 @@ tu_a5xx_copy_depth_to_buf(struct tu_cmd_buffer *cmd,
    tu_a5xx_emit_dwords(&cmd->cs, tmp, wndw);
 }
 
-static struct tu_device *tu_a5xx_d24s8_mask_dev = NULL;
-static struct tu_suballoc_bo tu_a5xx_d24s8_mask_bo;
-static struct tu_a5xx_cs_prog tu_a5xx_d24s8_mask_prog;
-static bool tu_a5xx_d24s8_mask_ready = false;
-static uint32_t tu_a5xx_d24s8_mask_pc_reg = 0;
 
 static bool
 tu_a5xx_ensure_d24s8_mask_cs(struct tu_device *device)
 {
-   if (tu_a5xx_d24s8_mask_ready && tu_a5xx_d24s8_mask_dev == device)
+   if (tu_a5xx_dev_state(device)->d24s8_mask_cs.ready)
       return true;
-   tu_a5xx_d24s8_mask_ready = false;
-   tu_a5xx_d24s8_mask_dev = device;
 
    nir_builder b = nir_builder_init_simple_shader(
       MESA_SHADER_COMPUTE,
@@ -8041,32 +8021,32 @@ tu_a5xx_ensure_d24s8_mask_cs(struct tu_device *device)
       return false;
    }
    uint32_t bin_bytes = v->info.sizedwords * 4;
-   VkResult res = tu_suballoc_bo_alloc(&tu_a5xx_d24s8_mask_bo,
+   VkResult res = tu_suballoc_bo_alloc(&tu_a5xx_dev_state(device)->d24s8_mask_cs.bo,
                                        &device->pipeline_suballoc,
                                        MAX2(bin_bytes, v->info.size), 128);
    if (res != VK_SUCCESS) {
       ir3_shader_destroy(sh);
       return false;
    }
-   memcpy(tu_suballoc_bo_map(&tu_a5xx_d24s8_mask_bo), v->bin, bin_bytes);
-   memset(&tu_a5xx_d24s8_mask_prog, 0, sizeof(tu_a5xx_d24s8_mask_prog));
-   tu_a5xx_d24s8_mask_prog.shader_iova = tu_a5xx_d24s8_mask_bo.iova;
-   tu_a5xx_d24s8_mask_prog.instrlen = v->instrlen;
-   tu_a5xx_d24s8_mask_prog.constlen = ALIGN_POT(v->constlen, 4);
-   tu_a5xx_d24s8_mask_prog.max_reg = v->info.max_reg;
-   tu_a5xx_d24s8_mask_prog.max_half_reg = v->info.max_half_reg;
-   tu_a5xx_d24s8_mask_prog.branchstack = ir3_shader_branchstack_hw(v);
-   tu_a5xx_d24s8_mask_prog.wgid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_WORKGROUP_ID);
-   tu_a5xx_d24s8_mask_prog.localid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_LOCAL_INVOCATION_ID);
-   tu_a5xx_d24s8_mask_prog.local_size[0] = 1;
-   tu_a5xx_d24s8_mask_prog.local_size[1] = 1;
-   tu_a5xx_d24s8_mask_prog.local_size[2] = 1;
-   tu_a5xx_d24s8_mask_prog.double_threadsize = v->info.double_threadsize;
-   tu_a5xx_d24s8_mask_prog.has_ssbo = true;
-   tu_a5xx_d24s8_mask_pc_reg =
+   memcpy(tu_suballoc_bo_map(&tu_a5xx_dev_state(device)->d24s8_mask_cs.bo), v->bin, bin_bytes);
+   memset(&tu_a5xx_dev_state(device)->d24s8_mask_cs.prog, 0, sizeof(tu_a5xx_dev_state(device)->d24s8_mask_cs.prog));
+   tu_a5xx_dev_state(device)->d24s8_mask_cs.prog.shader_iova = tu_a5xx_dev_state(device)->d24s8_mask_cs.bo.iova;
+   tu_a5xx_dev_state(device)->d24s8_mask_cs.prog.instrlen = v->instrlen;
+   tu_a5xx_dev_state(device)->d24s8_mask_cs.prog.constlen = ALIGN_POT(v->constlen, 4);
+   tu_a5xx_dev_state(device)->d24s8_mask_cs.prog.max_reg = v->info.max_reg;
+   tu_a5xx_dev_state(device)->d24s8_mask_cs.prog.max_half_reg = v->info.max_half_reg;
+   tu_a5xx_dev_state(device)->d24s8_mask_cs.prog.branchstack = ir3_shader_branchstack_hw(v);
+   tu_a5xx_dev_state(device)->d24s8_mask_cs.prog.wgid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_WORKGROUP_ID);
+   tu_a5xx_dev_state(device)->d24s8_mask_cs.prog.localid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_LOCAL_INVOCATION_ID);
+   tu_a5xx_dev_state(device)->d24s8_mask_cs.prog.local_size[0] = 1;
+   tu_a5xx_dev_state(device)->d24s8_mask_cs.prog.local_size[1] = 1;
+   tu_a5xx_dev_state(device)->d24s8_mask_cs.prog.local_size[2] = 1;
+   tu_a5xx_dev_state(device)->d24s8_mask_cs.prog.double_threadsize = v->info.double_threadsize;
+   tu_a5xx_dev_state(device)->d24s8_mask_cs.prog.has_ssbo = true;
+   tu_a5xx_dev_state(device)->d24s8_mask_cs.pc_reg =
       ir3_const_state(v)->allocs.consts[IR3_CONST_ALLOC_PUSH_CONSTS].offset_vec4 * 4;
    ir3_shader_destroy(sh);
-   tu_a5xx_d24s8_mask_ready = true;
+   tu_a5xx_dev_state(device)->d24s8_mask_cs.ready = true;
    return true;
 }
 
@@ -8082,10 +8062,10 @@ tu_a5xx_copy_d24s8_masked(struct tu_cmd_buffer *cmd,
    uint32_t tmp[64];
    unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-   ndw = tu_a5xx_hw_emit_cs_program(tmp, &tu_a5xx_d24s8_mask_prog);
+   ndw = tu_a5xx_hw_emit_cs_program(tmp, &tu_a5xx_dev_state(cmd->device)->d24s8_mask_cs.prog);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    uint32_t pc[4] = { mask, 0, 0, 0 };
-   ndw = tu_a5xx_hw_emit_cs_consts(tmp, tu_a5xx_d24s8_mask_pc_reg, 4, pc);
+   ndw = tu_a5xx_hw_emit_cs_consts(tmp, tu_a5xx_dev_state(cmd->device)->d24s8_mask_cs.pc_reg, 4, pc);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    for (uint32_t y = 0; y < rg->extent.height; y++) {
       uint64_t saddrs[2] = {
@@ -8095,7 +8075,7 @@ tu_a5xx_copy_d24s8_masked(struct tu_cmd_buffer *cmd,
       uint32_t ssizes[2] = { rg->extent.width * 4u, rg->extent.width * 4u };
       ndw = tu_a5xx_hw_emit_cs_ssbos(tmp, 2, saddrs, ssizes);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_cs_dispatch(tmp, tu_a5xx_d24s8_mask_prog.local_size,
+      ndw = tu_a5xx_hw_emit_cs_dispatch(tmp, tu_a5xx_dev_state(cmd->device)->d24s8_mask_cs.prog.local_size,
                                         rg->extent.width, 1, 1);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    }
@@ -8364,21 +8344,12 @@ tu_a5xx_emit_ds_blit_region(struct tu_cmd_buffer *cmd,
    }
 }
 
-static struct tu_device *tu_a5xx_s8_merge_cs_dev = NULL;
-static struct tu_suballoc_bo tu_a5xx_s8_merge_cs_bo;
-static struct tu_a5xx_cs_prog tu_a5xx_s8_merge_cs_prog;
-static bool tu_a5xx_s8_merge_cs_ready = false;
-static uint32_t tu_a5xx_s8_merge_cs_imm_base_reg = 0;
-static uint32_t tu_a5xx_s8_merge_cs_imm_sz_dw = 0;
-static uint32_t tu_a5xx_s8_merge_cs_imm_values[64];
 
 static bool
 tu_a5xx_ensure_s8_merge_cs(struct tu_device *device)
 {
-   if (tu_a5xx_s8_merge_cs_ready && tu_a5xx_s8_merge_cs_dev == device)
+   if (tu_a5xx_dev_state(device)->s8_merge_cs.ready)
       return true;
-   tu_a5xx_s8_merge_cs_ready = false;
-   tu_a5xx_s8_merge_cs_dev = device;
 
    nir_builder b = nir_builder_init_simple_shader(
       MESA_SHADER_COMPUTE,
@@ -8417,48 +8388,48 @@ tu_a5xx_ensure_s8_merge_cs(struct tu_device *device)
       return false;
    }
    uint32_t bin_bytes = v->info.sizedwords * 4;
-   VkResult res = tu_suballoc_bo_alloc(&tu_a5xx_s8_merge_cs_bo,
+   VkResult res = tu_suballoc_bo_alloc(&tu_a5xx_dev_state(device)->s8_merge_cs.bo,
                                        &device->pipeline_suballoc,
                                        MAX2(bin_bytes, v->info.size), 128);
    if (res != VK_SUCCESS) {
       ir3_shader_destroy(sh);
       return false;
    }
-   memcpy(tu_suballoc_bo_map(&tu_a5xx_s8_merge_cs_bo), v->bin, bin_bytes);
+   memcpy(tu_suballoc_bo_map(&tu_a5xx_dev_state(device)->s8_merge_cs.bo), v->bin, bin_bytes);
 
-   memset(&tu_a5xx_s8_merge_cs_prog, 0, sizeof(tu_a5xx_s8_merge_cs_prog));
-   tu_a5xx_s8_merge_cs_prog.shader_iova = tu_a5xx_s8_merge_cs_bo.iova;
-   tu_a5xx_s8_merge_cs_prog.instrlen = v->instrlen;
-   tu_a5xx_s8_merge_cs_prog.constlen = ALIGN_POT(v->constlen, 4);
-   tu_a5xx_s8_merge_cs_prog.max_reg = v->info.max_reg;
-   tu_a5xx_s8_merge_cs_prog.max_half_reg = v->info.max_half_reg;
-   tu_a5xx_s8_merge_cs_prog.branchstack = ir3_shader_branchstack_hw(v);
-   tu_a5xx_s8_merge_cs_prog.wgid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_WORKGROUP_ID);
-   tu_a5xx_s8_merge_cs_prog.localid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_LOCAL_INVOCATION_ID);
-   tu_a5xx_s8_merge_cs_prog.local_size[0] = 1;
-   tu_a5xx_s8_merge_cs_prog.local_size[1] = 1;
-   tu_a5xx_s8_merge_cs_prog.local_size[2] = 1;
-   tu_a5xx_s8_merge_cs_prog.double_threadsize = v->info.double_threadsize;
-   tu_a5xx_s8_merge_cs_prog.has_ssbo = true;
+   memset(&tu_a5xx_dev_state(device)->s8_merge_cs.prog, 0, sizeof(tu_a5xx_dev_state(device)->s8_merge_cs.prog));
+   tu_a5xx_dev_state(device)->s8_merge_cs.prog.shader_iova = tu_a5xx_dev_state(device)->s8_merge_cs.bo.iova;
+   tu_a5xx_dev_state(device)->s8_merge_cs.prog.instrlen = v->instrlen;
+   tu_a5xx_dev_state(device)->s8_merge_cs.prog.constlen = ALIGN_POT(v->constlen, 4);
+   tu_a5xx_dev_state(device)->s8_merge_cs.prog.max_reg = v->info.max_reg;
+   tu_a5xx_dev_state(device)->s8_merge_cs.prog.max_half_reg = v->info.max_half_reg;
+   tu_a5xx_dev_state(device)->s8_merge_cs.prog.branchstack = ir3_shader_branchstack_hw(v);
+   tu_a5xx_dev_state(device)->s8_merge_cs.prog.wgid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_WORKGROUP_ID);
+   tu_a5xx_dev_state(device)->s8_merge_cs.prog.localid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_LOCAL_INVOCATION_ID);
+   tu_a5xx_dev_state(device)->s8_merge_cs.prog.local_size[0] = 1;
+   tu_a5xx_dev_state(device)->s8_merge_cs.prog.local_size[1] = 1;
+   tu_a5xx_dev_state(device)->s8_merge_cs.prog.local_size[2] = 1;
+   tu_a5xx_dev_state(device)->s8_merge_cs.prog.double_threadsize = v->info.double_threadsize;
+   tu_a5xx_dev_state(device)->s8_merge_cs.prog.has_ssbo = true;
 
-   tu_a5xx_s8_merge_cs_imm_base_reg = 0;
-   tu_a5xx_s8_merge_cs_imm_sz_dw = 0;
-   memset(tu_a5xx_s8_merge_cs_imm_values, 0, sizeof(tu_a5xx_s8_merge_cs_imm_values));
+   tu_a5xx_dev_state(device)->s8_merge_cs.imm_base_reg = 0;
+   tu_a5xx_dev_state(device)->s8_merge_cs.imm_sz_dw = 0;
+   memset(tu_a5xx_dev_state(device)->s8_merge_cs.imm_values, 0, sizeof(tu_a5xx_dev_state(device)->s8_merge_cs.imm_values));
    {
       const struct ir3_const_state *const_state = ir3_const_state(v);
       uint32_t base = const_state->allocs.max_const_offset_vec4;
       int sz_vec4 = (int)DIV_ROUND_UP(v->imm_state.count, 4);
       sz_vec4 = MIN2(sz_vec4 + (int)base, (int)v->constlen) - (int)base;
       if (sz_vec4 > 0) {
-         tu_a5xx_s8_merge_cs_imm_base_reg = base * 4;
-         tu_a5xx_s8_merge_cs_imm_sz_dw = ALIGN_POT((uint32_t)sz_vec4 * 4, 16);
-         memcpy(tu_a5xx_s8_merge_cs_imm_values, v->imm_state.values,
+         tu_a5xx_dev_state(device)->s8_merge_cs.imm_base_reg = base * 4;
+         tu_a5xx_dev_state(device)->s8_merge_cs.imm_sz_dw = ALIGN_POT((uint32_t)sz_vec4 * 4, 16);
+         memcpy(tu_a5xx_dev_state(device)->s8_merge_cs.imm_values, v->imm_state.values,
                 MIN2(v->imm_state.count, 64u) * sizeof(uint32_t));
       }
    }
 
    ir3_shader_destroy(sh);
-   tu_a5xx_s8_merge_cs_ready = true;
+   tu_a5xx_dev_state(device)->s8_merge_cs.ready = true;
    return true;
 }
 
@@ -8478,13 +8449,13 @@ tu_a5xx_copy_buf_to_d24s8_stencil(struct tu_cmd_buffer *cmd,
    unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
-   ndw = tu_a5xx_hw_emit_cs_program(tmp, &tu_a5xx_s8_merge_cs_prog);
+   ndw = tu_a5xx_hw_emit_cs_program(tmp, &tu_a5xx_dev_state(cmd->device)->s8_merge_cs.prog);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-   if (tu_a5xx_s8_merge_cs_imm_sz_dw > 0) {
+   if (tu_a5xx_dev_state(cmd->device)->s8_merge_cs.imm_sz_dw > 0) {
       uint32_t const_buf[3 + 64];
       unsigned cndw = tu_a5xx_hw_emit_cs_consts(
-         const_buf, tu_a5xx_s8_merge_cs_imm_base_reg,
-         tu_a5xx_s8_merge_cs_imm_sz_dw, tu_a5xx_s8_merge_cs_imm_values);
+         const_buf, tu_a5xx_dev_state(cmd->device)->s8_merge_cs.imm_base_reg,
+         tu_a5xx_dev_state(cmd->device)->s8_merge_cs.imm_sz_dw, tu_a5xx_dev_state(cmd->device)->s8_merge_cs.imm_values);
       tu_a5xx_emit_dwords(&cmd->cs, const_buf, cndw);
    }
 
@@ -8500,7 +8471,7 @@ tu_a5xx_copy_buf_to_d24s8_stencil(struct tu_cmd_buffer *cmd,
       uint32_t ssizes[2] = { w, w * 4u };
       ndw = tu_a5xx_hw_emit_cs_ssbos(tmp, 2, saddrs, ssizes);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_cs_dispatch(tmp, tu_a5xx_s8_merge_cs_prog.local_size,
+      ndw = tu_a5xx_hw_emit_cs_dispatch(tmp, tu_a5xx_dev_state(cmd->device)->s8_merge_cs.prog.local_size,
                                         num_dw, 1, 1);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    }
@@ -8510,21 +8481,12 @@ tu_a5xx_copy_buf_to_d24s8_stencil(struct tu_cmd_buffer *cmd,
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
 
-static struct tu_device *tu_a5xx_s8_cs_dev = NULL;
-static struct tu_suballoc_bo tu_a5xx_s8_cs_bo;
-static struct tu_a5xx_cs_prog tu_a5xx_s8_cs_prog;
-static bool tu_a5xx_s8_cs_ready = false;
-static uint32_t tu_a5xx_s8_cs_imm_base_reg = 0;
-static uint32_t tu_a5xx_s8_cs_imm_sz_dw = 0;
-static uint32_t tu_a5xx_s8_cs_imm_values[64];
 
 static bool
 tu_a5xx_ensure_s8_extract_cs(struct tu_device *device)
 {
-   if (tu_a5xx_s8_cs_ready && tu_a5xx_s8_cs_dev == device)
+   if (tu_a5xx_dev_state(device)->s8_cs.ready)
       return true;
-   tu_a5xx_s8_cs_ready = false;
-   tu_a5xx_s8_cs_dev = device;
 
    nir_builder b = nir_builder_init_simple_shader(
       MESA_SHADER_COMPUTE,
@@ -8565,49 +8527,49 @@ tu_a5xx_ensure_s8_extract_cs(struct tu_device *device)
    }
    uint32_t bin_bytes = v->info.sizedwords * 4;
    uint32_t alloc_bytes = MAX2(bin_bytes, v->info.size);
-   VkResult res = tu_suballoc_bo_alloc(&tu_a5xx_s8_cs_bo,
+   VkResult res = tu_suballoc_bo_alloc(&tu_a5xx_dev_state(device)->s8_cs.bo,
                                        &device->pipeline_suballoc,
                                        alloc_bytes, 128);
    if (res != VK_SUCCESS) {
       ir3_shader_destroy(sh);
       return false;
    }
-   uint8_t *map = (uint8_t *)tu_suballoc_bo_map(&tu_a5xx_s8_cs_bo);
+   uint8_t *map = (uint8_t *)tu_suballoc_bo_map(&tu_a5xx_dev_state(device)->s8_cs.bo);
    memcpy(map, v->bin, bin_bytes);
 
-   memset(&tu_a5xx_s8_cs_prog, 0, sizeof(tu_a5xx_s8_cs_prog));
-   tu_a5xx_s8_cs_prog.shader_iova = tu_a5xx_s8_cs_bo.iova;
-   tu_a5xx_s8_cs_prog.instrlen = v->instrlen;
-   tu_a5xx_s8_cs_prog.constlen = ALIGN_POT(v->constlen, 4);
-   tu_a5xx_s8_cs_prog.max_reg = v->info.max_reg;
-   tu_a5xx_s8_cs_prog.max_half_reg = v->info.max_half_reg;
-   tu_a5xx_s8_cs_prog.branchstack = ir3_shader_branchstack_hw(v);
-   tu_a5xx_s8_cs_prog.wgid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_WORKGROUP_ID);
-   tu_a5xx_s8_cs_prog.localid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_LOCAL_INVOCATION_ID);
-   tu_a5xx_s8_cs_prog.local_size[0] = 1;
-   tu_a5xx_s8_cs_prog.local_size[1] = 1;
-   tu_a5xx_s8_cs_prog.local_size[2] = 1;
-   tu_a5xx_s8_cs_prog.double_threadsize = v->info.double_threadsize;
-   tu_a5xx_s8_cs_prog.has_ssbo = true;
+   memset(&tu_a5xx_dev_state(device)->s8_cs.prog, 0, sizeof(tu_a5xx_dev_state(device)->s8_cs.prog));
+   tu_a5xx_dev_state(device)->s8_cs.prog.shader_iova = tu_a5xx_dev_state(device)->s8_cs.bo.iova;
+   tu_a5xx_dev_state(device)->s8_cs.prog.instrlen = v->instrlen;
+   tu_a5xx_dev_state(device)->s8_cs.prog.constlen = ALIGN_POT(v->constlen, 4);
+   tu_a5xx_dev_state(device)->s8_cs.prog.max_reg = v->info.max_reg;
+   tu_a5xx_dev_state(device)->s8_cs.prog.max_half_reg = v->info.max_half_reg;
+   tu_a5xx_dev_state(device)->s8_cs.prog.branchstack = ir3_shader_branchstack_hw(v);
+   tu_a5xx_dev_state(device)->s8_cs.prog.wgid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_WORKGROUP_ID);
+   tu_a5xx_dev_state(device)->s8_cs.prog.localid_regid = ir3_find_sysval_regid(v, SYSTEM_VALUE_LOCAL_INVOCATION_ID);
+   tu_a5xx_dev_state(device)->s8_cs.prog.local_size[0] = 1;
+   tu_a5xx_dev_state(device)->s8_cs.prog.local_size[1] = 1;
+   tu_a5xx_dev_state(device)->s8_cs.prog.local_size[2] = 1;
+   tu_a5xx_dev_state(device)->s8_cs.prog.double_threadsize = v->info.double_threadsize;
+   tu_a5xx_dev_state(device)->s8_cs.prog.has_ssbo = true;
 
-   tu_a5xx_s8_cs_imm_base_reg = 0;
-   tu_a5xx_s8_cs_imm_sz_dw = 0;
-   memset(tu_a5xx_s8_cs_imm_values, 0, sizeof(tu_a5xx_s8_cs_imm_values));
+   tu_a5xx_dev_state(device)->s8_cs.imm_base_reg = 0;
+   tu_a5xx_dev_state(device)->s8_cs.imm_sz_dw = 0;
+   memset(tu_a5xx_dev_state(device)->s8_cs.imm_values, 0, sizeof(tu_a5xx_dev_state(device)->s8_cs.imm_values));
    {
       const struct ir3_const_state *const_state = ir3_const_state(v);
       uint32_t base = const_state->allocs.max_const_offset_vec4;
       int sz_vec4 = (int)DIV_ROUND_UP(v->imm_state.count, 4);
       sz_vec4 = MIN2(sz_vec4 + (int)base, (int)v->constlen) - (int)base;
       if (sz_vec4 > 0) {
-         tu_a5xx_s8_cs_imm_base_reg = base * 4;
-         tu_a5xx_s8_cs_imm_sz_dw = ALIGN_POT((uint32_t)sz_vec4 * 4, 16);
-         memcpy(tu_a5xx_s8_cs_imm_values, v->imm_state.values,
+         tu_a5xx_dev_state(device)->s8_cs.imm_base_reg = base * 4;
+         tu_a5xx_dev_state(device)->s8_cs.imm_sz_dw = ALIGN_POT((uint32_t)sz_vec4 * 4, 16);
+         memcpy(tu_a5xx_dev_state(device)->s8_cs.imm_values, v->imm_state.values,
                 MIN2(v->imm_state.count, 64u) * sizeof(uint32_t));
       }
    }
 
    ir3_shader_destroy(sh);
-   tu_a5xx_s8_cs_ready = true;
+   tu_a5xx_dev_state(device)->s8_cs.ready = true;
    return true;
 }
 
@@ -8827,14 +8789,14 @@ tu_a5xx_copy_stencil_to_buf(struct tu_cmd_buffer *cmd,
    unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
-   ndw = tu_a5xx_hw_emit_cs_program(tmp, &tu_a5xx_s8_cs_prog);
+   ndw = tu_a5xx_hw_emit_cs_program(tmp, &tu_a5xx_dev_state(cmd->device)->s8_cs.prog);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
-   if (tu_a5xx_s8_cs_imm_sz_dw > 0) {
+   if (tu_a5xx_dev_state(cmd->device)->s8_cs.imm_sz_dw > 0) {
       uint32_t const_buf[3 + 64];
       unsigned cndw = tu_a5xx_hw_emit_cs_consts(
-         const_buf, tu_a5xx_s8_cs_imm_base_reg,
-         tu_a5xx_s8_cs_imm_sz_dw, tu_a5xx_s8_cs_imm_values);
+         const_buf, tu_a5xx_dev_state(cmd->device)->s8_cs.imm_base_reg,
+         tu_a5xx_dev_state(cmd->device)->s8_cs.imm_sz_dw, tu_a5xx_dev_state(cmd->device)->s8_cs.imm_values);
       tu_a5xx_emit_dwords(&cmd->cs, const_buf, cndw);
    }
 
@@ -8843,7 +8805,7 @@ tu_a5xx_copy_stencil_to_buf(struct tu_cmd_buffer *cmd,
    ndw = tu_a5xx_hw_emit_cs_ssbos(tmp, 2, saddrs, ssizes);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
-   ndw = tu_a5xx_hw_emit_cs_dispatch(tmp, tu_a5xx_s8_cs_prog.local_size,
+   ndw = tu_a5xx_hw_emit_cs_dispatch(tmp, tu_a5xx_dev_state(cmd->device)->s8_cs.prog.local_size,
                                      num_dw, 1, 1);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
@@ -9214,17 +9176,17 @@ tu_a5xx_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
                uint32_t ctmp[64];
                unsigned cndw = tu_a5xx_hw_emit_sysmem_fini(ctmp, cmd->device->global_bo->iova);
                tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
-               cndw = tu_a5xx_hw_emit_cs_program(ctmp, &tu_a5xx_memcpy_prog);
+               cndw = tu_a5xx_hw_emit_cs_program(ctmp, &tu_a5xx_dev_state(cmd->device)->memcpy_cs.prog);
                tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
-               if (tu_a5xx_memcpy_imm_sz_dw > 0) {
+               if (tu_a5xx_dev_state(cmd->device)->memcpy_cs.imm_sz_dw > 0) {
                   uint32_t const_buf[3 + 64];
                   unsigned indw = tu_a5xx_hw_emit_cs_consts(
-                     const_buf, tu_a5xx_memcpy_imm_base_reg,
-                     tu_a5xx_memcpy_imm_sz_dw, tu_a5xx_memcpy_imm_values);
+                     const_buf, tu_a5xx_dev_state(cmd->device)->memcpy_cs.imm_base_reg,
+                     tu_a5xx_dev_state(cmd->device)->memcpy_cs.imm_sz_dw, tu_a5xx_dev_state(cmd->device)->memcpy_cs.imm_values);
                   tu_a5xx_emit_dwords(&cmd->cs, const_buf, indw);
                }
                uint32_t pc[4] = { row_dw, 0, 0, 0 };
-               cndw = tu_a5xx_hw_emit_cs_consts(ctmp, tu_a5xx_memcpy_pc_reg, 4, pc);
+               cndw = tu_a5xx_hw_emit_cs_consts(ctmp, tu_a5xx_dev_state(cmd->device)->memcpy_cs.pc_reg, 4, pc);
                tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
                uint32_t groups = DIV_ROUND_UP(row_dw, 64u);
                uint32_t ssizes[2] = { row_bytes, row_bytes };
@@ -9235,7 +9197,7 @@ tu_a5xx_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
                   };
                   cndw = tu_a5xx_hw_emit_cs_ssbos(ctmp, 2, saddrs, ssizes);
                   tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
-                  cndw = tu_a5xx_hw_emit_cs_dispatch(ctmp, tu_a5xx_memcpy_prog.local_size, groups, 1, 1);
+                  cndw = tu_a5xx_hw_emit_cs_dispatch(ctmp, tu_a5xx_dev_state(cmd->device)->memcpy_cs.prog.local_size, groups, 1, 1);
                   tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
                }
                cndw = tu_a5xx_hw_emit_cache_flush_ts(ctmp, cmd->device->global_bo->iova, 0);
@@ -9741,59 +9703,7 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
    struct tu_a5xx_pipeline *pipe = st->gfx_pipeline;
    uint32_t tmp[256];
 
-   if (st->gfx_dirty) {
-      unsigned ndw = tu_a5xx_hw_emit_gfx_program(tmp, &pipe->gfx_hw_prog);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_raster(tmp, pipe->cull_mode, pipe->front_cw,
-                                   pipe->line_width, pipe->depth_bias_enable,
-                                   pipe->polygon_mode);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_depth_bias(
-         tmp,
-         st->has_dyn_depth_bias ? st->depth_bias_constant : pipe->depth_bias_constant,
-         st->has_dyn_depth_bias ? st->depth_bias_clamp : pipe->depth_bias_clamp,
-         st->has_dyn_depth_bias ? st->depth_bias_slope : pipe->depth_bias_slope);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_depth_state(tmp, pipe->depth_test_enable,
-                                        pipe->depth_write_enable,
-                                        pipe->depth_compare_op);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      tu_a5xx_emit_pipe_stencil(&cmd->cs, st, pipe);
-      uint32_t valid_mrt_masks = 0;
-      for (uint32_t mi = 0; mi < 8u; mi++) {
-         if (pipe->gfx_hw_prog.color_regid[mi] != (63u << 2))
-            valid_mrt_masks |= ((pipe->mrt_write_masks >> (mi * 4u)) & 0xfu) << (mi * 4u);
-      }
-      ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable && !pipe->logic_op_enable,
-                                       pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
-                                       pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
-                                       pipe->color_write_mask,
-                                       st->has_dyn_blend_constants ? st->blend_constants : pipe->blend_constants,
-                                       pipe->logic_op_enable && !st->mrt0_no_logic_op, pipe->logic_op,
-                                       st->mrt_count,
-                                       valid_mrt_masks,
-                                       pipe->alpha_to_coverage, pipe->alpha_to_one,
-                                       pipe->sample_mask,
-                                       pipe->force_late_z ? (pipe->gfx_hw_prog.fragcoord_compmask ? 3u : 1u) : 0u);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_fs_output_cntl(tmp, st->mrt_count,
-                                           pipe->fs_writes_pos, pipe->fs_posz_regid,
-                                           pipe->fs_writes_smask, pipe->fs_smask_regid);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      tu_a5xx_emit_pipe_vp_sc(&cmd->cs, st, pipe);
-      if (pipe->vs_variant)
-         tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->vs_variant, false);
-      if (pipe->fs_variant)
-         tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->fs_variant, true);
-      st->gfx_dirty = false;
-      st->vtx_dirty = true;
-   }
-   if (st->vtx_dirty) {
-      tu_a5xx_emit_vfd_if_needed(&cmd->cs, st, pipe);
-      st->vtx_dirty = false;
-   }
-   tu_a5xx_emit_gfx_ubos(&cmd->cs, st);
-   tu_a5xx_emit_gfx_ssbos(&cmd->cs, st);
+   tu_a5xx_emit_draw_state(cmd, st, pipe);
    tu_a5xx_emit_vs_driver_params(&cmd->cs, pipe->vs_variant,
                                  (uint32_t)vertexOffset, firstInstance, true);
 
@@ -9824,58 +9734,7 @@ tu_a5xx_CmdDrawIndirect(VkCommandBuffer commandBuffer,
    struct tu_a5xx_pipeline *pipe = st->gfx_pipeline;
    uint32_t tmp[256];
 
-   if (st->gfx_dirty) {
-      unsigned ndw = tu_a5xx_hw_emit_gfx_program(tmp, &pipe->gfx_hw_prog);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_raster(tmp, pipe->cull_mode, pipe->front_cw,
-                                   pipe->line_width, pipe->depth_bias_enable,
-                                   pipe->polygon_mode);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_depth_bias(
-         tmp,
-         st->has_dyn_depth_bias ? st->depth_bias_constant : pipe->depth_bias_constant,
-         st->has_dyn_depth_bias ? st->depth_bias_clamp : pipe->depth_bias_clamp,
-         st->has_dyn_depth_bias ? st->depth_bias_slope : pipe->depth_bias_slope);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_depth_state(tmp, pipe->depth_test_enable,
-                                        pipe->depth_write_enable,
-                                        pipe->depth_compare_op);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      tu_a5xx_emit_pipe_stencil(&cmd->cs, st, pipe);
-      uint32_t valid_mrt_masks = 0;
-      for (uint32_t mi = 0; mi < 8u; mi++) {
-         if (pipe->gfx_hw_prog.color_regid[mi] != (63u << 2))
-            valid_mrt_masks |= ((pipe->mrt_write_masks >> (mi * 4u)) & 0xfu) << (mi * 4u);
-      }
-      ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable && !pipe->logic_op_enable,
-                                       pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
-                                       pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
-                                       pipe->color_write_mask,
-                                       st->has_dyn_blend_constants ? st->blend_constants : pipe->blend_constants,
-                                       pipe->logic_op_enable && !st->mrt0_no_logic_op, pipe->logic_op,
-                                       st->mrt_count,
-                                       valid_mrt_masks,
-                                       pipe->alpha_to_coverage, pipe->alpha_to_one,
-                                       pipe->sample_mask,
-                                       pipe->force_late_z ? (pipe->gfx_hw_prog.fragcoord_compmask ? 3u : 1u) : 0u);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_fs_output_cntl(tmp, st->mrt_count,
-                                           pipe->fs_writes_pos, pipe->fs_posz_regid,
-                                           pipe->fs_writes_smask, pipe->fs_smask_regid);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      if (pipe->vs_variant)
-         tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->vs_variant, false);
-      if (pipe->fs_variant)
-         tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->fs_variant, true);
-      st->gfx_dirty = false;
-      st->vtx_dirty = true;
-   }
-   if (st->vtx_dirty) {
-      tu_a5xx_emit_vfd_if_needed(&cmd->cs, st, pipe);
-      st->vtx_dirty = false;
-   }
-   tu_a5xx_emit_gfx_ubos(&cmd->cs, st);
-   tu_a5xx_emit_gfx_ssbos(&cmd->cs, st);
+   tu_a5xx_emit_draw_state(cmd, st, pipe);
 
    for (uint32_t i = 0; i < drawCount; i++) {
       uint64_t iova = buf->vk.device_address + offset + (uint64_t)i * stride;
@@ -9922,58 +9781,7 @@ tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
    struct tu_a5xx_pipeline *pipe = st->gfx_pipeline;
    uint32_t tmp[256];
 
-   if (st->gfx_dirty) {
-      unsigned ndw = tu_a5xx_hw_emit_gfx_program(tmp, &pipe->gfx_hw_prog);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_raster(tmp, pipe->cull_mode, pipe->front_cw,
-                                   pipe->line_width, pipe->depth_bias_enable,
-                                   pipe->polygon_mode);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_depth_bias(
-         tmp,
-         st->has_dyn_depth_bias ? st->depth_bias_constant : pipe->depth_bias_constant,
-         st->has_dyn_depth_bias ? st->depth_bias_clamp : pipe->depth_bias_clamp,
-         st->has_dyn_depth_bias ? st->depth_bias_slope : pipe->depth_bias_slope);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_depth_state(tmp, pipe->depth_test_enable,
-                                        pipe->depth_write_enable,
-                                        pipe->depth_compare_op);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      tu_a5xx_emit_pipe_stencil(&cmd->cs, st, pipe);
-      uint32_t valid_mrt_masks = 0;
-      for (uint32_t mi = 0; mi < 8u; mi++) {
-         if (pipe->gfx_hw_prog.color_regid[mi] != (63u << 2))
-            valid_mrt_masks |= ((pipe->mrt_write_masks >> (mi * 4u)) & 0xfu) << (mi * 4u);
-      }
-      ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable && !pipe->logic_op_enable,
-                                       pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
-                                       pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
-                                       pipe->color_write_mask,
-                                       st->has_dyn_blend_constants ? st->blend_constants : pipe->blend_constants,
-                                       pipe->logic_op_enable && !st->mrt0_no_logic_op, pipe->logic_op,
-                                       st->mrt_count,
-                                       valid_mrt_masks,
-                                       pipe->alpha_to_coverage, pipe->alpha_to_one,
-                                       pipe->sample_mask,
-                                       pipe->force_late_z ? (pipe->gfx_hw_prog.fragcoord_compmask ? 3u : 1u) : 0u);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_fs_output_cntl(tmp, st->mrt_count,
-                                           pipe->fs_writes_pos, pipe->fs_posz_regid,
-                                           pipe->fs_writes_smask, pipe->fs_smask_regid);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      if (pipe->vs_variant)
-         tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->vs_variant, false);
-      if (pipe->fs_variant)
-         tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->fs_variant, true);
-      st->gfx_dirty = false;
-      st->vtx_dirty = true;
-   }
-   if (st->vtx_dirty) {
-      tu_a5xx_emit_vfd_if_needed(&cmd->cs, st, pipe);
-      st->vtx_dirty = false;
-   }
-   tu_a5xx_emit_gfx_ubos(&cmd->cs, st);
-   tu_a5xx_emit_gfx_ssbos(&cmd->cs, st);
+   tu_a5xx_emit_draw_state(cmd, st, pipe);
 
    bool is_u16 = (st->idx_type == VK_INDEX_TYPE_UINT16);
    uint32_t elem_sz = is_u16 ? 2u : 4u;
@@ -10148,6 +9956,10 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
 VkResult
 tu_a5xx_device_init(struct tu_device *device)
 {
+   device->a5xx_state = calloc(1, sizeof(struct tu_a5xx_device_state));
+   if (!device->a5xx_state)
+      return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+
    struct tu_cs cs;
    tu_cs_init(&cs, device, TU_CS_MODE_GROW, 64, "a5xx_preamble");
    tu_cs_begin(&cs);
@@ -10157,13 +9969,44 @@ tu_a5xx_device_init(struct tu_device *device)
    return VK_SUCCESS;
 }
 
+static void
+tu_a5xx_cs_cache_entry_finish(struct tu_device *device,
+                              struct tu_a5xx_cs_cache_entry *e)
+{
+   if (e->ready) {
+      tu_suballoc_bo_free(&device->pipeline_suballoc, &e->bo);
+      e->ready = false;
+   }
+}
+
 void
 tu_a5xx_device_finish(struct tu_device *device)
 {
-   if (tu_a5xx_staging_dev == device && tu_a5xx_staging_bo) {
-      tu_bo_finish(device, tu_a5xx_staging_bo);
-      tu_a5xx_staging_bo = NULL;
-      tu_a5xx_staging_size = 0;
-      tu_a5xx_staging_dev = NULL;
+   struct tu_a5xx_device_state *ds = tu_a5xx_dev_state(device);
+   if (!ds)
+      return;
+
+   tu_a5xx_cs_cache_entry_finish(device, &ds->memcpy_cs);
+   tu_a5xx_cs_cache_entry_finish(device, &ds->fill_pat_cs);
+   tu_a5xx_cs_cache_entry_finish(device, &ds->d24s8_mask_cs);
+   tu_a5xx_cs_cache_entry_finish(device, &ds->s8_merge_cs);
+   tu_a5xx_cs_cache_entry_finish(device, &ds->s8_cs);
+   for (unsigned m = 0; m < TU_RESOLVE_MODE_COUNT; m++) {
+      for (unsigned v = 0; v < 2; v++)
+         tu_a5xx_cs_cache_entry_finish(device, &ds->msaa_resolve_cs[m][v]);
    }
+   if (ds->dummy_fs_ready) {
+      tu_suballoc_bo_free(&device->pipeline_suballoc, &ds->dummy_fs_bo);
+      ds->dummy_fs_ready = false;
+   }
+
+   if (ds->vsc_size_bo)
+      tu_bo_finish(device, ds->vsc_size_bo);
+   if (ds->vsc_pipe_bo)
+      tu_bo_finish(device, ds->vsc_pipe_bo);
+   if (ds->staging_bo)
+      tu_bo_finish(device, ds->staging_bo);
+
+   free(ds);
+   device->a5xx_state = NULL;
 }
