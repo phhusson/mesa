@@ -605,6 +605,7 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
    props->subgroupSupportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT;
    props->subgroupQuadOperationsInAllStages = false;
    props->maxMemoryAllocationSize = 1ull << 30; /* 1 GiB */
+   props->maxPerSetDescriptors = 1024;
    props->maxBufferSize = 1ull << 30;
 
    /* Driver info */
