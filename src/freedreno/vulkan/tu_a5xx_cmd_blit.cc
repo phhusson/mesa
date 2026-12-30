@@ -1325,8 +1325,6 @@ tu_a5xx_copy_depth_to_buf(struct tu_cmd_buffer *cmd,
             tu_a5xx_emit_byte_copy_row(cmd, sa, da, row_bytes);
          }
       }
-      unsigned fndw = tu_a5xx_hw_emit_wfi(btmp);
-      tu_a5xx_emit_dwords(&cmd->cs, btmp, fndw);
       return;
    }
    if ((dst_pitch & 63u) == 0 && (dst_base & 63u) == 0) {
@@ -1374,8 +1372,6 @@ tu_a5xx_copy_depth_to_buf(struct tu_cmd_buffer *cmd,
          tu_a5xx_emit_byte_copy_row(cmd, sa, da, row_bytes);
       }
    }
-   unsigned wndw = tu_a5xx_hw_emit_wfi(tmp);
-   tu_a5xx_emit_dwords(&cmd->cs, tmp, wndw);
 }
 
 
@@ -2076,8 +2072,6 @@ tu_a5xx_copy_stencil_to_buf(struct tu_cmd_buffer *cmd,
             tu_a5xx_emit_byte_copy_row(cmd, sa, da, w);
          }
       }
-      ndw = tu_a5xx_hw_emit_wfi(tmp);
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    }
 }
 
@@ -2267,21 +2261,15 @@ VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdCopyBuffer2(VkCommandBuffer commandBuffer,
                        const VkCopyBufferInfo2 *pInfo)
 {
-   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
-   VK_FROM_HANDLE(tu_buffer, src, pInfo->srcBuffer);
-   VK_FROM_HANDLE(tu_buffer, dst, pInfo->dstBuffer);
-   uint32_t tmp[8];
    for (uint32_t r = 0; r < pInfo->regionCount; r++) {
-      uint64_t sa = src->vk.device_address + pInfo->pRegions[r].srcOffset;
-      uint64_t da = dst->vk.device_address + pInfo->pRegions[r].dstOffset;
-      uint64_t sz = pInfo->pRegions[r].size & ~3ull;
-      for (uint64_t off = 0; off < sz; off += 4) {
-         unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, da + off, sa + off);
-         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      }
+      VkBufferCopy rg = {
+         .srcOffset = pInfo->pRegions[r].srcOffset,
+         .dstOffset = pInfo->pRegions[r].dstOffset,
+         .size = pInfo->pRegions[r].size,
+      };
+      tu_a5xx_CmdCopyBuffer(commandBuffer, pInfo->srcBuffer, pInfo->dstBuffer,
+                            1, &rg);
    }
-   unsigned ndw = tu_a5xx_hw_emit_wfi(tmp);
-   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
 
 VKAPI_ATTR void VKAPI_CALL

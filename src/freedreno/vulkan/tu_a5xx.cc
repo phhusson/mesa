@@ -940,7 +940,7 @@ tu_a5xx_ensure_fill_pat_cs(struct tu_device *device)
 }
 
 
-static VKAPI_ATTR void VKAPI_CALL
+VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdCopyBuffer(VkCommandBuffer commandBuffer,
                       VkBuffer srcBuffer,
                       VkBuffer dstBuffer,

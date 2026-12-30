@@ -465,6 +465,12 @@ tu_a5xx_compile_internal_cs(struct tu_device *device,
                             struct tu_a5xx_cs_cache_entry *out);
 bool
 tu_a5xx_ensure_memcpy_cs(struct tu_device *device);
+VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdCopyBuffer(VkCommandBuffer commandBuffer,
+                      VkBuffer srcBuffer,
+                      VkBuffer dstBuffer,
+                      uint32_t regionCount,
+                      const VkBufferCopy *pRegions);
 static inline void
 tu_a5xx_emit_dwords(struct tu_cs *cs, const uint32_t *dw, unsigned ndw)
 {
