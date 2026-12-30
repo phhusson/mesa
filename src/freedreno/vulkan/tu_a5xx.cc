@@ -339,6 +339,7 @@ struct tu_a5xx_cmd_state {
    VkRect2D rp_area;
    uint32_t cur_subpass;
    uint32_t mrt_count;
+   bool mrt0_no_logic_op;
    bool has_stencil;
    bool cs_dirty;
    bool gfx_dirty;
@@ -4420,6 +4421,9 @@ tu_a5xx_bind_subpass_mrts(struct tu_cmd_buffer *cmd,
    ndw = tu_a5xx_hw_emit_msaa(tmp, msaa_samples);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    st->mrt_count = mrt_count;
+   st->mrt0_no_logic_op = (mrt_count > 0 && mrts[0] &&
+                           (tu_a5xx_vk_fmt_is_srgb(mrts[0]->format) ||
+                            vk_format_is_float(mrts[0]->format)));
    st->gfx_dirty = true;
 }
 
@@ -4551,6 +4555,9 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
             (dimg->format == VK_FORMAT_D24_UNORM_S8_UINT) ? 0x3u : 0x1u;
       }
       st->mrt_count = 1u;
+      st->mrt0_no_logic_op = (cimg &&
+                              (tu_a5xx_vk_fmt_is_srgb(cimg->format) ||
+                               vk_format_is_float(cimg->format)));
       st->gmem_saved_cs = cmd->cs;
       tu_cs_init(&st->gmem_rp_cs, cmd->device, TU_CS_MODE_GROW, 4096, "a5xx_gmem_rp");
       tu_cs_begin(&st->gmem_rp_cs);
@@ -4611,6 +4618,9 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    }
    st->mrt_count = color_count;
+   st->mrt0_no_logic_op = (cimg &&
+                           (tu_a5xx_vk_fmt_is_srgb(cimg->format) ||
+                            vk_format_is_float(cimg->format)));
    st->has_stencil = dimg && (dimg->format == VK_FORMAT_D24_UNORM_S8_UINT ||
                               dimg->format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
                               dimg->format == VK_FORMAT_S8_UINT);
@@ -5703,11 +5713,11 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
                                         pipe->depth_compare_op);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       tu_a5xx_emit_pipe_stencil(&cmd->cs, st, pipe);
-      ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable,
+      ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable && !pipe->logic_op_enable,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
                                        pipe->color_write_mask, pipe->blend_constants,
-                                       pipe->logic_op_enable, pipe->logic_op,
+                                       pipe->logic_op_enable && !st->mrt0_no_logic_op, pipe->logic_op,
                                        st->mrt_count,
                                        pipe->alpha_to_coverage, pipe->alpha_to_one,
                                        pipe->sample_mask,
@@ -9021,11 +9031,11 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
                                         pipe->depth_compare_op);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       tu_a5xx_emit_pipe_stencil(&cmd->cs, st, pipe);
-      ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable,
+      ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable && !pipe->logic_op_enable,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
                                        pipe->color_write_mask, pipe->blend_constants,
-                                       pipe->logic_op_enable, pipe->logic_op,
+                                       pipe->logic_op_enable && !st->mrt0_no_logic_op, pipe->logic_op,
                                        st->mrt_count,
                                        pipe->alpha_to_coverage, pipe->alpha_to_one,
                                        pipe->sample_mask,
@@ -9097,11 +9107,11 @@ tu_a5xx_CmdDrawIndirect(VkCommandBuffer commandBuffer,
                                         pipe->depth_compare_op);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       tu_a5xx_emit_pipe_stencil(&cmd->cs, st, pipe);
-      ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable,
+      ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable && !pipe->logic_op_enable,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
                                        pipe->color_write_mask, pipe->blend_constants,
-                                       pipe->logic_op_enable, pipe->logic_op,
+                                       pipe->logic_op_enable && !st->mrt0_no_logic_op, pipe->logic_op,
                                        st->mrt_count,
                                        pipe->alpha_to_coverage, pipe->alpha_to_one,
                                        pipe->sample_mask,
@@ -9188,11 +9198,11 @@ tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
                                         pipe->depth_compare_op);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       tu_a5xx_emit_pipe_stencil(&cmd->cs, st, pipe);
-      ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable,
+      ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable && !pipe->logic_op_enable,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
                                        pipe->color_write_mask, pipe->blend_constants,
-                                       pipe->logic_op_enable, pipe->logic_op,
+                                       pipe->logic_op_enable && !st->mrt0_no_logic_op, pipe->logic_op,
                                        st->mrt_count,
                                        pipe->alpha_to_coverage, pipe->alpha_to_one,
                                        pipe->sample_mask,
