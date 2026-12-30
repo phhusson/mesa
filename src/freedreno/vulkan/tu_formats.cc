@@ -161,6 +161,12 @@ tu_physical_device_get_format_properties(
    }
 
    bool is_npot = !util_is_power_of_two_or_zero(desc->block.bits);
+   /* Adreno 5xx TPL1 does not support 24-bit/48-bit 3-component texel formats. */
+   if (physical_device->info->chip == A5XX &&
+       (desc->block.bits == 24 || desc->block.bits == 48) &&
+       !util_format_is_compressed(format)) {
+      supported_tex = false;
+   }
 
    if (format == PIPE_FORMAT_NONE ||
        !(supported_vtx || supported_color || supported_tex)) {

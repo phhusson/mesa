@@ -2800,6 +2800,12 @@ tu_a5xx_CmdDispatchIndirect(VkCommandBuffer commandBuffer,
 static uint32_t
 tu_a5xx_vk_format_cpp(VkFormat fmt)
 {
+   enum pipe_format pf = vk_format_to_pipe_format(fmt);
+   if (pf != PIPE_FORMAT_NONE) {
+      uint32_t bs = util_format_get_blocksize(pf);
+      if (bs)
+         return bs;
+   }
    switch (fmt) {
    case VK_FORMAT_R8_UNORM:
    case VK_FORMAT_R8_SNORM:
