@@ -37,7 +37,7 @@
 #define TU_A5XX_MAX_SSBOS 16
 #define TU_A5XX_MAX_UBOS 16
 #define TU_A5XX_MAX_IMAGES 16
-#define TU_A5XX_MAX_TEXTURES 16
+#define TU_A5XX_MAX_TEXTURES 32
 #define TU_A5XX_MAX_VTX_ATTRS 16
 #define TU_A5XX_MAX_VTX_BINDINGS 16
 
@@ -2333,11 +2333,16 @@ static void
 tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
                               struct tu_a5xx_cmd_state *st,
                               uint32_t stage,
-                              uint64_t bcolor_base)
+                              uint64_t bcolor_base,
+                              uint64_t tex_const_base,
+                              uint64_t tex_samp_base)
 {
    if (!st->layout || (st->layout->total_tex == 0 && st->layout->total_samp == 0))
       return;
+   bool use_indirect = (st->layout->total_tex > 16u || st->layout->total_samp > 16u) &&
+                       tex_const_base && tex_samp_base && stage < 3u;
    uint32_t tmp[32];
+   uint32_t mw_tmp[32];
    for (uint32_t s = 0; s < st->layout->set_count; s++) {
       struct tu_a5xx_descriptor_set *ds = st->sets[s];
       if (!ds)
@@ -2429,7 +2434,15 @@ tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
             cnt, spa, img->samples,
             cr, cg, cb, ca,
             iova, sis_depth);
-         tu_a5xx_emit_dwords(cs, tmp, ndw);
+         if (use_indirect && (tbase + b) < TU_A5XX_MAX_TEXTURES) {
+            unsigned mndw = tu_a5xx_hw_emit_mem_write_pattern(
+               mw_tmp, tex_const_base + (uint64_t)(tbase + b) * 64u,
+               tmp + 4, 12u, 1u);
+            tu_a5xx_emit_dwords(cs, mw_tmp, mndw);
+         }
+         if ((tbase + b) < 16u) {
+            tu_a5xx_emit_dwords(cs, tmp, ndw);
+         }
       }
       for (uint32_t b = 0; b < ds->samp_count; b++) {
          struct tu_a5xx_sampler *sp = ds->samplers[b];
@@ -2442,8 +2455,23 @@ tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
             sp->mip_lod_bias, sp->min_lod, sp->max_lod,
             sp->compare_enable, sp->compare_op, sp->unnorm_coords,
             sp->aniso_enable, sp->max_aniso, sp->border_color);
-         tu_a5xx_emit_dwords(cs, tmp, ndw);
+         if (use_indirect && (sbase + b) < TU_A5XX_MAX_TEXTURES) {
+            unsigned mndw = tu_a5xx_hw_emit_mem_write_pattern(
+               mw_tmp, tex_samp_base + (uint64_t)(sbase + b) * 16u,
+               tmp + 4, 4u, 1u);
+            tu_a5xx_emit_dwords(cs, mw_tmp, mndw);
+         }
+         if ((sbase + b) < 16u) {
+            tu_a5xx_emit_dwords(cs, tmp, ndw);
+         }
       }
+   }
+   if (use_indirect) {
+      unsigned indw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+      tu_a5xx_emit_dwords(cs, tmp, indw);
+      unsigned pndw = tu_a5xx_hw_emit_tex_table_ptrs(
+         tmp, stage, tex_const_base, tex_samp_base);
+      tu_a5xx_emit_dwords(cs, tmp, pndw);
    }
    if (st->layout->total_tex > 0 && bcolor_base) {
       unsigned bndw = tu_a5xx_hw_emit_border_color_base(
@@ -2458,7 +2486,7 @@ static void
 tu_a5xx_emit_storage_images(struct tu_cs *cs,
                             struct tu_a5xx_cmd_state *st,
                             const struct ir3_shader_variant *v,
-                            bool is_fs)
+                            uint32_t stage)
 {
    if (!st->layout || !v || st->layout->total_images == 0)
       return;
@@ -2503,7 +2531,7 @@ tu_a5xx_emit_storage_images(struct tu_cs *cs,
          uint64_t st_iova = img->iova + img->mip_offset[iv->base_mip_level] +
                             (img->is_3d ? 0ULL : (uint64_t)iv->base_array_layer * img->layer_size);
          unsigned ndw = tu_a5xx_hw_emit_storage_image(
-            tmp, ssbo_slot, tex_slot, is_fs, (uint32_t)iv->format,
+            tmp, ssbo_slot, tex_slot, stage, (uint32_t)iv->format,
             st_w, st_h,
             st_depth, st_pitch, st_arr_pitch,
             img->cpp, st_iova, img->is_3d);
@@ -2889,10 +2917,12 @@ tu_a5xx_emit_cs_common(struct tu_cmd_buffer *cmd,
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    }
 
-   tu_a5xx_emit_storage_images(&cmd->cs, st, pipe->cs_variant, false);
+   tu_a5xx_emit_storage_images(&cmd->cs, st, pipe->cs_variant, 2);
    tu_a5xx_emit_sampled_textures(
       &cmd->cs, st, 2,
-      cmd->device->global_bo->iova + gb_offset(bcolor_builtin));
+      cmd->device->global_bo->iova + gb_offset(bcolor_builtin),
+      cmd->device->global_bo->iova + gb_offset(a5xx_tex_const[2]),
+      cmd->device->global_bo->iova + gb_offset(a5xx_tex_samp[2]));
 
    /* Collect and emit CS UBOs */
    {
@@ -6213,11 +6243,16 @@ tu_a5xx_emit_gfx_ubos(struct tu_cs *cs, struct tu_a5xx_cmd_state *st)
       tu_a5xx_emit_ubo_ranges(cs, st->gfx_pipeline->fs_variant,
                               st->gfx_pipeline->fs_binary_bo.iova, 1,
                               ubo_addrs, ubo_sizes, ubo_count);
-      tu_a5xx_emit_storage_images(cs, st, st->gfx_pipeline->fs_variant, true);
-      uint64_t bcolor_base =
-         st->gfx_pipeline->device->global_bo->iova + gb_offset(bcolor_builtin);
-      tu_a5xx_emit_sampled_textures(cs, st, 0, bcolor_base);
-      tu_a5xx_emit_sampled_textures(cs, st, 1, bcolor_base);
+      tu_a5xx_emit_storage_images(cs, st, st->gfx_pipeline->vs_variant, 0);
+      tu_a5xx_emit_storage_images(cs, st, st->gfx_pipeline->fs_variant, 1);
+      uint64_t g_iova = st->gfx_pipeline->device->global_bo->iova;
+      uint64_t bcolor_base = g_iova + gb_offset(bcolor_builtin);
+      tu_a5xx_emit_sampled_textures(cs, st, 0, bcolor_base,
+                                    g_iova + gb_offset(a5xx_tex_const[0]),
+                                    g_iova + gb_offset(a5xx_tex_samp[0]));
+      tu_a5xx_emit_sampled_textures(cs, st, 1, bcolor_base,
+                                    g_iova + gb_offset(a5xx_tex_const[1]),
+                                    g_iova + gb_offset(a5xx_tex_samp[1]));
    }
 }
 
@@ -9975,6 +10010,8 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->AllocateDescriptorSets = tu_a5xx_AllocateDescriptorSets;
    dispatch_table->FreeDescriptorSets = tu_a5xx_FreeDescriptorSets;
    dispatch_table->UpdateDescriptorSets = tu_a5xx_UpdateDescriptorSets;
+   dispatch_table->CreateDescriptorUpdateTemplate = vk_common_CreateDescriptorUpdateTemplate;
+   dispatch_table->DestroyDescriptorUpdateTemplate = vk_common_DestroyDescriptorUpdateTemplate;
    dispatch_table->UpdateDescriptorSetWithTemplate = tu_a5xx_UpdateDescriptorSetWithTemplate;
    dispatch_table->CreateComputePipelines = tu_a5xx_CreateComputePipelines;
    dispatch_table->CreateGraphicsPipelines = tu_a5xx_CreateGraphicsPipelines;

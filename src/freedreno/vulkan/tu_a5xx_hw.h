@@ -323,7 +323,7 @@ bool tu_a5xx_hw_vk_to_tex_fmt(uint32_t vk_format, uint32_t *out_fmt,
 unsigned tu_a5xx_hw_emit_storage_image(uint32_t *out,
                                        uint32_t ssbo_slot,
                                        uint32_t tex_slot,
-                                       bool is_fs,
+                                       uint32_t stage,
                                        uint32_t vk_format,
                                        uint32_t width,
                                        uint32_t height,
@@ -395,6 +395,8 @@ unsigned tu_a5xx_hw_emit_sampled_image(uint32_t *out, uint32_t stage, uint32_t s
 
 /* Set TPL1_{VS,FS,CS}_TEX_COUNT (stage: 0=VS, 1=FS, 2=CS). */
 unsigned tu_a5xx_hw_emit_tex_count(uint32_t *out, uint32_t stage, uint32_t count);
+unsigned tu_a5xx_hw_emit_tex_table_ptrs(uint32_t *out, uint32_t stage,
+                                        uint64_t const_iova, uint64_t samp_iova);
 
 /* GMEM (tile-based rendering) helpers for single-color + optional depth. */
 struct tu_a5xx_vsc_pipe {

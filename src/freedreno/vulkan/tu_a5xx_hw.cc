@@ -2412,7 +2412,7 @@ extern "C" unsigned
 tu_a5xx_hw_emit_storage_image(uint32_t *out,
                               uint32_t ssbo_slot,
                               uint32_t tex_slot,
-                              bool is_fs,
+                              uint32_t stage,
                               uint32_t vk_format,
                               uint32_t width,
                               uint32_t height,
@@ -2452,8 +2452,9 @@ tu_a5xx_hw_emit_storage_image(uint32_t *out,
    default: break;
    }
 
-   enum a4xx_state_block texsb = is_fs ? SB4_FS_TEX : SB4_CS_TEX;
-   enum a4xx_state_block imgsb = is_fs ? SB4_SSBO : SB4_CS_SSBO;
+   enum a4xx_state_block texsb = (stage == 0) ? SB4_VS_TEX :
+                                 (stage == 1) ? SB4_FS_TEX : SB4_CS_TEX;
+   enum a4xx_state_block imgsb = (stage == 2) ? SB4_CS_SSBO : SB4_SSBO;
    uint32_t aligned_array_pitch = (array_pitch + 4095u) & ~4095u;
 
    bool is_buf = (height == 0 && depth == 0 && !is_3d);
@@ -2990,6 +2991,27 @@ tu_a5xx_hw_emit_tex_count(uint32_t *out, uint32_t stage, uint32_t count)
                                  REG_A5XX_TPL1_CS_TEX_COUNT;
    emit_pkt4(&p, reg, 1);
    *p++ = count;
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_tex_table_ptrs(uint32_t *out, uint32_t stage,
+                               uint64_t const_iova, uint64_t samp_iova)
+{
+   uint32_t *p = out;
+   uint32_t con_reg = (stage == 0) ? REG_A5XX_TPL1_VS_TEX_CONST :
+                      (stage == 1) ? REG_A5XX_TPL1_FS_TEX_CONST :
+                                     REG_A5XX_TPL1_CS_TEX_CONST;
+   uint32_t samp_reg = (stage == 0) ? REG_A5XX_TPL1_VS_TEX_SAMP :
+                       (stage == 1) ? REG_A5XX_TPL1_FS_TEX_SAMP :
+                                      REG_A5XX_TPL1_CS_TEX_SAMP;
+   emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+   emit_pkt4(&p, con_reg, 2);
+   *p++ = (uint32_t)(const_iova & 0xffffffffu);
+   *p++ = (uint32_t)(const_iova >> 32);
+   emit_pkt4(&p, samp_reg, 2);
+   *p++ = (uint32_t)(samp_iova & 0xffffffffu);
+   *p++ = (uint32_t)(samp_iova >> 32);
    return (unsigned)(p - out);
 }
 
