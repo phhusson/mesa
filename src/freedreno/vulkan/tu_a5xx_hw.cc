@@ -1829,8 +1829,8 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
       uint32_t tessx = prog->ds_tessx_regid & 0xffu;
       uint32_t tessy = prog->ds_tessy_regid & 0xffu;
       *p++ = (hs_rel_patchid) | (hs_header << 8); /* VFD_CONTROL_2 */
-      *p++ = (ds_primid) |
-             A5XX_VFD_CONTROL_3_REGID_PATCHID(ds_rel_patchid) |
+      *p++ = (ds_rel_patchid) |
+             A5XX_VFD_CONTROL_3_REGID_PATCHID(ds_primid) |
              A5XX_VFD_CONTROL_3_REGID_TESSX(tessx) |
              A5XX_VFD_CONTROL_3_REGID_TESSY(tessy); /* VFD_CONTROL_3 */
    } else {
@@ -2077,7 +2077,8 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
          uint32_t ds_stride = prog->ds_max_loc ? prog->ds_max_loc : 1u;
          emit_pkt4(&p, REG_A5XX_PC_PRIMITIVE_CNTL, 1);
          *p++ = A5XX_PC_PRIMITIVE_CNTL_STRIDE_IN_VPC(ds_stride) |
-                (prog->primitive_restart ? A5XX_PC_PRIMITIVE_CNTL_PRIMITIVE_RESTART : 0u);
+                (prog->primitive_restart ? A5XX_PC_PRIMITIVE_CNTL_PRIMITIVE_RESTART : 0u) |
+                (prog->ds_primid_regid != (63u << 2) ? A5XX_PC_PRIMITIVE_CNTL_COUNT_PRIMITIVES : 0u);
          emit_pkt4(&p, REG_A5XX_VPC_CNTL_0, 1);
          *p++ = A5XX_VPC_CNTL_0_STRIDE_IN_VPC(ds_stride) |
                 ((prog->fs_total_in > 0 || prog->so_enable) ? A5XX_VPC_CNTL_0_VARYING : 0) |
