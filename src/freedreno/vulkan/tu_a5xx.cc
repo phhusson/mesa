@@ -44,6 +44,7 @@ tu_a5xx_get_device_extensions(const struct tu_physical_device *device,
       .KHR_timeline_semaphore = true,
       .EXT_extended_dynamic_state = true,
       .EXT_extended_dynamic_state2 = true,
+      .EXT_extended_dynamic_state3 = true,
       .EXT_external_memory_dma_buf = true,
       .EXT_host_query_reset = true,
       .EXT_pipeline_creation_cache_control = true,
@@ -89,6 +90,15 @@ tu_a5xx_get_features(struct tu_physical_device *pdevice,
    features->synchronization2 = true;
    features->extendedDynamicState = true;
    features->extendedDynamicState2 = true;
+   features->extendedDynamicState2LogicOp = true;
+   features->extendedDynamicState3PolygonMode = true;
+   features->extendedDynamicState3SampleMask = true;
+   features->extendedDynamicState3AlphaToCoverageEnable = true;
+   features->extendedDynamicState3AlphaToOneEnable = true;
+   features->extendedDynamicState3ColorBlendEnable = true;
+   features->extendedDynamicState3ColorBlendEquation = true;
+   features->extendedDynamicState3ColorWriteMask = true;
+   features->extendedDynamicState3LogicOpEnable = true;
    features->nullDescriptor = true;
 }
 
@@ -5784,6 +5794,125 @@ tu_a5xx_CmdSetPrimitiveRestartEnable(VkCommandBuffer commandBuffer, VkBool32 ena
 }
 
 static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetLogicOpEXT(VkCommandBuffer commandBuffer, VkLogicOp logicOp)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   st->has_dyn_logic_op = true;
+   st->logic_op = (uint32_t)logicOp;
+   st->gfx_dirty = true;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetLogicOpEnableEXT(VkCommandBuffer commandBuffer, VkBool32 enable)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   st->has_dyn_logic_op_enable = true;
+   st->logic_op_enable = !!enable;
+   st->gfx_dirty = true;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetPolygonModeEXT(VkCommandBuffer commandBuffer,
+                             VkPolygonMode polygonMode)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   st->has_dyn_polygon_mode = true;
+   st->polygon_mode = (uint32_t)polygonMode;
+   st->gfx_dirty = true;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetSampleMaskEXT(VkCommandBuffer commandBuffer,
+                            VkSampleCountFlagBits samples,
+                            const VkSampleMask *pSampleMask)
+{
+   (void)samples;
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   st->has_dyn_sample_mask = true;
+   st->sample_mask = pSampleMask ? pSampleMask[0] : 0xffffffffu;
+   st->gfx_dirty = true;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetAlphaToCoverageEnableEXT(VkCommandBuffer commandBuffer,
+                                       VkBool32 enable)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   st->has_dyn_alpha_to_coverage = true;
+   st->alpha_to_coverage = !!enable;
+   st->gfx_dirty = true;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetAlphaToOneEnableEXT(VkCommandBuffer commandBuffer,
+                                  VkBool32 enable)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   st->has_dyn_alpha_to_one = true;
+   st->alpha_to_one = !!enable;
+   st->gfx_dirty = true;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetColorBlendEnableEXT(VkCommandBuffer commandBuffer,
+                                  uint32_t firstAttachment,
+                                  uint32_t attachmentCount,
+                                  const VkBool32 *pColorBlendEnables)
+{
+   if (firstAttachment == 0 && attachmentCount > 0 && pColorBlendEnables) {
+      struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+      st->has_dyn_blend_enable = true;
+      st->blend_enable = !!pColorBlendEnables[0];
+      st->gfx_dirty = true;
+   }
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetColorBlendEquationEXT(VkCommandBuffer commandBuffer,
+                                    uint32_t firstAttachment,
+                                    uint32_t attachmentCount,
+                                    const VkColorBlendEquationEXT *pColorBlendEquations)
+{
+   if (firstAttachment == 0 && attachmentCount > 0 && pColorBlendEquations) {
+      struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+      st->has_dyn_blend_eq = true;
+      st->blend_src_c = (uint32_t)pColorBlendEquations[0].srcColorBlendFactor;
+      st->blend_dst_c = (uint32_t)pColorBlendEquations[0].dstColorBlendFactor;
+      st->blend_op_c = (uint32_t)pColorBlendEquations[0].colorBlendOp;
+      st->blend_src_a = (uint32_t)pColorBlendEquations[0].srcAlphaBlendFactor;
+      st->blend_dst_a = (uint32_t)pColorBlendEquations[0].dstAlphaBlendFactor;
+      st->blend_op_a = (uint32_t)pColorBlendEquations[0].alphaBlendOp;
+      st->gfx_dirty = true;
+   }
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetColorWriteMaskEXT(VkCommandBuffer commandBuffer,
+                                uint32_t firstAttachment,
+                                uint32_t attachmentCount,
+                                const VkColorComponentFlags *pColorWriteMasks)
+{
+   if (!pColorWriteMasks || attachmentCount == 0)
+      return;
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   if (!st->has_dyn_color_write_mask) {
+      st->has_dyn_color_write_mask = true;
+      st->mrt_write_masks = st->gfx_pipeline ? st->gfx_pipeline->mrt_write_masks : 0xffffffffu;
+      st->color_write_mask = st->gfx_pipeline ? st->gfx_pipeline->color_write_mask : 0xfu;
+   }
+   for (uint32_t i = 0; i < attachmentCount; i++) {
+      uint32_t a = firstAttachment + i;
+      if (a >= 8u)
+         break;
+      uint32_t m = (uint32_t)pColorWriteMasks[i] & 0xfu;
+      st->mrt_write_masks = (st->mrt_write_masks & ~(0xfu << (a * 4u))) | (m << (a * 4u));
+      if (a == 0)
+         st->color_write_mask = m;
+   }
+   st->gfx_dirty = true;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdBindIndexBuffer(VkCommandBuffer commandBuffer,
                            VkBuffer buffer,
                            VkDeviceSize offset,
@@ -6019,7 +6148,7 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
          st->has_dyn_front_face ? st->front_cw : pipe->front_cw,
          pipe->line_width,
          st->has_dyn_depth_bias_enable ? st->depth_bias_enable : pipe->depth_bias_enable,
-         pipe->polygon_mode);
+         st->has_dyn_polygon_mode ? st->polygon_mode : pipe->polygon_mode);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_depth_bias(
          tmp,
@@ -6034,22 +6163,35 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
          st->has_dyn_depth_compare ? st->depth_compare_op : pipe->depth_compare_op);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       tu_a5xx_emit_pipe_stencil(&cmd->cs, st, pipe);
+      uint32_t mrt_masks = st->has_dyn_color_write_mask
+         ? st->mrt_write_masks : pipe->mrt_write_masks;
       uint32_t valid_mrt_masks = 0;
       for (uint32_t mi = 0; mi < 8u; mi++) {
          if (pipe->gfx_hw_prog.color_regid[mi] != (63u << 2))
-            valid_mrt_masks |= ((pipe->mrt_write_masks >> (mi * 4u)) & 0xfu) << (mi * 4u);
+            valid_mrt_masks |= ((mrt_masks >> (mi * 4u)) & 0xfu) << (mi * 4u);
       }
-      ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable && !pipe->logic_op_enable,
-                                       pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
-                                       pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
-                                       pipe->color_write_mask,
-                                       st->has_dyn_blend_constants ? st->blend_constants : pipe->blend_constants,
-                                       pipe->logic_op_enable && !st->mrt0_no_logic_op, pipe->logic_op,
-                                       st->mrt_count,
-                                       valid_mrt_masks,
-                                       pipe->alpha_to_coverage, pipe->alpha_to_one,
-                                       pipe->sample_mask,
-                                       pipe->force_late_z ? (pipe->gfx_hw_prog.fragcoord_compmask ? 3u : 1u) : 0u);
+      bool logic_op_en = st->has_dyn_logic_op_enable
+         ? st->logic_op_enable : pipe->logic_op_enable;
+      bool blend_en = st->has_dyn_blend_enable
+         ? st->blend_enable : pipe->blend_enable;
+      ndw = tu_a5xx_hw_emit_blend_mrt0(
+         tmp, blend_en && !logic_op_en,
+         st->has_dyn_blend_eq ? st->blend_src_c : pipe->blend_src_c,
+         st->has_dyn_blend_eq ? st->blend_dst_c : pipe->blend_dst_c,
+         st->has_dyn_blend_eq ? st->blend_op_c : pipe->blend_op_c,
+         st->has_dyn_blend_eq ? st->blend_src_a : pipe->blend_src_a,
+         st->has_dyn_blend_eq ? st->blend_dst_a : pipe->blend_dst_a,
+         st->has_dyn_blend_eq ? st->blend_op_a : pipe->blend_op_a,
+         st->has_dyn_color_write_mask ? st->color_write_mask : pipe->color_write_mask,
+         st->has_dyn_blend_constants ? st->blend_constants : pipe->blend_constants,
+         logic_op_en && !st->mrt0_no_logic_op,
+         st->has_dyn_logic_op ? st->logic_op : pipe->logic_op,
+         st->mrt_count,
+         valid_mrt_masks,
+         st->has_dyn_alpha_to_coverage ? st->alpha_to_coverage : pipe->alpha_to_coverage,
+         st->has_dyn_alpha_to_one ? st->alpha_to_one : pipe->alpha_to_one,
+         st->has_dyn_sample_mask ? st->sample_mask : pipe->sample_mask,
+         pipe->force_late_z ? (pipe->gfx_hw_prog.fragcoord_compmask ? 3u : 1u) : 0u);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_fs_output_cntl(tmp, st->mrt_count,
                                            pipe->fs_writes_pos, pipe->fs_posz_regid,
@@ -6503,6 +6645,15 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->CmdSetDepthBiasEnable = tu_a5xx_CmdSetDepthBiasEnable;
    dispatch_table->CmdSetRasterizerDiscardEnable = tu_a5xx_CmdSetRasterizerDiscardEnable;
    dispatch_table->CmdSetPrimitiveRestartEnable = tu_a5xx_CmdSetPrimitiveRestartEnable;
+   dispatch_table->CmdSetLogicOpEXT = tu_a5xx_CmdSetLogicOpEXT;
+   dispatch_table->CmdSetLogicOpEnableEXT = tu_a5xx_CmdSetLogicOpEnableEXT;
+   dispatch_table->CmdSetPolygonModeEXT = tu_a5xx_CmdSetPolygonModeEXT;
+   dispatch_table->CmdSetSampleMaskEXT = tu_a5xx_CmdSetSampleMaskEXT;
+   dispatch_table->CmdSetAlphaToCoverageEnableEXT = tu_a5xx_CmdSetAlphaToCoverageEnableEXT;
+   dispatch_table->CmdSetAlphaToOneEnableEXT = tu_a5xx_CmdSetAlphaToOneEnableEXT;
+   dispatch_table->CmdSetColorBlendEnableEXT = tu_a5xx_CmdSetColorBlendEnableEXT;
+   dispatch_table->CmdSetColorBlendEquationEXT = tu_a5xx_CmdSetColorBlendEquationEXT;
+   dispatch_table->CmdSetColorWriteMaskEXT = tu_a5xx_CmdSetColorWriteMaskEXT;
    dispatch_table->CmdBindIndexBuffer = tu_a5xx_CmdBindIndexBuffer;
    dispatch_table->CmdDraw = tu_a5xx_CmdDraw;
    dispatch_table->CmdDrawIndexed = tu_a5xx_CmdDrawIndexed;
