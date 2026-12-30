@@ -496,6 +496,8 @@ struct tu_a5xx_device_state {
 
    struct tu_bo *staging_bo;
    uint64_t staging_size;
+
+   struct tu_bo *cond_bo;
 };
 
 static inline struct tu_a5xx_device_state *

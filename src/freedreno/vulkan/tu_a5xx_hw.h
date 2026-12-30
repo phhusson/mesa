@@ -101,6 +101,9 @@ unsigned tu_a5xx_hw_emit_mem_to_mem(uint32_t *out, uint64_t dst_addr,
 
 /* Returns number of dwords written into out for CP_WAIT_FOR_IDLE. */
 unsigned tu_a5xx_hw_emit_wfi(uint32_t *out);
+unsigned tu_a5xx_hw_emit_cond_write_lt(uint32_t *out, uint64_t poll_addr,
+                                       uint32_t ref, uint64_t write_addr,
+                                       uint32_t write_data);
 
 /* Returns number of dwords written into out for CACHE_FLUSH_TS + WFI. */
 unsigned tu_a5xx_hw_emit_cache_flush_ts(uint32_t *out, uint64_t ts_addr,

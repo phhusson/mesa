@@ -194,6 +194,26 @@ tu_a5xx_hw_emit_wfi(uint32_t *out)
 }
 
 extern "C" unsigned
+tu_a5xx_hw_emit_cond_write_lt(uint32_t *out, uint64_t poll_addr,
+                              uint32_t ref, uint64_t write_addr,
+                              uint32_t write_data)
+{
+   uint32_t *p = out;
+   emit_pkt7(&p, CP_COND_WRITE5, 8);
+   *p++ = CP_COND_WRITE5_0_FUNCTION(WRITE_LT) |
+          CP_COND_WRITE5_0_POLL(POLL_MEMORY) |
+          CP_COND_WRITE5_0_WRITE_MEMORY;
+   *p++ = (uint32_t)(poll_addr & 0xffffffffu);
+   *p++ = (uint32_t)(poll_addr >> 32);
+   *p++ = ref;
+   *p++ = 0xffffffffu;
+   *p++ = (uint32_t)(write_addr & 0xffffffffu);
+   *p++ = (uint32_t)(write_addr >> 32);
+   *p++ = write_data;
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
 tu_a5xx_hw_emit_ccu_invalidate(uint32_t *out)
 {
    uint32_t *p = out;

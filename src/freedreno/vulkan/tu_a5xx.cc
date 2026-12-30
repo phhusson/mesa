@@ -32,6 +32,7 @@ tu_a5xx_get_device_extensions(const struct tu_physical_device *device,
       .KHR_create_renderpass2 = true,
       .KHR_dedicated_allocation = true,
       .KHR_depth_stencil_resolve = true,
+      .KHR_draw_indirect_count = true,
       .KHR_driver_properties = true,
       .KHR_dynamic_rendering = true,
       .KHR_external_memory = true,
@@ -118,6 +119,7 @@ tu_a5xx_get_features(struct tu_physical_device *pdevice,
    features->hostQueryReset = true;
 
    /* Vulkan 1.2 */
+   features->drawIndirectCount = true;
    features->samplerMirrorClampToEdge = true;
    features->timelineSemaphore = true;
    features->bufferDeviceAddress = true;
@@ -6772,6 +6774,141 @@ tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
    }
 }
 
+static uint64_t
+tu_a5xx_ensure_cond_bo(struct tu_device *device)
+{
+   struct tu_a5xx_device_state *ds = tu_a5xx_dev_state(device);
+   if (!ds->cond_bo) {
+      if (tu_bo_init_new(device, NULL, &ds->cond_bo, 4096u,
+                         (enum tu_bo_alloc_flags)TU_BO_ALLOC_INTERNAL_RESOURCE,
+                         "a5xx_cond_exec") != VK_SUCCESS)
+         return 0;
+      if (tu_bo_map(device, ds->cond_bo, NULL) == VK_SUCCESS) {
+         uint32_t *p = (uint32_t *)ds->cond_bo->map;
+         p[0] = 0; /* flag */
+         p[1] = 1; /* constant 1 */
+         p[2] = 0; /* constant 0 */
+      }
+   }
+   return ds->cond_bo->iova;
+}
+
+static void
+tu_a5xx_emit_indirect_draw_one(struct tu_cmd_buffer *cmd,
+                               struct tu_a5xx_cmd_state *st,
+                               struct tu_a5xx_pipeline *pipe,
+                               uint64_t iova,
+                               bool indexed,
+                               uint32_t max_indices,
+                               bool is_u16,
+                               uint64_t count_iova,
+                               uint32_t draw_idx,
+                               uint64_t cond_iova)
+{
+   uint32_t seq = st->indirect_seq++;
+   uint64_t draw_iova = iova;
+   if (cond_iova && count_iova) {
+      /* Copy indirect args to scratch and zero vertex/index + instance counts iff *count < draw_idx + 1 */
+      uint64_t scratch_draw = cond_iova + 64u + (uint64_t)(seq & 15u) * 32u;
+      uint32_t nwords = indexed ? 5u : 4u;
+      uint32_t hdr[128];
+      unsigned hndw = 0;
+      for (uint32_t w = 0; w < nwords; w++)
+         hndw += tu_a5xx_hw_emit_mem_to_mem(hdr + hndw, scratch_draw + w * 4u, iova + w * 4u);
+      hndw += tu_a5xx_hw_emit_cache_flush_ts(hdr + hndw, cmd->device->global_bo->iova, 0);
+      hndw += tu_a5xx_hw_emit_cond_write_lt(hdr + hndw, count_iova, draw_idx + 1u,
+                                            scratch_draw + 0u, 0u);
+      hndw += tu_a5xx_hw_emit_cond_write_lt(hdr + hndw, count_iova, draw_idx + 1u,
+                                            scratch_draw + 4u, 0u);
+      hndw += tu_a5xx_hw_emit_cache_flush_ts(hdr + hndw, cmd->device->global_bo->iova, 0);
+      hndw += tu_a5xx_hw_emit_ccu_invalidate(hdr + hndw); /* CP_WAIT_FOR_ME */
+      tu_a5xx_emit_dwords(&cmd->cs, hdr, hndw);
+      draw_iova = scratch_draw;
+   }
+
+   uint32_t body[128];
+   unsigned bndw = 0;
+   if (pipe->vs_variant && ir3_const_state(pipe->vs_variant)->num_driver_params > 0) {
+      const struct ir3_const_state *cs_info = ir3_const_state(pipe->vs_variant);
+      uint32_t dp_off =
+         cs_info->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4 * 4;
+      uint64_t scratch = cmd->device->global_bo->iova + 2048 +
+                         (uint64_t)(seq & 15u) * 128u;
+      bndw += tu_a5xx_hw_emit_mem_write(body + bndw, scratch + 0, 0, 1);
+      bndw += tu_a5xx_hw_emit_mem_to_mem(body + bndw, scratch + 4, draw_iova + (indexed ? 12u : 8u));
+      bndw += tu_a5xx_hw_emit_mem_to_mem(body + bndw, scratch + 8, draw_iova + (indexed ? 16u : 12u));
+      bndw += tu_a5xx_hw_emit_mem_write(body + bndw, scratch + 12, 0, 1);
+      bndw += tu_a5xx_hw_emit_cache_flush_ts(body + bndw, cmd->device->global_bo->iova, 0);
+      bndw += tu_a5xx_hw_emit_const_bo(body + bndw, 0, dp_off / 4, 1, scratch);
+   }
+   uint32_t topo = st->has_dyn_topology ? st->topology : pipe->topology;
+   if (indexed)
+      bndw += tu_a5xx_hw_emit_draw_indexed_indirect(
+         body + bndw, topo, st->idx_buf_iova, max_indices, is_u16, draw_iova);
+   else
+      bndw += tu_a5xx_hw_emit_draw_indirect(body + bndw, topo, draw_iova);
+   tu_a5xx_emit_dwords(&cmd->cs, body, bndw);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdDrawIndirectCount(VkCommandBuffer commandBuffer,
+                             VkBuffer buffer,
+                             VkDeviceSize offset,
+                             VkBuffer countBuffer,
+                             VkDeviceSize countBufferOffset,
+                             uint32_t maxDrawCount,
+                             uint32_t stride)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_buffer, buf, buffer);
+   VK_FROM_HANDLE(tu_buffer, cbuf, countBuffer);
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
+   if (!st || !st->gfx_pipeline || !buf || !cbuf || maxDrawCount == 0)
+      return;
+   uint64_t cond_iova = tu_a5xx_ensure_cond_bo(cmd->device);
+   if (!cond_iova)
+      return;
+   struct tu_a5xx_pipeline *pipe = st->gfx_pipeline;
+   uint64_t count_iova = cbuf->vk.device_address + countBufferOffset;
+   tu_a5xx_emit_draw_state(cmd, st, pipe);
+   for (uint32_t i = 0; i < maxDrawCount; i++) {
+      uint64_t iova = buf->vk.device_address + offset + (uint64_t)i * stride;
+      tu_a5xx_emit_indirect_draw_one(cmd, st, pipe, iova, false, 0, false,
+                                     count_iova, i, cond_iova);
+   }
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdDrawIndexedIndirectCount(VkCommandBuffer commandBuffer,
+                                    VkBuffer buffer,
+                                    VkDeviceSize offset,
+                                    VkBuffer countBuffer,
+                                    VkDeviceSize countBufferOffset,
+                                    uint32_t maxDrawCount,
+                                    uint32_t stride)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(tu_buffer, buf, buffer);
+   VK_FROM_HANDLE(tu_buffer, cbuf, countBuffer);
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
+   if (!st || !st->gfx_pipeline || !buf || !cbuf || maxDrawCount == 0)
+      return;
+   uint64_t cond_iova = tu_a5xx_ensure_cond_bo(cmd->device);
+   if (!cond_iova)
+      return;
+   struct tu_a5xx_pipeline *pipe = st->gfx_pipeline;
+   uint64_t count_iova = cbuf->vk.device_address + countBufferOffset;
+   bool is_u16 = (st->idx_type == VK_INDEX_TYPE_UINT16);
+   uint32_t elem_sz = is_u16 ? 2u : 4u;
+   uint32_t max_indices = (uint32_t)(st->idx_buf_size / elem_sz);
+   tu_a5xx_emit_draw_state(cmd, st, pipe);
+   for (uint32_t i = 0; i < maxDrawCount; i++) {
+      uint64_t iova = buf->vk.device_address + offset + (uint64_t)i * stride;
+      tu_a5xx_emit_indirect_draw_one(cmd, st, pipe, iova, true, max_indices, is_u16,
+                                     count_iova, i, cond_iova);
+   }
+}
+
 /* -------------------------------------------------------------------------
  * Dispatch & device lifecycle
  * ------------------------------------------------------------------------- */
@@ -6936,6 +7073,8 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->CmdDrawIndexed = tu_a5xx_CmdDrawIndexed;
    dispatch_table->CmdDrawIndirect = tu_a5xx_CmdDrawIndirect;
    dispatch_table->CmdDrawIndexedIndirect = tu_a5xx_CmdDrawIndexedIndirect;
+   dispatch_table->CmdDrawIndirectCount = tu_a5xx_CmdDrawIndirectCount;
+   dispatch_table->CmdDrawIndexedIndirectCount = tu_a5xx_CmdDrawIndexedIndirectCount;
 }
 
 VkResult
@@ -6991,6 +7130,8 @@ tu_a5xx_device_finish(struct tu_device *device)
       tu_bo_finish(device, ds->vsc_pipe_bo);
    if (ds->staging_bo)
       tu_bo_finish(device, ds->staging_bo);
+   if (ds->cond_bo)
+      tu_bo_finish(device, ds->cond_bo);
 
    free(ds);
    device->a5xx_state = NULL;
