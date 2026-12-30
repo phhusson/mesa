@@ -1403,6 +1403,10 @@ tu_a5xx_ensure_fill_pat_cs(struct tu_device *device)
    return true;
 }
 
+static void tu_a5xx_emit_byte_copy_row(struct tu_cmd_buffer *cmd,
+                                       uint64_t sa, uint64_t da,
+                                       uint32_t row_bytes);
+
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdCopyBuffer(VkCommandBuffer commandBuffer,
                       VkBuffer srcBuffer,
@@ -1419,9 +1423,16 @@ tu_a5xx_CmdCopyBuffer(VkCommandBuffer commandBuffer,
    for (uint32_t r = 0; r < regionCount; r++) {
       uint64_t sa = src->vk.device_address + pRegions[r].srcOffset;
       uint64_t da = dst->vk.device_address + pRegions[r].dstOffset;
-      uint64_t sz = pRegions[r].size & ~3ull;
-      if (sz >= 256u && (sa & 3u) == 0u && (da & 3u) == 0u &&
-          tu_a5xx_ensure_memcpy_cs(cmd->device)) {
+      uint64_t raw_sz = pRegions[r].size;
+      if (raw_sz == 0u)
+         continue;
+      if ((sa & 3u) != 0u || (da & 3u) != 0u) {
+         tu_a5xx_emit_byte_copy_row(cmd, sa, da, (uint32_t)raw_sz);
+         continue;
+      }
+      uint64_t sz = raw_sz & ~3ull;
+      uint32_t tail = (uint32_t)(raw_sz & 3ull);
+      if (sz >= 256u && tu_a5xx_ensure_memcpy_cs(cmd->device)) {
          unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
          tu_a5xx_emit_dwords(cs, tmp, ndw);
          ndw = tu_a5xx_hw_emit_cs_program(tmp, &tu_a5xx_memcpy_prog);
@@ -1457,6 +1468,9 @@ tu_a5xx_CmdCopyBuffer(VkCommandBuffer commandBuffer,
             unsigned ndw = tu_a5xx_hw_emit_mem_to_mem(tmp, da + off, sa + off);
             tu_a5xx_emit_dwords(cs, tmp, ndw);
          }
+      }
+      if (tail > 0u) {
+         tu_a5xx_emit_byte_copy_row(cmd, sa + sz, da + sz, tail);
       }
    }
 
