@@ -378,18 +378,21 @@ emit_intrinsic_atomic_image(struct ir3_context *ctx, nir_intrinsic_instr *intr)
     * src1 is coords
     * src2 is 64b byte offset
     */
+   bool raw_buf_atomic = ctx->compiler->gen == 5 &&
+                         nir_intrinsic_image_dim(intr) == GLSL_SAMPLER_DIM_BUF;
    src0 = ir3_get_src(ctx, &intr->src[3])[0];
-   src1 = ir3_create_collect(b, coords, ncoords);
-   src2 = get_image_offset(ctx, intr, coords, ctx->compiler->gen == 4);
+   src1 = raw_buf_atomic ? coords[0] : ir3_create_collect(b, coords, ncoords);
+   src2 = get_image_offset(ctx, intr, coords,
+                           ctx->compiler->gen == 4 || raw_buf_atomic);
 
    if (op == nir_atomic_op_cmpxchg)
       src0 = ir3_collect(b, ir3_get_src(ctx, &intr->src[4])[0], src0);
 
    atomic = emit_atomic(b, op, image, src0, src1, src2);
    atomic->cat6.iim_val = 1;
-   atomic->cat6.d = ncoords;
+   atomic->cat6.d = raw_buf_atomic ? 4 : ncoords;
    atomic->cat6.type = ir3_get_type_for_image_intrinsic(intr);
-   atomic->cat6.typed = ctx->compiler->gen == 5;
+   atomic->cat6.typed = ctx->compiler->gen == 5 && !raw_buf_atomic;
    atomic->barrier_class = IR3_BARRIER_IMAGE_W;
    atomic->barrier_conflict = IR3_BARRIER_IMAGE_R | IR3_BARRIER_IMAGE_W;
 
