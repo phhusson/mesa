@@ -3494,10 +3494,26 @@ tu_a5xx_CreateRenderPass(VkDevice _device,
          rp->attachment_count * sizeof(VkAttachmentLoadOp), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
       rp->stencil_load_ops = (VkAttachmentLoadOp *)vk_zalloc2(&device->vk.alloc, pAllocator,
          rp->attachment_count * sizeof(VkAttachmentLoadOp), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+      if (!rp->formats || !rp->load_ops || !rp->stencil_load_ops) {
+         vk_free2(&device->vk.alloc, pAllocator, rp->formats);
+         vk_free2(&device->vk.alloc, pAllocator, rp->load_ops);
+         vk_free2(&device->vk.alloc, pAllocator, rp->stencil_load_ops);
+         vk_object_base_finish(&rp->base);
+         vk_free2(&device->vk.alloc, pAllocator, rp);
+         return VK_ERROR_OUT_OF_HOST_MEMORY;
+      }
    }
    if (rp->subpass_count) {
       rp->subpasses = (decltype(rp->subpasses))vk_zalloc2(&device->vk.alloc, pAllocator,
          rp->subpass_count * sizeof(*rp->subpasses), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+      if (!rp->subpasses) {
+         vk_free2(&device->vk.alloc, pAllocator, rp->formats);
+         vk_free2(&device->vk.alloc, pAllocator, rp->load_ops);
+         vk_free2(&device->vk.alloc, pAllocator, rp->stencil_load_ops);
+         vk_object_base_finish(&rp->base);
+         vk_free2(&device->vk.alloc, pAllocator, rp);
+         return VK_ERROR_OUT_OF_HOST_MEMORY;
+      }
    }
    for (uint32_t i = 0; i < rp->attachment_count; i++) {
       rp->formats[i] = pCreateInfo->pAttachments[i].format;
@@ -5496,10 +5512,26 @@ tu_a5xx_CreateRenderPass2(VkDevice _device,
          rp->attachment_count * sizeof(VkAttachmentLoadOp), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
       rp->stencil_load_ops = (VkAttachmentLoadOp *)vk_zalloc2(&device->vk.alloc, pAllocator,
          rp->attachment_count * sizeof(VkAttachmentLoadOp), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+      if (!rp->formats || !rp->load_ops || !rp->stencil_load_ops) {
+         vk_free2(&device->vk.alloc, pAllocator, rp->formats);
+         vk_free2(&device->vk.alloc, pAllocator, rp->load_ops);
+         vk_free2(&device->vk.alloc, pAllocator, rp->stencil_load_ops);
+         vk_object_base_finish(&rp->base);
+         vk_free2(&device->vk.alloc, pAllocator, rp);
+         return VK_ERROR_OUT_OF_HOST_MEMORY;
+      }
    }
    if (rp->subpass_count) {
       rp->subpasses = (decltype(rp->subpasses))vk_zalloc2(&device->vk.alloc, pAllocator,
          rp->subpass_count * sizeof(*rp->subpasses), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+      if (!rp->subpasses) {
+         vk_free2(&device->vk.alloc, pAllocator, rp->formats);
+         vk_free2(&device->vk.alloc, pAllocator, rp->load_ops);
+         vk_free2(&device->vk.alloc, pAllocator, rp->stencil_load_ops);
+         vk_object_base_finish(&rp->base);
+         vk_free2(&device->vk.alloc, pAllocator, rp);
+         return VK_ERROR_OUT_OF_HOST_MEMORY;
+      }
    }
    for (uint32_t i = 0; i < rp->attachment_count; i++) {
       rp->formats[i] = pCreateInfo->pAttachments[i].format;
