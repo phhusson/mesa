@@ -465,8 +465,15 @@ tu_a5xx_compile_internal_cs(struct tu_device *device,
                             struct tu_a5xx_cs_cache_entry *out);
 bool
 tu_a5xx_ensure_memcpy_cs(struct tu_device *device);
-void
-tu_a5xx_emit_dwords(struct tu_cs *cs, const uint32_t *dw, unsigned ndw);
+static inline void
+tu_a5xx_emit_dwords(struct tu_cs *cs, const uint32_t *dw, unsigned ndw)
+{
+   if (ndw == 0)
+      return;
+   tu_cs_reserve_space(cs, ndw);
+   memcpy(cs->cur, dw, ndw * sizeof(uint32_t));
+   cs->cur += ndw;
+}
 void
 tu_a5xx_emit_gfx_immediates(struct tu_cs *cs,
                             const struct ir3_shader_variant *v, bool is_fs);

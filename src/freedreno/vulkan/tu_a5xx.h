@@ -10,6 +10,7 @@
 
 struct tu_physical_device;
 struct tu_device;
+struct tu_cmd_buffer;
 struct vk_device_extension_table;
 struct vk_features;
 struct vk_properties;
@@ -30,5 +31,6 @@ void tu_a5xx_emit_preamble(struct tu_device *device, struct tu_cs *cs);
 
 VkResult tu_a5xx_device_init(struct tu_device *device);
 void tu_a5xx_device_finish(struct tu_device *device);
+void tu_a5xx_cmd_buffer_finish(struct tu_cmd_buffer *cmd);
 
 #endif /* TU_A5XX_H */

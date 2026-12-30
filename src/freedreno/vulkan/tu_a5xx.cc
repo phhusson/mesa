@@ -5,29 +5,15 @@
 
 #include "tu_a5xx_internal.h"
 
-static simple_mtx_t tu_a5xx_state_mtx = SIMPLE_MTX_INITIALIZER;
-static struct hash_table *tu_a5xx_cmd_states = NULL;
-
 struct tu_a5xx_cmd_state *
 tu_a5xx_get_cmd_state(VkCommandBuffer commandBuffer, bool create)
 {
-   simple_mtx_lock(&tu_a5xx_state_mtx);
-   if (!tu_a5xx_cmd_states) {
-      if (!create) {
-         simple_mtx_unlock(&tu_a5xx_state_mtx);
-         return NULL;
-      }
-      tu_a5xx_cmd_states =
-         _mesa_hash_table_create(NULL, _mesa_hash_pointer, _mesa_key_pointer_equal);
-   }
-   struct hash_entry *entry =
-      _mesa_hash_table_search(tu_a5xx_cmd_states, commandBuffer);
-   struct tu_a5xx_cmd_state *st = entry ? (struct tu_a5xx_cmd_state *)entry->data : NULL;
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   struct tu_a5xx_cmd_state *st = (struct tu_a5xx_cmd_state *)cmd->a5xx_state;
    if (!st && create) {
       st = (struct tu_a5xx_cmd_state *)calloc(1, sizeof(*st));
-      _mesa_hash_table_insert(tu_a5xx_cmd_states, commandBuffer, st);
+      cmd->a5xx_state = st;
    }
-   simple_mtx_unlock(&tu_a5xx_state_mtx);
    return st;
 }
 
@@ -240,14 +226,6 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
  * ------------------------------------------------------------------------- */
 
 void
-tu_a5xx_emit_dwords(struct tu_cs *cs, const uint32_t *dw, unsigned ndw)
-{
-   tu_cs_reserve_space(cs, ndw);
-   for (unsigned i = 0; i < ndw; i++)
-      tu_cs_emit(cs, dw[i]);
-}
-
-void
 tu_a5xx_emit_preamble(struct tu_device *device, struct tu_cs *cs)
 {
    uint32_t tmp[96];
@@ -255,28 +233,30 @@ tu_a5xx_emit_preamble(struct tu_device *device, struct tu_cs *cs)
    tu_a5xx_emit_dwords(cs, tmp, ndw);
 }
 
+void
+tu_a5xx_cmd_buffer_finish(struct tu_cmd_buffer *cmd)
+{
+   struct tu_a5xx_cmd_state *st = (struct tu_a5xx_cmd_state *)cmd->a5xx_state;
+   if (!st)
+      return;
+   if (st->gmem_active) {
+      tu_cs_finish(&st->gmem_rp_cs);
+      st->gmem_active = false;
+   }
+   for (uint32_t i = 0; i < st->deferred_clear_count; i++) {
+      free(st->deferred_clears[i].atts);
+      free(st->deferred_clears[i].rects);
+   }
+   free(st->deferred_clears);
+   free(st);
+   cmd->a5xx_state = NULL;
+}
+
 static void
 tu_a5xx_clear_cmd_state(VkCommandBuffer commandBuffer)
 {
-   simple_mtx_lock(&tu_a5xx_state_mtx);
-   if (tu_a5xx_cmd_states) {
-      struct hash_entry *e = _mesa_hash_table_search(tu_a5xx_cmd_states, commandBuffer);
-      if (e) {
-         struct tu_a5xx_cmd_state *st = (struct tu_a5xx_cmd_state *)e->data;
-         if (st->gmem_active) {
-            tu_cs_finish(&st->gmem_rp_cs);
-            st->gmem_active = false;
-         }
-         for (uint32_t i = 0; i < st->deferred_clear_count; i++) {
-            free(st->deferred_clears[i].atts);
-            free(st->deferred_clears[i].rects);
-         }
-         free(st->deferred_clears);
-         free(st);
-         _mesa_hash_table_remove(tu_a5xx_cmd_states, e);
-      }
-   }
-   simple_mtx_unlock(&tu_a5xx_state_mtx);
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   tu_a5xx_cmd_buffer_finish(cmd);
 }
 
 static PFN_vkBeginCommandBuffer tu_a5xx_orig_BeginCommandBuffer = NULL;
@@ -2101,7 +2081,6 @@ tu_a5xx_emit_storage_images(struct tu_cs *cs,
    }
 }
 
-static simple_mtx_t tu_a5xx_compile_mtx = SIMPLE_MTX_INITIALIZER;
 
 static VkResult
 tu_a5xx_CreateComputePipelines_locked(VkDevice _device,
@@ -6175,10 +6154,11 @@ tu_a5xx_CreateComputePipelines(VkDevice _device,
                                const VkAllocationCallbacks *pAllocator,
                                VkPipeline *pPipelines)
 {
-   simple_mtx_lock(&tu_a5xx_compile_mtx);
+   VK_FROM_HANDLE(tu_device, device, _device);
+   mtx_lock(&device->pipeline_mutex);
    VkResult res = tu_a5xx_CreateComputePipelines_locked(
       _device, pipelineCache, count, pCreateInfos, pAllocator, pPipelines);
-   simple_mtx_unlock(&tu_a5xx_compile_mtx);
+   mtx_unlock(&device->pipeline_mutex);
    return res;
 }
 
@@ -6190,10 +6170,11 @@ tu_a5xx_CreateGraphicsPipelines(VkDevice _device,
                                 const VkAllocationCallbacks *pAllocator,
                                 VkPipeline *pPipelines)
 {
-   simple_mtx_lock(&tu_a5xx_compile_mtx);
+   VK_FROM_HANDLE(tu_device, device, _device);
+   mtx_lock(&device->pipeline_mutex);
    VkResult res = tu_a5xx_CreateGraphicsPipelines_locked(
       _device, pipelineCache, count, pCreateInfos, pAllocator, pPipelines);
-   simple_mtx_unlock(&tu_a5xx_compile_mtx);
+   mtx_unlock(&device->pipeline_mutex);
    return res;
 }
 

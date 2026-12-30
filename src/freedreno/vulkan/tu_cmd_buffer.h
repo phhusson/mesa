@@ -737,6 +737,7 @@ struct tu_cmd_buffer
    bool inherited_occlusion_query;
 
    struct tu_cmd_state state;
+   void *a5xx_state;
    uint32_t queue_family_index;
 
    /* For TU_DEBUG_START(CHECK_CMD_BUFFER_STATUS) functionality. */
