@@ -3281,11 +3281,35 @@ tu_a5xx_GetImageSubresourceLayout(VkDevice _device,
 {
    VK_FROM_HANDLE(tu_a5xx_image, img, _image);
    memset(pLayout, 0, sizeof(*pLayout));
-   pLayout->offset = 0;
-   pLayout->size = img->size;
-   pLayout->rowPitch = img->pitch;
-   pLayout->arrayPitch = img->size;
-   pLayout->depthPitch = img->size;
+   uint32_t lvl = pSubresource ? MIN2(pSubresource->mipLevel, img->mip_levels - 1u) : 0u;
+   uint32_t layer = pSubresource ? pSubresource->arrayLayer : 0u;
+   if (pSubresource && (pSubresource->aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) &&
+       img->has_separate_stencil) {
+      pLayout->offset = (uint64_t)img->stencil_offset + img->stencil_mip_offset[lvl] +
+                        (uint64_t)layer * img->stencil_layer_size;
+      pLayout->size = img->stencil_layer_size ? img->stencil_layer_size : img->stencil_size;
+      pLayout->rowPitch = img->stencil_pitch;
+      pLayout->arrayPitch = img->stencil_layer_size;
+      pLayout->depthPitch = img->stencil_layer_size;
+      return;
+   }
+   uint32_t pitch = img->mip_pitch[lvl] ? img->mip_pitch[lvl] : img->pitch;
+   uint64_t slice_sz = img->mip_slice_size[lvl] ? img->mip_slice_size[lvl] : img->size;
+   uint64_t layer_sz = img->layer_size ? img->layer_size : img->size;
+   pLayout->offset = (uint64_t)img->mip_offset[lvl] + (uint64_t)layer * layer_sz;
+   pLayout->rowPitch = pitch;
+   pLayout->arrayPitch = layer_sz;
+   pLayout->depthPitch = img->is_3d ? slice_sz : layer_sz;
+   if (img->is_3d) {
+      uint32_t md = MAX2(1u, img->depth >> lvl);
+      pLayout->size = slice_sz * md;
+   } else if (img->mip_levels > 1u) {
+      pLayout->size = slice_sz;
+   } else {
+      pLayout->size = layer_sz;
+   }
+   if (pLayout->offset + pLayout->size > img->size)
+      pLayout->size = (pLayout->offset < img->size) ? (img->size - pLayout->offset) : 0u;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL
