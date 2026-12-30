@@ -80,7 +80,8 @@ struct tu_a5xx_gfx_prog {
 };
 
 /* Returns number of dwords written into out. Max 64 dwords. */
-unsigned tu_a5xx_hw_emit_preamble(uint32_t *out, uint32_t highest_bank_bit);
+unsigned tu_a5xx_hw_emit_preamble(uint32_t *out, uint32_t gpu_id,
+                                  uint32_t highest_bank_bit);
 
 /* Returns number of dwords written into out for a CP_MEM_WRITE chunk.
  * count_dwords must be in [1, 64].

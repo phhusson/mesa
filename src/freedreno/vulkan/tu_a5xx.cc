@@ -40,9 +40,13 @@ tu_a5xx_get_device_extensions(const struct tu_physical_device *device,
 #ifdef TU_USE_WSI_PLATFORM
       .KHR_swapchain = true,
 #endif
+      .KHR_synchronization2 = true,
+      .KHR_timeline_semaphore = true,
       .EXT_external_memory_dma_buf = true,
       .EXT_host_query_reset = true,
       .EXT_pipeline_creation_cache_control = true,
+      .EXT_robustness2 = true,
+      .EXT_scalar_block_layout = true,
    };
 }
 
@@ -76,6 +80,12 @@ tu_a5xx_get_features(struct tu_physical_device *pdevice,
    features->storageBuffer16BitAccess = false;
    features->shaderDrawParameters = true;
    features->hostQueryReset = true;
+
+   /* Vulkan 1.2 / 1.3 & Zink requirements/nice-to-haves */
+   features->timelineSemaphore = true;
+   features->scalarBlockLayout = true;
+   features->synchronization2 = true;
+   features->nullDescriptor = true;
 }
 
 void
@@ -229,7 +239,8 @@ void
 tu_a5xx_emit_preamble(struct tu_device *device, struct tu_cs *cs)
 {
    uint32_t tmp[96];
-   unsigned ndw = tu_a5xx_hw_emit_preamble(tmp, device->physical_device->info->highest_bank_bit);
+   unsigned ndw = tu_a5xx_hw_emit_preamble(tmp, device->physical_device->dev_id.gpu_id,
+                                           device->physical_device->info->highest_bank_bit);
    tu_a5xx_emit_dwords(cs, tmp, ndw);
 }
 
@@ -1467,8 +1478,16 @@ tu_a5xx_UpdateDescriptorSets(VkDevice _device,
             break;
          const VkDescriptorBufferInfo *bi = &wr->pBufferInfo[i];
          VK_FROM_HANDLE(tu_buffer, buf, bi->buffer);
-         if (!buf)
+         if (!buf) {
+            if (is_ubo) {
+               set->ubo_addrs[slot] = 0;
+               set->ubo_sizes[slot] = 0;
+            } else {
+               set->ssbo_addrs[slot] = 0;
+               set->ssbo_sizes[slot] = 0;
+            }
             continue;
+         }
          VkDeviceSize range = bi->range == VK_WHOLE_SIZE
             ? buf->vk.size - bi->offset : bi->range;
          if (is_ubo) {

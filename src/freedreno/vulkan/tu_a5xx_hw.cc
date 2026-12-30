@@ -33,10 +33,16 @@ f2u(float f)
 }
 
 extern "C" unsigned
-tu_a5xx_hw_emit_preamble(uint32_t *out, uint32_t highest_bank_bit)
+tu_a5xx_hw_emit_preamble(uint32_t *out, uint32_t gpu_id,
+                         uint32_t highest_bank_bit)
 {
    uint32_t *p = out;
    uint32_t hbb = highest_bank_bit > 13 ? highest_bank_bit - 13 : 0;
+   bool disable_rb_dp2_cg =
+      (gpu_id == 505 || gpu_id == 506 || gpu_id == 508 ||
+       gpu_id == 509 || gpu_id == 512);
+   bool disable_lm_load_kill = (disable_rb_dp2_cg || gpu_id == 540);
+   uint32_t sp_dbg_eco = (gpu_id == 510 || gpu_id == 530) ? 0x40000800u : 0x00000800u;
 
    emit_pkt4(&p, REG_A5XX_HLSQ_UPDATE_CNTL, 1);
    *p++ = 0xfffff;
@@ -61,9 +67,8 @@ tu_a5xx_hw_emit_preamble(uint32_t *out, uint32_t highest_bank_bit)
    emit_pkt4(&p, REG_A5XX_RB_MODE_CNTL, 1);
    *p++ = 0x00000040 | A5XX_RB_MODE_CNTL_HIGHESTBANKBIT(hbb);
 
-   /* a505 requires RB_DP2 clock gating disabled (BIT(9)) */
    emit_pkt4(&p, REG_A5XX_RB_DBG_ECO_CNTL, 1);
-   *p++ = 0x00100000 | (1u << 9);
+   *p++ = 0x00100000 | (disable_rb_dp2_cg ? (1u << 9) : 0u);
 
    emit_pkt4(&p, REG_A5XX_VFD_MODE_CNTL, 1);
    *p++ = 0x00000000;
@@ -76,7 +81,12 @@ tu_a5xx_hw_emit_preamble(uint32_t *out, uint32_t highest_bank_bit)
           A5XX_SP_MODE_CNTL_CONSTANT_DEMOTION_ENABLE | 0x8;
 
    emit_pkt4(&p, REG_A5XX_SP_DBG_ECO_CNTL, 1);
-   *p++ = 0x00000800;
+   *p++ = sp_dbg_eco;
+
+   if (gpu_id == 540) {
+      emit_pkt4(&p, REG_A5XX_HLSQ_DBG_ECO_CNTL, 1);
+      *p++ = 0x00000000;
+   }
 
    emit_pkt4(&p, REG_A5XX_TPL1_MODE_CNTL, 1);
    /* Bit 4 (0x10): round float array layer coordinate to nearest int per Vulkan. */
@@ -86,9 +96,9 @@ tu_a5xx_hw_emit_preamble(uint32_t *out, uint32_t highest_bank_bit)
    *p++ = 0x00000080;
    *p++ = 0x00000000;
 
-   /* a505 requires lm_load_kill disabled (BIT(23)) */
    emit_pkt4(&p, REG_A5XX_VPC_DBG_ECO_CNTL, 1);
-   *p++ = A5XX_VPC_DBG_ECO_CNTL_ALLFLATOPTDIS | (1u << 23);
+   *p++ = A5XX_VPC_DBG_ECO_CNTL_ALLFLATOPTDIS |
+          (disable_lm_load_kill ? (1u << 23) : 0u);
 
    emit_pkt4(&p, REG_A5XX_HLSQ_MODE_CNTL, 1);
    *p++ = A5XX_HLSQ_MODE_CNTL_SSBO_CONSTS_ENABLE;
