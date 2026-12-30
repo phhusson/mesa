@@ -264,6 +264,8 @@ lower_instr(struct ir3 *ir, struct ir3_block **block, struct ir3_instruction *in
    case OPC_SCAN_CLUSTERS_MACRO:
       break;
    case OPC_READ_FIRST_MACRO:
+      if (ir->compiler->gen < 6)
+         break;
       /* Moves to shared registers read the first active fiber, so we can just
        * turn read_first.macro into a move. However we must still use the macro
        * and lower it late because in ir3_cp we need to distinguish between
@@ -443,6 +445,7 @@ lower_instr(struct ir3 *ir, struct ir3_block **block, struct ir3_instruction *in
          branch_opc = OPC_BALL;
          break;
       case OPC_ELECT_MACRO:
+      case OPC_READ_FIRST_MACRO:
          after_block->reconvergence_point = true;
          branch_opc = OPC_GETONE;
          branch_flags = instr->flags & IR3_INSTR_NEEDS_HELPERS;
@@ -481,6 +484,7 @@ lower_instr(struct ir3 *ir, struct ir3_block **block, struct ir3_instruction *in
       }
 
       case OPC_READ_GETLAST_MACRO:
+      case OPC_READ_FIRST_MACRO:
       case OPC_READ_COND_MACRO: {
          struct ir3_instruction *mov = ir3_instr_create_at(
             ir3_before_terminator(then_block), OPC_MOV, 1, 1);
