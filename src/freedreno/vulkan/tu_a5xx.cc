@@ -42,6 +42,8 @@ tu_a5xx_get_device_extensions(const struct tu_physical_device *device,
 #endif
       .KHR_synchronization2 = true,
       .KHR_timeline_semaphore = true,
+      .EXT_extended_dynamic_state = true,
+      .EXT_extended_dynamic_state2 = true,
       .EXT_external_memory_dma_buf = true,
       .EXT_host_query_reset = true,
       .EXT_pipeline_creation_cache_control = true,
@@ -85,6 +87,8 @@ tu_a5xx_get_features(struct tu_physical_device *pdevice,
    features->timelineSemaphore = true;
    features->scalarBlockLayout = true;
    features->synchronization2 = true;
+   features->extendedDynamicState = true;
+   features->extendedDynamicState2 = true;
    features->nullDescriptor = true;
 }
 
@@ -5388,9 +5392,23 @@ tu_a5xx_emit_pipe_stencil(struct tu_cs *cs,
    if (st->has_dyn_stencil_wmask[1]) sb.write_mask = st->stencil_wmask[1];
    if (st->has_dyn_stencil_ref[0])   sf.reference = st->stencil_ref[0];
    if (st->has_dyn_stencil_ref[1])   sb.reference = st->stencil_ref[1];
+   if (st->has_dyn_stencil_op[0]) {
+      sf.fail_op = st->stencil_fail_op[0];
+      sf.pass_op = st->stencil_pass_op[0];
+      sf.depth_fail_op = st->stencil_depth_fail_op[0];
+      sf.compare_op = st->stencil_compare_op[0];
+   }
+   if (st->has_dyn_stencil_op[1]) {
+      sb.fail_op = st->stencil_fail_op[1];
+      sb.pass_op = st->stencil_pass_op[1];
+      sb.depth_fail_op = st->stencil_depth_fail_op[1];
+      sb.compare_op = st->stencil_compare_op[1];
+   }
+   bool stencil_enable = st->has_dyn_stencil_test
+      ? st->stencil_test_enable : pipe->stencil_test_enable;
    uint32_t tmp[16];
    unsigned ndw = tu_a5xx_hw_emit_stencil_state(
-      tmp, pipe->stencil_test_enable && st->has_stencil, &sf, &sb);
+      tmp, stencil_enable && st->has_stencil, &sf, &sb);
    tu_a5xx_emit_dwords(cs, tmp, ndw);
 }
 
@@ -5600,6 +5618,172 @@ tu_a5xx_CmdBindVertexBuffers(VkCommandBuffer commandBuffer,
 }
 
 static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetCullMode(VkCommandBuffer commandBuffer, VkCullModeFlags cullMode)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   st->has_dyn_cull_mode = true;
+   st->cull_mode = cullMode;
+   st->gfx_dirty = true;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetFrontFace(VkCommandBuffer commandBuffer, VkFrontFace frontFace)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   st->has_dyn_front_face = true;
+   st->front_cw = (frontFace == VK_FRONT_FACE_CLOCKWISE);
+   st->gfx_dirty = true;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetPrimitiveTopology(VkCommandBuffer commandBuffer,
+                                VkPrimitiveTopology primitiveTopology)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   st->has_dyn_topology = true;
+   st->topology = (uint32_t)primitiveTopology;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetViewportWithCount(VkCommandBuffer commandBuffer,
+                                uint32_t viewportCount,
+                                const VkViewport *pViewports)
+{
+   tu_a5xx_CmdSetViewport(commandBuffer, 0, viewportCount, pViewports);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetScissorWithCount(VkCommandBuffer commandBuffer,
+                               uint32_t scissorCount,
+                               const VkRect2D *pScissors)
+{
+   tu_a5xx_CmdSetScissor(commandBuffer, 0, scissorCount, pScissors);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdBindVertexBuffers2(VkCommandBuffer commandBuffer,
+                              uint32_t firstBinding,
+                              uint32_t bindingCount,
+                              const VkBuffer *pBuffers,
+                              const VkDeviceSize *pOffsets,
+                              const VkDeviceSize *pSizes,
+                              const VkDeviceSize *pStrides)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   for (uint32_t i = 0; i < bindingCount; i++) {
+      uint32_t b = firstBinding + i;
+      if (b >= TU_A5XX_MAX_VTX_BINDINGS)
+         break;
+      VK_FROM_HANDLE(tu_buffer, buf, pBuffers[i]);
+      if (buf) {
+         st->vtx_buf_iova[b] = buf->vk.device_address + pOffsets[i];
+         st->vtx_buf_size[b] = (pSizes && pSizes[i] != VK_WHOLE_SIZE)
+            ? pSizes[i] : (buf->vk.size - pOffsets[i]);
+      } else {
+         st->vtx_buf_iova[b] = 0;
+         st->vtx_buf_size[b] = 0;
+      }
+      if (pStrides) {
+         st->has_dyn_vtx_stride[b] = true;
+         st->vtx_buf_stride[b] = (uint32_t)pStrides[i];
+      }
+   }
+   st->vtx_dirty = true;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetDepthTestEnable(VkCommandBuffer commandBuffer, VkBool32 enable)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   st->has_dyn_depth_test = true;
+   st->depth_test_enable = !!enable;
+   st->gfx_dirty = true;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetDepthWriteEnable(VkCommandBuffer commandBuffer, VkBool32 enable)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   st->has_dyn_depth_write = true;
+   st->depth_write_enable = !!enable;
+   st->gfx_dirty = true;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetDepthCompareOp(VkCommandBuffer commandBuffer, VkCompareOp op)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   st->has_dyn_depth_compare = true;
+   st->depth_compare_op = (uint32_t)op;
+   st->gfx_dirty = true;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetDepthBoundsTestEnable(VkCommandBuffer commandBuffer, VkBool32 enable)
+{
+   (void)commandBuffer;
+   (void)enable;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetStencilTestEnable(VkCommandBuffer commandBuffer, VkBool32 enable)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   st->has_dyn_stencil_test = true;
+   st->stencil_test_enable = !!enable;
+   st->gfx_dirty = true;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetStencilOp(VkCommandBuffer commandBuffer,
+                        VkStencilFaceFlags faceMask,
+                        VkStencilOp failOp,
+                        VkStencilOp passOp,
+                        VkStencilOp depthFailOp,
+                        VkCompareOp compareOp)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   if (faceMask & VK_STENCIL_FACE_FRONT_BIT) {
+      st->has_dyn_stencil_op[0] = true;
+      st->stencil_fail_op[0] = (uint32_t)failOp;
+      st->stencil_pass_op[0] = (uint32_t)passOp;
+      st->stencil_depth_fail_op[0] = (uint32_t)depthFailOp;
+      st->stencil_compare_op[0] = (uint32_t)compareOp;
+   }
+   if (faceMask & VK_STENCIL_FACE_BACK_BIT) {
+      st->has_dyn_stencil_op[1] = true;
+      st->stencil_fail_op[1] = (uint32_t)failOp;
+      st->stencil_pass_op[1] = (uint32_t)passOp;
+      st->stencil_depth_fail_op[1] = (uint32_t)depthFailOp;
+      st->stencil_compare_op[1] = (uint32_t)compareOp;
+   }
+   st->gfx_dirty = true;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetDepthBiasEnable(VkCommandBuffer commandBuffer, VkBool32 enable)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   st->has_dyn_depth_bias_enable = true;
+   st->depth_bias_enable = !!enable;
+   st->gfx_dirty = true;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetRasterizerDiscardEnable(VkCommandBuffer commandBuffer, VkBool32 enable)
+{
+   (void)commandBuffer;
+   (void)enable;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetPrimitiveRestartEnable(VkCommandBuffer commandBuffer, VkBool32 enable)
+{
+   (void)commandBuffer;
+   (void)enable;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdBindIndexBuffer(VkCommandBuffer commandBuffer,
                            VkBuffer buffer,
                            VkDeviceSize offset,
@@ -5647,6 +5831,8 @@ tu_a5xx_emit_vfd_if_needed(struct tu_cs *cs,
       }
       if (binding >= TU_A5XX_MAX_VTX_BINDINGS)
          continue;
+      if (st->has_dyn_vtx_stride[binding])
+         stride = st->vtx_buf_stride[binding];
       attrs[cnt].iova = st->vtx_buf_iova[binding] + pipe->vtx_attrs[a].offset;
       attrs[cnt].size = st->vtx_buf_size[binding] > pipe->vtx_attrs[a].offset
          ? (uint32_t)(st->vtx_buf_size[binding] - pipe->vtx_attrs[a].offset)
@@ -5827,9 +6013,13 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
    if (st->gfx_dirty) {
       unsigned ndw = tu_a5xx_hw_emit_gfx_program(tmp, &pipe->gfx_hw_prog);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_raster(tmp, pipe->cull_mode, pipe->front_cw,
-                                   pipe->line_width, pipe->depth_bias_enable,
-                                   pipe->polygon_mode);
+      ndw = tu_a5xx_hw_emit_raster(
+         tmp,
+         st->has_dyn_cull_mode ? st->cull_mode : pipe->cull_mode,
+         st->has_dyn_front_face ? st->front_cw : pipe->front_cw,
+         pipe->line_width,
+         st->has_dyn_depth_bias_enable ? st->depth_bias_enable : pipe->depth_bias_enable,
+         pipe->polygon_mode);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_depth_bias(
          tmp,
@@ -5837,9 +6027,11 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
          st->has_dyn_depth_bias ? st->depth_bias_clamp : pipe->depth_bias_clamp,
          st->has_dyn_depth_bias ? st->depth_bias_slope : pipe->depth_bias_slope);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_depth_state(tmp, pipe->depth_test_enable,
-                                        pipe->depth_write_enable,
-                                        pipe->depth_compare_op);
+      ndw = tu_a5xx_hw_emit_depth_state(
+         tmp,
+         st->has_dyn_depth_test ? st->depth_test_enable : pipe->depth_test_enable,
+         st->has_dyn_depth_write ? st->depth_write_enable : pipe->depth_write_enable,
+         st->has_dyn_depth_compare ? st->depth_compare_op : pipe->depth_compare_op);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       tu_a5xx_emit_pipe_stencil(&cmd->cs, st, pipe);
       uint32_t valid_mrt_masks = 0;
@@ -5895,8 +6087,9 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
    tu_a5xx_emit_vs_driver_params(&cmd->cs, pipe->vs_variant,
                                  firstVertex, firstInstance, false);
 
-   unsigned ndw = tu_a5xx_hw_emit_draw(tmp, pipe->topology, vertexCount,
-                                       instanceCount, firstVertex, firstInstance);
+   unsigned ndw = tu_a5xx_hw_emit_draw(tmp,
+                                       st->has_dyn_topology ? st->topology : pipe->topology,
+                                       vertexCount, instanceCount, firstVertex, firstInstance);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
 
@@ -6058,8 +6251,9 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
       ? (uint32_t)((st->idx_buf_size - (uint64_t)firstIndex * elem_sz) / elem_sz)
       : 0;
    unsigned ndw = tu_a5xx_hw_emit_draw_indexed(
-      tmp, pipe->topology, indexCount, instanceCount,
-      vertexOffset, firstInstance, idx_iova, max_indices, is_u16);
+      tmp, st->has_dyn_topology ? st->topology : pipe->topology,
+      indexCount, instanceCount, vertexOffset, firstInstance,
+      idx_iova, max_indices, is_u16);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
 
@@ -6105,7 +6299,8 @@ tu_a5xx_CmdDrawIndirect(VkCommandBuffer commandBuffer,
             dp_buf, 0, dp_off / 4, 1, scratch);
          tu_a5xx_emit_dwords(&cmd->cs, dp_buf, dndw);
       }
-      unsigned ndw = tu_a5xx_hw_emit_draw_indirect(tmp, pipe->topology, iova);
+      unsigned ndw = tu_a5xx_hw_emit_draw_indirect(
+         tmp, st->has_dyn_topology ? st->topology : pipe->topology, iova);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    }
 }
@@ -6156,7 +6351,8 @@ tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
          tu_a5xx_emit_dwords(&cmd->cs, dp_buf, dndw);
       }
       unsigned ndw = tu_a5xx_hw_emit_draw_indexed_indirect(
-         tmp, pipe->topology, st->idx_buf_iova, max_indices, is_u16, iova);
+         tmp, st->has_dyn_topology ? st->topology : pipe->topology,
+         st->idx_buf_iova, max_indices, is_u16, iova);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    }
 }
@@ -6292,6 +6488,21 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->CmdSetStencilReference = tu_a5xx_CmdSetStencilReference;
    dispatch_table->CmdSetBlendConstants = tu_a5xx_CmdSetBlendConstants;
    dispatch_table->CmdBindVertexBuffers = tu_a5xx_CmdBindVertexBuffers;
+   dispatch_table->CmdBindVertexBuffers2 = tu_a5xx_CmdBindVertexBuffers2;
+   dispatch_table->CmdSetCullMode = tu_a5xx_CmdSetCullMode;
+   dispatch_table->CmdSetFrontFace = tu_a5xx_CmdSetFrontFace;
+   dispatch_table->CmdSetPrimitiveTopology = tu_a5xx_CmdSetPrimitiveTopology;
+   dispatch_table->CmdSetViewportWithCount = tu_a5xx_CmdSetViewportWithCount;
+   dispatch_table->CmdSetScissorWithCount = tu_a5xx_CmdSetScissorWithCount;
+   dispatch_table->CmdSetDepthTestEnable = tu_a5xx_CmdSetDepthTestEnable;
+   dispatch_table->CmdSetDepthWriteEnable = tu_a5xx_CmdSetDepthWriteEnable;
+   dispatch_table->CmdSetDepthCompareOp = tu_a5xx_CmdSetDepthCompareOp;
+   dispatch_table->CmdSetDepthBoundsTestEnable = tu_a5xx_CmdSetDepthBoundsTestEnable;
+   dispatch_table->CmdSetStencilTestEnable = tu_a5xx_CmdSetStencilTestEnable;
+   dispatch_table->CmdSetStencilOp = tu_a5xx_CmdSetStencilOp;
+   dispatch_table->CmdSetDepthBiasEnable = tu_a5xx_CmdSetDepthBiasEnable;
+   dispatch_table->CmdSetRasterizerDiscardEnable = tu_a5xx_CmdSetRasterizerDiscardEnable;
+   dispatch_table->CmdSetPrimitiveRestartEnable = tu_a5xx_CmdSetPrimitiveRestartEnable;
    dispatch_table->CmdBindIndexBuffer = tu_a5xx_CmdBindIndexBuffer;
    dispatch_table->CmdDraw = tu_a5xx_CmdDraw;
    dispatch_table->CmdDrawIndexed = tu_a5xx_CmdDrawIndexed;
