@@ -383,6 +383,14 @@ struct tu_a5xx_cmd_state {
    uint32_t gmem_depth_fmt, gmem_depth_cpp;
    bool gmem_clear_color, gmem_clear_depth;
    uint32_t gmem_clear_rgba, gmem_clear_zs, gmem_clear_zs_mask;
+   /* Deferred CmdClearAttachments for secondary CBs without framebuffer */
+   struct {
+      uint32_t att_count;
+      uint32_t rect_count;
+      VkClearAttachment *atts;
+      VkClearRect *rects;
+   } *deferred_clears;
+   uint32_t deferred_clear_count;
 };
 
 static simple_mtx_t tu_a5xx_state_mtx = SIMPLE_MTX_INITIALIZER;
@@ -643,6 +651,11 @@ tu_a5xx_clear_cmd_state(VkCommandBuffer commandBuffer)
             tu_cs_finish(&st->gmem_rp_cs);
             st->gmem_active = false;
          }
+         for (uint32_t i = 0; i < st->deferred_clear_count; i++) {
+            free(st->deferred_clears[i].atts);
+            free(st->deferred_clears[i].rects);
+         }
+         free(st->deferred_clears);
          free(st);
          _mesa_hash_table_remove(tu_a5xx_cmd_states, e);
       }
@@ -660,6 +673,7 @@ tu_a5xx_BeginCommandBuffer(VkCommandBuffer commandBuffer,
    if (res != VK_SUCCESS)
       return res;
    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   tu_a5xx_clear_cmd_state(commandBuffer);
    if (cmd->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY &&
        pBeginInfo &&
        (pBeginInfo->flags & VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT) &&
@@ -707,6 +721,13 @@ tu_a5xx_BeginCommandBuffer(VkCommandBuffer commandBuffer,
 }
 
 static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
+                            uint32_t attachmentCount,
+                            const VkClearAttachment *pAttachments,
+                            uint32_t rectCount,
+                            const VkClearRect *pRects);
+
+static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdExecuteCommands(VkCommandBuffer commandBuffer,
                            uint32_t commandBufferCount,
                            const VkCommandBuffer *pCommandBuffers)
@@ -721,6 +742,18 @@ tu_a5xx_CmdExecuteCommands(VkCommandBuffer commandBuffer,
          const uint32_t *dw =
             (const uint32_t *)((const uint8_t *)ent->bo->map + ent->offset);
          tu_a5xx_emit_dwords(&cmd->cs, dw, ent->size / 4u);
+      }
+      struct tu_a5xx_cmd_state *sec_st =
+         tu_a5xx_get_cmd_state(pCommandBuffers[i], false);
+      if (sec_st && sec_st->deferred_clear_count) {
+         for (uint32_t c = 0; c < sec_st->deferred_clear_count; c++) {
+            tu_a5xx_CmdClearAttachments(
+               commandBuffer,
+               sec_st->deferred_clears[c].att_count,
+               sec_st->deferred_clears[c].atts,
+               sec_st->deferred_clears[c].rect_count,
+               sec_st->deferred_clears[c].rects);
+         }
       }
    }
 }
@@ -745,7 +778,9 @@ tu_a5xx_EndCommandBuffer(VkCommandBuffer commandBuffer)
    tu_cs_end(&cmd->cs);
    tu_cs_end(&cmd->draw_cs);
    tu_cs_end(&cmd->draw_epilogue_cs);
-   tu_a5xx_clear_cmd_state(commandBuffer);
+   if (!(cmd->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY &&
+         st && st->deferred_clear_count > 0))
+      tu_a5xx_clear_cmd_state(commandBuffer);
    return vk_command_buffer_end(&cmd->vk);
 }
 
@@ -8709,6 +8744,30 @@ tu_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
    struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
+   if ((!st || !st->fb) && cmd->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY &&
+       attachmentCount && rectCount) {
+      st = tu_a5xx_get_cmd_state(commandBuffer, true);
+      auto *arr = (decltype(st->deferred_clears))realloc(
+         st->deferred_clears,
+         (st->deferred_clear_count + 1) * sizeof(*st->deferred_clears));
+      if (arr) {
+         st->deferred_clears = arr;
+         auto *dc = &st->deferred_clears[st->deferred_clear_count];
+         dc->att_count = attachmentCount;
+         dc->rect_count = rectCount;
+         dc->atts = (VkClearAttachment *)malloc(attachmentCount * sizeof(*dc->atts));
+         dc->rects = (VkClearRect *)malloc(rectCount * sizeof(*dc->rects));
+         if (dc->atts && dc->rects) {
+            memcpy(dc->atts, pAttachments, attachmentCount * sizeof(*dc->atts));
+            memcpy(dc->rects, pRects, rectCount * sizeof(*dc->rects));
+            st->deferred_clear_count++;
+         } else {
+            free(dc->atts);
+            free(dc->rects);
+         }
+      }
+      return;
+   }
    if (!st || !st->fb || st->fb->attachment_count == 0)
       return;
    struct tu_a5xx_image *dimg = NULL;
