@@ -443,6 +443,7 @@ tu_a5xx_get_device_extensions(const struct tu_physical_device *device,
       .KHR_swapchain = true,
 #endif
       .EXT_external_memory_dma_buf = true,
+      .EXT_host_query_reset = true,
    };
 }
 
@@ -475,6 +476,7 @@ tu_a5xx_get_features(struct tu_physical_device *pdevice,
    /* Vulkan 1.1 core */
    features->storageBuffer16BitAccess = false;
    features->shaderDrawParameters = true;
+   features->hostQueryReset = true;
 }
 
 void
