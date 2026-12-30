@@ -5348,7 +5348,22 @@ tu_a5xx_resolve_subpass(struct tu_cmd_buffer *cmd,
          .dstOffset = { st->rp_area.offset.x, st->rp_area.offset.y, 0 },
          .extent = { st->rp_area.extent.width, st->rp_area.extent.height, 1 },
       };
+      VkFormat saved_src_fmt = src->format, saved_dst_fmt = dst->format;
+      bool saved_src_bgra = src->is_bgra, saved_dst_bgra = dst->is_bgra;
+      bool saved_src_snorm = src->is_snorm, saved_dst_snorm = dst->is_snorm;
+      src->format = src_iv->format;
+      dst->format = dst_iv->format;
+      src->is_bgra = tu_a5xx_vk_fmt_is_bgra(src_iv->format);
+      dst->is_bgra = tu_a5xx_vk_fmt_is_bgra(dst_iv->format);
+      src->is_snorm = vk_format_is_snorm(src_iv->format);
+      dst->is_snorm = vk_format_is_snorm(dst_iv->format);
       tu_a5xx_emit_msaa_resolve_region(cmd, src, dst, &rg);
+      src->format = saved_src_fmt;
+      dst->format = saved_dst_fmt;
+      src->is_bgra = saved_src_bgra;
+      dst->is_bgra = saved_dst_bgra;
+      src->is_snorm = saved_src_snorm;
+      dst->is_snorm = saved_dst_snorm;
       any = true;
    }
    if (any) {
