@@ -1650,8 +1650,12 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
    *p++ = 0;
 
    /* Pass r0.x (0) as IJ_PERSP_PIXEL when FS reads varyings with bary.f (ei)r63.x */
+   bool any_ij = false;
+   for (unsigned i = 0; i < 6; i++)
+      if (prog->ij_regid[i] != (63u << 2))
+         any_ij = true;
    uint32_t ij0 = prog->ij_regid[0];
-   if (ij0 == (63u << 2) && prog->fs_total_in > 0)
+   if (!any_ij && prog->fs_total_in > 0)
       ij0 = 0;
 
    emit_pkt4(&p, REG_A5XX_HLSQ_CONTROL_0_REG, 5);
@@ -1695,7 +1699,7 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
    *p++ = 0x00000010;
 
    uint32_t ij_cntl = 0;
-   if (prog->ij_regid[0] != (63u << 2) || prog->fs_total_in > 0)
+   if (prog->ij_regid[0] != (63u << 2) || (!any_ij && prog->fs_total_in > 0))
       ij_cntl |= A5XX_GRAS_CNTL_IJ_PERSP_PIXEL;
    if (prog->ij_regid[1] != (63u << 2))
       ij_cntl |= A5XX_GRAS_CNTL_IJ_LINEAR_PIXEL;
