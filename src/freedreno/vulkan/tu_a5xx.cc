@@ -2192,6 +2192,29 @@ tu_a5xx_lower_image_derefs(nir_builder *b, nir_intrinsic_instr *intr,
    }
 
    b->cursor = nir_before_instr(&intr->instr);
+   if (intr->intrinsic == nir_intrinsic_image_deref_store &&
+       nir_intrinsic_format(intr) == PIPE_FORMAT_R8G8B8A8_SNORM) {
+      nir_def *val = intr->src[3].ssa;
+      nir_def *packed = nir_pack_snorm_4x8(b, val);
+      nir_def *v4 = nir_vec4(b, packed, packed, packed, packed);
+      nir_src_rewrite(&intr->src[3], v4);
+      nir_intrinsic_set_format(intr, PIPE_FORMAT_R32_UINT);
+      nir_intrinsic_set_src_type(intr, nir_type_uint32);
+   }
+   if (intr->intrinsic == nir_intrinsic_image_deref_load &&
+       nir_intrinsic_format(intr) == PIPE_FORMAT_R8G8B8A8_SNORM) {
+      nir_def *idx = nir_imm_int(b, slot);
+      if (deref->deref_type == nir_deref_type_array)
+         idx = nir_iadd(b, idx, deref->arr.index.ssa);
+      nir_intrinsic_set_format(intr, PIPE_FORMAT_R32_UINT);
+      nir_intrinsic_set_dest_type(intr, nir_type_uint32);
+      nir_rewrite_image_intrinsic(intr, idx, nir_image_intrinsic_type_default);
+      b->cursor = nir_after_instr(&intr->instr);
+      nir_def *raw = nir_channel(b, &intr->def, 0);
+      nir_def *unpacked = nir_unpack_snorm_4x8(b, raw);
+      nir_def_rewrite_uses_after(&intr->def, unpacked);
+      return true;
+   }
    nir_def *idx = nir_imm_int(b, slot);
    if (deref->deref_type == nir_deref_type_array) {
       idx = nir_iadd(b, idx, deref->arr.index.ssa);

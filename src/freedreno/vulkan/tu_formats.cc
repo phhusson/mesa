@@ -397,9 +397,7 @@ end:
       switch (vk_format) {
       case VK_FORMAT_R8_SNORM:
       case VK_FORMAT_R8G8_SNORM:
-      case VK_FORMAT_R8G8B8A8_SNORM:
       case VK_FORMAT_B8G8R8A8_SNORM:
-      case VK_FORMAT_A8B8G8R8_SNORM_PACK32:
       case VK_FORMAT_R16_UNORM:
       case VK_FORMAT_R16_SNORM:
       case VK_FORMAT_R16G16_UNORM:
