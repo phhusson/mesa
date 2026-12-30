@@ -93,6 +93,7 @@ tu_a5xx_get_features(struct tu_physical_device *pdevice,
    features->imageCubeArray = true;
    features->independentBlend = true;
    features->dualSrcBlend = true;
+   features->geometryShader = true;
    features->sampleRateShading = true;
    features->logicOp = true;
    features->multiDrawIndirect = true;
@@ -2470,6 +2471,10 @@ tu_a5xx_DestroyPipeline(VkDevice _device,
          tu_suballoc_bo_free(&device->pipeline_suballoc, &pipe->vs_binary_bo);
          ir3_shader_destroy(pipe->vs_shader);
       }
+      if (pipe->gs_shader) {
+         tu_suballoc_bo_free(&device->pipeline_suballoc, &pipe->gs_binary_bo);
+         ir3_shader_destroy(pipe->gs_shader);
+      }
       if (pipe->fs_shader) {
          tu_suballoc_bo_free(&device->pipeline_suballoc, &pipe->fs_binary_bo);
          ir3_shader_destroy(pipe->fs_shader);
@@ -2530,8 +2535,8 @@ tu_a5xx_emit_push_consts(struct tu_cs *cs,
       ndw = tu_a5xx_hw_emit_cs_consts(tmp, a->offset_vec4 * 4, sz_dw,
                                       (const uint32_t *)st->push_constants);
    } else {
-      ndw = tu_a5xx_hw_emit_gfx_consts(tmp, stage == 1, a->offset_vec4 * 4, sz_dw,
-                                       (const uint32_t *)st->push_constants);
+      ndw = tu_a5xx_hw_emit_xs_consts(tmp, stage, a->offset_vec4 * 4, sz_dw,
+                                      (const uint32_t *)st->push_constants);
    }
    tu_a5xx_emit_dwords(cs, tmp, ndw);
 }
@@ -3653,6 +3658,12 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          }
       }
 
+      bool has_gs = false;
+      for (uint32_t s = 0; s < ci->stageCount; s++) {
+         if (ci->pStages[s].stage == VK_SHADER_STAGE_GEOMETRY_BIT)
+            has_gs = true;
+      }
+
       for (uint32_t s = 0; s < ci->stageCount; s++) {
          const VkPipelineShaderStageCreateInfo *st = &ci->pStages[s];
          nir_shader *nir = NULL;
@@ -3701,6 +3712,8 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          ir3_nir_lower_io_vars_to_temporaries(nir);
          nir_assign_io_var_locations(nir, nir_var_shader_in);
          nir_assign_io_var_locations(nir, nir_var_shader_out);
+         if (nir->info.stage == MESA_SHADER_GEOMETRY)
+            NIR_PASS(_, nir, ir3_nir_lower_gs);
          ir3_nir_lower_io(nir);
          nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
          nir->info.num_ssbos = layout ? layout->total_ssbos : 0;
@@ -3718,6 +3731,10 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          struct ir3_shader *sh =
             ir3_shader_from_nir(device->compiler, nir, &shader_opts);
          struct ir3_shader_key key = {};
+         if (has_gs && (st->stage == VK_SHADER_STAGE_VERTEX_BIT ||
+                        st->stage == VK_SHADER_STAGE_GEOMETRY_BIT)) {
+            key.has_gs = true;
+         }
          struct ir3_shader_variant *v = ir3_shader_create_variant(sh, &key, false);
          if (!v) {
             ir3_shader_destroy(sh);
@@ -3727,8 +3744,10 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
 
          uint32_t bin_bytes = v->info.sizedwords * 4;
          uint32_t alloc_bytes = MAX2(bin_bytes, v->info.size);
-         struct tu_suballoc_bo *bo = (st->stage == VK_SHADER_STAGE_VERTEX_BIT)
-            ? &pipe->vs_binary_bo : &pipe->fs_binary_bo;
+         struct tu_suballoc_bo *bo =
+            (st->stage == VK_SHADER_STAGE_VERTEX_BIT) ? &pipe->vs_binary_bo :
+            (st->stage == VK_SHADER_STAGE_GEOMETRY_BIT) ? &pipe->gs_binary_bo :
+            &pipe->fs_binary_bo;
          res = tu_suballoc_bo_alloc(bo, &device->pipeline_suballoc, alloc_bytes, 128);
          if (res != VK_SUCCESS) {
             ir3_shader_destroy(sh);
@@ -3742,8 +3761,10 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
                    v->constant_data_size);
          }
 
-         struct tu_a5xx_gfx_stage *gs = (st->stage == VK_SHADER_STAGE_VERTEX_BIT)
-            ? &pipe->gfx_hw_prog.vs : &pipe->gfx_hw_prog.fs;
+         struct tu_a5xx_gfx_stage *gs =
+            (st->stage == VK_SHADER_STAGE_VERTEX_BIT) ? &pipe->gfx_hw_prog.vs :
+            (st->stage == VK_SHADER_STAGE_GEOMETRY_BIT) ? &pipe->gfx_hw_prog.gs :
+            &pipe->gfx_hw_prog.fs;
          gs->shader_iova = bo->iova;
          gs->instrlen = v->instrlen;
          gs->constlen = ALIGN_POT(v->constlen, 4);
@@ -3756,6 +3777,10 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          if (st->stage == VK_SHADER_STAGE_VERTEX_BIT) {
             pipe->vs_shader = sh;
             pipe->vs_variant = v;
+         } else if (st->stage == VK_SHADER_STAGE_GEOMETRY_BIT) {
+            pipe->gs_shader = sh;
+            pipe->gs_variant = v;
+            pipe->gfx_hw_prog.has_gs = true;
          } else {
             pipe->fs_shader = sh;
             pipe->fs_variant = v;
@@ -3797,9 +3822,16 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          }
       }
       struct ir3_shader_variant *vs = pipe->vs_variant;
+      struct ir3_shader_variant *gsv = pipe->gs_variant;
       struct ir3_shader_variant *fs = pipe->fs_variant;
+      struct ir3_shader_variant *last_geom = gsv ? gsv : vs;
       gp->vertex_regid = vs ? ir3_find_sysval_regid(vs, SYSTEM_VALUE_VERTEX_ID_ZERO_BASE) : (63u << 2);
       gp->instance_regid = vs ? ir3_find_sysval_regid(vs, SYSTEM_VALUE_INSTANCE_ID) : (63u << 2);
+      bool gs_reads_primid = gsv &&
+         ir3_find_sysval_regid(gsv, SYSTEM_VALUE_PRIMITIVE_ID) != (63u << 2);
+      gp->primid_regid = (gs_reads_primid && vs)
+         ? ir3_find_sysval_regid(vs, SYSTEM_VALUE_PRIMITIVE_ID) : (63u << 2);
+      gp->gs_reads_primid = gs_reads_primid;
       gp->pos_regid = vs ? ir3_find_output_regid(vs, VARYING_SLOT_POS) : (63u << 2);
       gp->face_regid = fs ? ir3_find_sysval_regid(fs, SYSTEM_VALUE_FRONT_FACE) : (63u << 2);
       gp->samp_id_regid = fs ? ir3_find_sysval_regid(fs, SYSTEM_VALUE_SAMPLE_ID) : (63u << 2);
@@ -3825,8 +3857,8 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
       }
 
       struct ir3_shader_linkage l = {};
-      if (vs && fs) {
-         ir3_link_shaders(&l, vs, fs, true);
+      if (last_geom && fs) {
+         ir3_link_shaders(&l, last_geom, fs, true);
          memcpy(gp->varmask, l.varmask, sizeof(gp->varmask));
          memset(gp->vinterp, 0, sizeof(gp->vinterp));
          for (int j = -1; (j = ir3_next_varying(fs, j)) < (int)fs->inputs_count;) {
@@ -3886,6 +3918,89 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          gp->vs_out_regid[k] = l.var[k].regid;
          gp->vs_out_compmask[k] = l.var[k].compmask;
          gp->vs_out_loc[k] = l.var[k].loc;
+      }
+
+      if (gsv) {
+         /* When GS is active, VS writes to local memory via stlw + chsh, not VPC. */
+         gp->vs_out_cnt = 0;
+         gp->max_loc = 0;
+         gp->pos_loc = 0;
+         gp->writes_psize = false;
+         gp->psize_loc = 0xffu;
+
+         uint32_t v_out = gsv->gs.vertices_out ? gsv->gs.vertices_out : 1u;
+         uint32_t invoc = gsv->gs.invocations ? gsv->gs.invocations : 1u;
+         gp->gs_max_vertices = v_out - 1u;
+         gp->gs_invocations = invoc - 1u;
+         switch (gsv->gs.output_primitive) {
+         case MESA_PRIM_POINTS:
+            gp->gs_primtype = PC_DRAW_POINTS;
+            break;
+         case MESA_PRIM_LINE_STRIP:
+         case MESA_PRIM_LINES:
+            gp->gs_primtype = PC_DRAW_LINES;
+            break;
+         default:
+            gp->gs_primtype = PC_DRAW_TRIANGLES;
+            break;
+         }
+         uint32_t v_in = MAX2(1u, (uint32_t)gsv->gs.vertices_in);
+         uint32_t vs_out_bytes = vs ? MAX2(1u, (uint32_t)vs->output_size * 4u) : 16u;
+         uint32_t per_prim_bytes = v_in * vs_out_bytes;
+         uint32_t max_verts = MAX2(v_in, v_out);
+         uint32_t prims_per_wave = MAX2(1u, 32u / max_verts);
+         uint32_t total_bytes = prims_per_wave * per_prim_bytes;
+         gp->gs_local_size = (total_bytes > 16383u) ? 64u : MAX2(1u, (total_bytes + 255u) >> 8);
+         gp->gs_flags_regid = ir3_find_output_regid(gsv, VARYING_SLOT_GS_VERTEX_FLAGS_IR3);
+         assert(gp->gs_flags_regid != (63u << 2));
+         gp->gs_header_regid = ir3_find_sysval_regid(gsv, SYSTEM_VALUE_GS_HEADER_IR3);
+         uint32_t gs_pos_regid = ir3_find_output_regid(gsv, VARYING_SLOT_POS);
+         gp->gs_pos_loc = 0xffu;
+         if (gs_pos_regid != (63u << 2)) {
+            gp->gs_pos_loc = l.max_loc;
+            ir3_link_add(&l, VARYING_SLOT_POS, gs_pos_regid, 0xf, l.max_loc);
+         }
+         uint32_t gs_psize_regid = ir3_find_output_regid(gsv, VARYING_SLOT_PSIZ);
+         gp->gs_psize_loc = 0xffu;
+         gp->gs_writes_psize = gsv->writes_psize;
+         if (gs_psize_regid != (63u << 2)) {
+            gp->gs_psize_loc = l.max_loc;
+            ir3_link_add(&l, VARYING_SLOT_PSIZ, gs_psize_regid, 0x1, l.max_loc);
+         }
+         uint32_t gs_layer_regid = ir3_find_output_regid(gsv, VARYING_SLOT_LAYER);
+         gp->gs_writes_layer = (gs_layer_regid != (63u << 2));
+         gp->gs_layer_loc = 0xffu;
+         if (gp->gs_writes_layer) {
+            bool found = false;
+            for (unsigned k = 0; k < l.cnt; k++) {
+               if (l.var[k].slot == VARYING_SLOT_LAYER) {
+                  gp->gs_layer_loc = l.var[k].loc;
+                  found = true;
+                  break;
+               }
+            }
+            if (!found) {
+               gp->gs_layer_loc = l.max_loc;
+               ir3_link_add(&l, VARYING_SLOT_LAYER, gs_layer_regid, 0x1, l.max_loc);
+            }
+         }
+         gp->gs_clip_mask = gsv->clip_mask;
+         gp->gs_cull_mask = gsv->cull_mask;
+         gp->gs_clip0_loc = 0xffu;
+         gp->gs_clip1_loc = 0xffu;
+         for (unsigned k = 0; k < l.cnt; k++) {
+            if (l.var[k].slot == VARYING_SLOT_CLIP_DIST0)
+               gp->gs_clip0_loc = l.var[k].loc;
+            if (l.var[k].slot == VARYING_SLOT_CLIP_DIST1)
+               gp->gs_clip1_loc = l.var[k].loc;
+         }
+         gp->gs_out_cnt = MIN2(l.cnt, 32u);
+         gp->gs_max_loc = l.max_loc;
+         for (unsigned k = 0; k < gp->gs_out_cnt; k++) {
+            gp->gs_out_regid[k] = l.var[k].regid;
+            gp->gs_out_compmask[k] = l.var[k].compmask;
+            gp->gs_out_loc[k] = l.var[k].loc;
+         }
       }
 
       /* Resolve VS input regid / compmask for vertex attributes */
@@ -4852,6 +4967,7 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
       st->gmem_depth_cpp = dimg ? dimg->cpp : 0;
       st->gmem_clear_color = false;
       st->gmem_clear_rgba = 0;
+      st->gmem_has_gs = false;
       if (rp && (uint32_t)color_idx < rp->attachment_count &&
           rp->load_ops[color_idx] == VK_ATTACHMENT_LOAD_OP_CLEAR &&
           (uint32_t)color_idx < pRenderPassBegin->clearValueCount &&
@@ -5592,7 +5708,7 @@ tu_a5xx_CmdEndRenderPass(VkCommandBuffer commandBuffer)
       uint32_t depth_gmem_base = bw * bh * 4u;
 
       const char *hwbin_env = getenv("TU_A5XX_HWBIN");
-      bool allow_vsc = (!hwbin_env || hwbin_env[0] != '0');
+      bool allow_vsc = (!hwbin_env || hwbin_env[0] != '0') && !st->gmem_has_gs;
       uint32_t nbins_x = DIV_ROUND_UP(w, bw);
       uint32_t nbins_y = DIV_ROUND_UP(h, bh);
       uint32_t pipe_w = DIV_ROUND_UP(nbins_x, 4u);
@@ -5929,9 +6045,9 @@ tu_a5xx_emit_ubo_ranges(struct tu_cs *cs,
    }
 }
 
-void
-tu_a5xx_emit_gfx_immediates(struct tu_cs *cs,
-                            const struct ir3_shader_variant *v, bool is_fs)
+static void
+tu_a5xx_emit_xs_immediates(struct tu_cs *cs,
+                           const struct ir3_shader_variant *v, int stage)
 {
    const struct ir3_const_state *const_state = ir3_const_state(v);
    uint32_t base = const_state->allocs.max_const_offset_vec4;
@@ -5949,10 +6065,17 @@ tu_a5xx_emit_gfx_immediates(struct tu_cs *cs,
          memcpy(padded, v->imm_state.values + off, copy_dw * sizeof(uint32_t));
       }
       uint32_t const_buf[3 + 64];
-      unsigned cndw = tu_a5xx_hw_emit_gfx_consts(
-         const_buf, is_fs, base_reg + off, chunk, padded);
+      unsigned cndw = tu_a5xx_hw_emit_xs_consts(
+         const_buf, stage, base_reg + off, chunk, padded);
       tu_a5xx_emit_dwords(cs, const_buf, cndw);
    }
+}
+
+void
+tu_a5xx_emit_gfx_immediates(struct tu_cs *cs,
+                            const struct ir3_shader_variant *v, bool is_fs)
+{
+   tu_a5xx_emit_xs_immediates(cs, v, is_fs ? 1 : 0);
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -6451,9 +6574,13 @@ tu_a5xx_emit_gfx_ubos(struct tu_cs *cs, struct tu_a5xx_cmd_state *st)
    }
    if (st->gfx_pipeline) {
       tu_a5xx_emit_push_consts(cs, st, st->gfx_pipeline->vs_variant, 0);
+      tu_a5xx_emit_push_consts(cs, st, st->gfx_pipeline->gs_variant, 3);
       tu_a5xx_emit_push_consts(cs, st, st->gfx_pipeline->fs_variant, 1);
       tu_a5xx_emit_ubo_ranges(cs, st->gfx_pipeline->vs_variant,
                               st->gfx_pipeline->vs_binary_bo.iova, 0,
+                              ubo_addrs, ubo_sizes, ubo_count);
+      tu_a5xx_emit_ubo_ranges(cs, st->gfx_pipeline->gs_variant,
+                              st->gfx_pipeline->gs_binary_bo.iova, 3,
                               ubo_addrs, ubo_sizes, ubo_count);
       tu_a5xx_emit_ubo_ranges(cs, st->gfx_pipeline->fs_variant,
                               st->gfx_pipeline->fs_binary_bo.iova, 1,
@@ -6508,7 +6635,7 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
                         struct tu_a5xx_cmd_state *st,
                         struct tu_a5xx_pipeline *pipe)
 {
-   uint32_t tmp[256];
+   uint32_t tmp[512];
    if (st->gfx_dirty) {
       unsigned ndw = tu_a5xx_hw_emit_gfx_program(tmp, &pipe->gfx_hw_prog);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
@@ -6582,8 +6709,42 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       if (pipe->vs_variant)
          tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->vs_variant, false);
+      if (pipe->gs_variant)
+         tu_a5xx_emit_xs_immediates(&cmd->cs, pipe->gs_variant, 3);
       if (pipe->fs_variant)
          tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->fs_variant, true);
+      if (pipe->gs_variant && pipe->vs_variant) {
+         const struct ir3_shader_variant *vs = pipe->vs_variant;
+         const struct ir3_shader_variant *gsv = pipe->gs_variant;
+         const struct ir3_const_state *vs_cs = ir3_const_state(vs);
+         const struct ir3_const_state *gs_cs = ir3_const_state(gsv);
+         uint32_t v_in = MAX2(1u, (uint32_t)gsv->gs.vertices_in);
+         uint32_t vs_stride = vs->output_size * 4u;
+         uint32_t params[4] = { vs_stride * v_in, vs_stride, 0, 0 };
+         if (vs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].size_vec4 > 0) {
+            uint32_t off = vs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].offset_vec4 * 4u;
+            ndw = tu_a5xx_hw_emit_xs_consts(tmp, 0, off, 4u, params);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         }
+         if (gs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].size_vec4 > 0) {
+            uint32_t off = gs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].offset_vec4 * 4u;
+            params[0] = vs->output_size * MAX2(1u, vs->view_count) * v_in * 4u;
+            ndw = tu_a5xx_hw_emit_xs_consts(tmp, 3, off, 4u, params);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         }
+         if (gs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_MAP].size_vec4 > 0) {
+            uint32_t off = gs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_MAP].offset_vec4 * 4u;
+            uint32_t map_dw = ALIGN_POT(gsv->input_size, 4u);
+            if (map_dw > 0) {
+               uint32_t map_max = gs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_MAP].size_vec4 * 4u;
+               map_dw = MIN2(map_dw, map_max);
+               uint32_t map_vals[64] = {};
+               memcpy(map_vals, vs->output_loc, MIN2(sizeof(map_vals), sizeof(vs->output_loc)));
+               ndw = tu_a5xx_hw_emit_xs_consts(tmp, 3, off, MIN2(map_dw, 64u), map_vals);
+               tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+            }
+         }
+      }
       st->gfx_dirty = false;
       st->vtx_dirty = true;
    }
@@ -6614,6 +6775,10 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
    unsigned ndw = tu_a5xx_hw_emit_draw(tmp,
                                        st->has_dyn_topology ? st->topology : pipe->topology,
                                        vertexCount, instanceCount, firstVertex, firstInstance);
+   if (pipe->gfx_hw_prog.has_gs) {
+      st->gmem_has_gs = true;
+      tu_a5xx_hw_set_draw_gs_enable(tmp, ndw);
+   }
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
 
@@ -6778,6 +6943,10 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
       tmp, st->has_dyn_topology ? st->topology : pipe->topology,
       indexCount, instanceCount, vertexOffset, firstInstance,
       idx_iova, max_indices, is_u16);
+   if (pipe->gfx_hw_prog.has_gs) {
+      st->gmem_has_gs = true;
+      tu_a5xx_hw_set_draw_gs_enable(tmp, ndw);
+   }
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
 
@@ -6825,6 +6994,10 @@ tu_a5xx_CmdDrawIndirect(VkCommandBuffer commandBuffer,
       }
       unsigned ndw = tu_a5xx_hw_emit_draw_indirect(
          tmp, st->has_dyn_topology ? st->topology : pipe->topology, iova);
+      if (pipe->gfx_hw_prog.has_gs) {
+         st->gmem_has_gs = true;
+         tu_a5xx_hw_set_draw_gs_enable(tmp, ndw);
+      }
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    }
 }
@@ -6877,6 +7050,10 @@ tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
       unsigned ndw = tu_a5xx_hw_emit_draw_indexed_indirect(
          tmp, st->has_dyn_topology ? st->topology : pipe->topology,
          st->idx_buf_iova, max_indices, is_u16, iova);
+      if (pipe->gfx_hw_prog.has_gs) {
+         st->gmem_has_gs = true;
+         tu_a5xx_hw_set_draw_gs_enable(tmp, ndw);
+      }
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    }
 }
@@ -6953,6 +7130,10 @@ tu_a5xx_emit_indirect_draw_one(struct tu_cmd_buffer *cmd,
          body + bndw, topo, st->idx_buf_iova, max_indices, is_u16, draw_iova);
    else
       bndw += tu_a5xx_hw_emit_draw_indirect(body + bndw, topo, draw_iova);
+   if (pipe->gfx_hw_prog.has_gs) {
+      st->gmem_has_gs = true;
+      tu_a5xx_hw_set_draw_gs_enable(body, bndw);
+   }
    tu_a5xx_emit_dwords(&cmd->cs, body, bndw);
 }
 

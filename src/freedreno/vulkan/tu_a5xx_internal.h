@@ -266,6 +266,9 @@ struct tu_a5xx_pipeline {
    struct ir3_shader *vs_shader;
    struct ir3_shader_variant *vs_variant;
    struct tu_suballoc_bo vs_binary_bo;
+   struct ir3_shader *gs_shader;
+   struct ir3_shader_variant *gs_variant;
+   struct tu_suballoc_bo gs_binary_bo;
    struct ir3_shader *fs_shader;
    struct ir3_shader_variant *fs_variant;
    struct tu_suballoc_bo fs_binary_bo;
@@ -430,6 +433,7 @@ struct tu_a5xx_cmd_state {
    struct tu_a5xx_image *gmem_dimg;
    uint32_t gmem_width, gmem_height;
    uint32_t gmem_bin_w, gmem_bin_h;
+   bool gmem_has_gs;
    uint32_t gmem_rb_fmt, gmem_swap;
    bool gmem_srgb;
    uint32_t gmem_depth_fmt, gmem_depth_cpp;

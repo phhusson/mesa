@@ -46,15 +46,40 @@ struct tu_a5xx_gfx_stage {
 
 struct tu_a5xx_gfx_prog {
    struct tu_a5xx_gfx_stage vs;
+   struct tu_a5xx_gfx_stage gs;
    struct tu_a5xx_gfx_stage fs;
+   bool has_gs;
 
    uint32_t vertex_regid;
    uint32_t instance_regid;
+   uint32_t primid_regid;
    uint32_t pos_regid;
    uint32_t pos_loc;
    uint32_t psize_loc;
    bool writes_psize;
    bool primitive_restart;
+   /* Geometry shader state */
+   uint32_t gs_max_vertices;  /* vertices - 1 */
+   uint32_t gs_invocations;   /* invocations - 1 */
+   uint32_t gs_primtype;      /* enum adreno_pa_su_sc_draw */
+   uint32_t gs_local_size;    /* SP_GS_CTRL_REG0.LOCAL_SIZE */
+   uint32_t gs_flags_regid;   /* VARYING_SLOT_GS_VERTEX_FLAGS_IR3 */
+   uint32_t gs_pos_loc;
+   uint32_t gs_psize_loc;
+   bool gs_writes_psize;
+   bool gs_writes_layer;
+   bool gs_reads_primid;
+   uint32_t gs_layer_loc;
+   uint32_t gs_out_cnt;
+   uint32_t gs_out_regid[32];
+   uint32_t gs_out_compmask[32];
+   uint32_t gs_out_loc[32];
+   uint32_t gs_max_loc;
+   uint32_t gs_clip_mask;
+   uint8_t gs_cull_mask;
+   uint8_t gs_clip0_loc;
+   uint8_t gs_clip1_loc;
+   uint32_t gs_header_regid;
    uint32_t color_regid[8];
    uint32_t ij_regid[6];
    uint32_t face_regid;
@@ -320,6 +345,15 @@ unsigned tu_a5xx_hw_emit_draw_indexed_indirect(uint32_t *out, uint32_t prim_type
                                                uint32_t max_indices,
                                                bool is_u16,
                                                uint64_t indirect_iova);
+
+/* Emit CP_LOAD_STATE4 direct constants for VS (stage=0), FS (stage=1), or GS (stage=3). */
+unsigned tu_a5xx_hw_emit_xs_consts(uint32_t *out, int stage,
+                                   uint32_t dst_off_dwords,
+                                   uint32_t count_dwords,
+                                   const uint32_t *dwords);
+
+/* Patch GS_ENABLE on draw packets previously emitted by tu_a5xx_hw_emit_draw*. */
+void tu_a5xx_hw_set_draw_gs_enable(uint32_t *dw, unsigned ndw);
 
 /* Map VkFormat to A5XX texture format, swap, srgb, and default swizzle. */
 bool tu_a5xx_hw_vk_to_tex_fmt(uint32_t vk_format, uint32_t *out_fmt,
