@@ -232,6 +232,7 @@ unsigned tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
                                     uint32_t write_mask, const float bc[4],
                                     bool logic_op_enable, uint32_t logic_op,
                                     uint32_t mrt_count,
+                                    uint32_t mrt_write_masks,
                                     bool alpha_to_coverage, bool alpha_to_one,
                                     uint32_t sample_mask, uint32_t late_z_mode);
 

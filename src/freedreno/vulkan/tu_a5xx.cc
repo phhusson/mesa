@@ -304,6 +304,7 @@ struct tu_a5xx_pipeline {
    uint32_t blend_src_c, blend_dst_c, blend_op_c;
    uint32_t blend_src_a, blend_dst_a, blend_op_a;
    uint32_t color_write_mask;
+   uint32_t mrt_write_masks;
    float blend_constants[4];
    /* Static viewport / scissor */
    bool has_static_vp;
@@ -3392,6 +3393,7 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
             pipe->sample_mask = ci->pMultisampleState->pSampleMask[0] & 0xffffu;
       }
       pipe->color_write_mask = 0xf;
+      pipe->mrt_write_masks = 0xffffffffu;
       if (ci->pColorBlendState) {
          pipe->logic_op_enable = ci->pColorBlendState->logicOpEnable;
          pipe->logic_op = (uint32_t)ci->pColorBlendState->logicOp;
@@ -3409,6 +3411,10 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
             pipe->blend_dst_a = (uint32_t)att->dstAlphaBlendFactor;
             pipe->blend_op_a = (uint32_t)att->alphaBlendOp;
             pipe->color_write_mask = (uint32_t)att->colorWriteMask;
+            pipe->mrt_write_masks = 0;
+            for (uint32_t a = 0; a < ci->pColorBlendState->attachmentCount && a < 8u; a++)
+               pipe->mrt_write_masks |=
+                  ((uint32_t)ci->pColorBlendState->pAttachments[a].colorWriteMask & 0xfu) << (a * 4u);
          }
       }
       if (ci->pDepthStencilState) {
@@ -5713,12 +5719,18 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
                                         pipe->depth_compare_op);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       tu_a5xx_emit_pipe_stencil(&cmd->cs, st, pipe);
+      uint32_t valid_mrt_masks = 0;
+      for (uint32_t mi = 0; mi < 8u; mi++) {
+         if (pipe->gfx_hw_prog.color_regid[mi] != (63u << 2))
+            valid_mrt_masks |= ((pipe->mrt_write_masks >> (mi * 4u)) & 0xfu) << (mi * 4u);
+      }
       ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable && !pipe->logic_op_enable,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
                                        pipe->color_write_mask, pipe->blend_constants,
                                        pipe->logic_op_enable && !st->mrt0_no_logic_op, pipe->logic_op,
                                        st->mrt_count,
+                                       valid_mrt_masks,
                                        pipe->alpha_to_coverage, pipe->alpha_to_one,
                                        pipe->sample_mask,
                                        pipe->force_late_z ? (pipe->gfx_hw_prog.fragcoord_compmask ? 3u : 1u) : 0u);
@@ -6316,7 +6328,7 @@ tu_a5xx_CmdBlitImage2(VkCommandBuffer commandBuffer,
             tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
             float zero_bc[4] = {};
             ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, false, 0, 0, 0, 0, 0, 0, 0xf,
-                                             zero_bc, false, 0, 1,
+                                             zero_bc, false, 0, 1, 0xfu,
                                              false, false, 0xffffu, false);
             tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
             ndw = tu_a5xx_hw_emit_viewport_scissor(
@@ -9031,12 +9043,18 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
                                         pipe->depth_compare_op);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       tu_a5xx_emit_pipe_stencil(&cmd->cs, st, pipe);
+      uint32_t valid_mrt_masks = 0;
+      for (uint32_t mi = 0; mi < 8u; mi++) {
+         if (pipe->gfx_hw_prog.color_regid[mi] != (63u << 2))
+            valid_mrt_masks |= ((pipe->mrt_write_masks >> (mi * 4u)) & 0xfu) << (mi * 4u);
+      }
       ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable && !pipe->logic_op_enable,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
                                        pipe->color_write_mask, pipe->blend_constants,
                                        pipe->logic_op_enable && !st->mrt0_no_logic_op, pipe->logic_op,
                                        st->mrt_count,
+                                       valid_mrt_masks,
                                        pipe->alpha_to_coverage, pipe->alpha_to_one,
                                        pipe->sample_mask,
                                        pipe->force_late_z ? (pipe->gfx_hw_prog.fragcoord_compmask ? 3u : 1u) : 0u);
@@ -9107,12 +9125,18 @@ tu_a5xx_CmdDrawIndirect(VkCommandBuffer commandBuffer,
                                         pipe->depth_compare_op);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       tu_a5xx_emit_pipe_stencil(&cmd->cs, st, pipe);
+      uint32_t valid_mrt_masks = 0;
+      for (uint32_t mi = 0; mi < 8u; mi++) {
+         if (pipe->gfx_hw_prog.color_regid[mi] != (63u << 2))
+            valid_mrt_masks |= ((pipe->mrt_write_masks >> (mi * 4u)) & 0xfu) << (mi * 4u);
+      }
       ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable && !pipe->logic_op_enable,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
                                        pipe->color_write_mask, pipe->blend_constants,
                                        pipe->logic_op_enable && !st->mrt0_no_logic_op, pipe->logic_op,
                                        st->mrt_count,
+                                       valid_mrt_masks,
                                        pipe->alpha_to_coverage, pipe->alpha_to_one,
                                        pipe->sample_mask,
                                        pipe->force_late_z ? (pipe->gfx_hw_prog.fragcoord_compmask ? 3u : 1u) : 0u);
@@ -9198,12 +9222,18 @@ tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
                                         pipe->depth_compare_op);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       tu_a5xx_emit_pipe_stencil(&cmd->cs, st, pipe);
+      uint32_t valid_mrt_masks = 0;
+      for (uint32_t mi = 0; mi < 8u; mi++) {
+         if (pipe->gfx_hw_prog.color_regid[mi] != (63u << 2))
+            valid_mrt_masks |= ((pipe->mrt_write_masks >> (mi * 4u)) & 0xfu) << (mi * 4u);
+      }
       ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable && !pipe->logic_op_enable,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
                                        pipe->color_write_mask, pipe->blend_constants,
                                        pipe->logic_op_enable && !st->mrt0_no_logic_op, pipe->logic_op,
                                        st->mrt_count,
+                                       valid_mrt_masks,
                                        pipe->alpha_to_coverage, pipe->alpha_to_one,
                                        pipe->sample_mask,
                                        pipe->force_late_z ? (pipe->gfx_hw_prog.fragcoord_compmask ? 3u : 1u) : 0u);

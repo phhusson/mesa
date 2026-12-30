@@ -1313,6 +1313,7 @@ tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
                            uint32_t write_mask, const float bc[4],
                            bool logic_op_enable, uint32_t logic_op,
                            uint32_t mrt_count,
+                           uint32_t mrt_write_masks,
                            bool alpha_to_coverage, bool alpha_to_one,
                            uint32_t sample_mask, uint32_t late_z_mode)
 {
@@ -1335,23 +1336,23 @@ tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
                          A5XX_RB_MRT_BLEND_CONTROL_ALPHA_SRC_FACTOR(vk_blend_factor(src_a)) |
                          A5XX_RB_MRT_BLEND_CONTROL_ALPHA_BLEND_OPCODE(vk_blend_op(op_a)) |
                          A5XX_RB_MRT_BLEND_CONTROL_ALPHA_DEST_FACTOR(vk_blend_factor(dst_a));
-   uint32_t mrt_ctrl = mrt_count > 0
-                          ? (A5XX_RB_MRT_CONTROL_COMPONENT_ENABLE(write_mask) |
-                             (do_blend ? (A5XX_RB_MRT_CONTROL_BLEND | A5XX_RB_MRT_CONTROL_BLEND2) : 0) |
-                             A5XX_RB_MRT_CONTROL_ROP_CODE(rop) |
-                             (logic_op_enable ? A5XX_RB_MRT_CONTROL_ROP_ENABLE : 0))
-                          : 0;
    uint32_t n_mrts = mrt_count > 0 ? (mrt_count > 8u ? 8u : mrt_count) : 1u;
+   uint32_t rcomp = 0;
    for (uint32_t i = 0; i < n_mrts; i++) {
+      uint32_t wm = (i < mrt_count) ? ((mrt_write_masks >> (i * 4u)) & 0xfu) : 0u;
+      uint32_t mrt_ctrl = (i < mrt_count && wm != 0)
+                             ? (A5XX_RB_MRT_CONTROL_COMPONENT_ENABLE(wm) |
+                                (do_blend ? (A5XX_RB_MRT_CONTROL_BLEND | A5XX_RB_MRT_CONTROL_BLEND2) : 0) |
+                                A5XX_RB_MRT_CONTROL_ROP_CODE(rop) |
+                                (logic_op_enable ? A5XX_RB_MRT_CONTROL_ROP_ENABLE : 0))
+                             : 0;
       emit_pkt4(&p, REG_A5XX_RB_MRT_BLEND_CONTROL(i), 1);
       *p++ = blend_ctrl;
       emit_pkt4(&p, REG_A5XX_RB_MRT_CONTROL(i), 1);
       *p++ = mrt_ctrl;
+      if (i < mrt_count)
+         rcomp |= (wm << (i * 4u));
    }
-
-   uint32_t rcomp = 0;
-   for (uint32_t i = 0; i < mrt_count && i < 8u; i++)
-      rcomp |= (write_mask << (i * 4u));
    emit_pkt4(&p, REG_A5XX_RB_RENDER_COMPONENTS, 1);
    *p++ = rcomp;
 
