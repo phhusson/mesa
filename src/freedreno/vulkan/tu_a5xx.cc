@@ -3744,9 +3744,19 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
             pipe->blend_op_a = (uint32_t)att->alphaBlendOp;
             pipe->color_write_mask = (uint32_t)att->colorWriteMask;
             pipe->mrt_write_masks = 0;
-            for (uint32_t a = 0; a < ci->pColorBlendState->attachmentCount && a < 8u; a++)
-               pipe->mrt_write_masks |=
-                  ((uint32_t)ci->pColorBlendState->pAttachments[a].colorWriteMask & 0xfu) << (a * 4u);
+            pipe->mrt_blend_count = MIN2(ci->pColorBlendState->attachmentCount, 8u);
+            for (uint32_t a = 0; a < pipe->mrt_blend_count; a++) {
+               const VkPipelineColorBlendAttachmentState *ba =
+                  &ci->pColorBlendState->pAttachments[a];
+               pipe->mrt_write_masks |= ((uint32_t)ba->colorWriteMask & 0xfu) << (a * 4u);
+               pipe->mrt_blends[a].enable = ba->blendEnable;
+               pipe->mrt_blends[a].src_c = (uint32_t)ba->srcColorBlendFactor;
+               pipe->mrt_blends[a].dst_c = (uint32_t)ba->dstColorBlendFactor;
+               pipe->mrt_blends[a].op_c = (uint32_t)ba->colorBlendOp;
+               pipe->mrt_blends[a].src_a = (uint32_t)ba->srcAlphaBlendFactor;
+               pipe->mrt_blends[a].dst_a = (uint32_t)ba->dstAlphaBlendFactor;
+               pipe->mrt_blends[a].op_a = (uint32_t)ba->alphaBlendOp;
+            }
          }
       }
       if (has_depth_att && ci->pDepthStencilState) {
@@ -7277,7 +7287,22 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
       auto is_dual_f = [](uint32_t f) { return f >= 15u && f <= 18u; };
       bool dual_src = blend_en && !logic_op_en &&
          (is_dual_f(bsrc_c) || is_dual_f(bdst_c) || is_dual_f(bsrc_a) || is_dual_f(bdst_a));
-      ndw = tu_a5xx_hw_emit_blend_mrt0(
+      struct tu_a5xx_mrt_blend mrt_blends[8];
+      uint32_t mrt_blend_cnt = pipe->mrt_blend_count;
+      if (mrt_blend_cnt > 0) {
+         memcpy(mrt_blends, pipe->mrt_blends, mrt_blend_cnt * sizeof(mrt_blends[0]));
+         if (st->has_dyn_blend_enable)
+            mrt_blends[0].enable = st->blend_enable;
+         if (st->has_dyn_blend_eq) {
+            mrt_blends[0].src_c = st->blend_src_c;
+            mrt_blends[0].dst_c = st->blend_dst_c;
+            mrt_blends[0].op_c = st->blend_op_c;
+            mrt_blends[0].src_a = st->blend_src_a;
+            mrt_blends[0].dst_a = st->blend_dst_a;
+            mrt_blends[0].op_a = st->blend_op_a;
+         }
+      }
+      ndw = tu_a5xx_hw_emit_blend_mrt(
          tmp, blend_en && !logic_op_en,
          bsrc_c, bdst_c, bop_c, bsrc_a, bdst_a, bop_a,
          st->has_dyn_color_write_mask ? st->color_write_mask : pipe->color_write_mask,
@@ -7286,6 +7311,8 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
          st->has_dyn_logic_op ? st->logic_op : pipe->logic_op,
          st->mrt_count,
          valid_mrt_masks,
+         mrt_blend_cnt > 0 ? mrt_blends : NULL,
+         mrt_blend_cnt,
          st->has_dyn_alpha_to_coverage ? st->alpha_to_coverage : pipe->alpha_to_coverage,
          st->has_dyn_alpha_to_one ? st->alpha_to_one : pipe->alpha_to_one,
          st->has_dyn_sample_mask ? st->sample_mask : pipe->sample_mask,

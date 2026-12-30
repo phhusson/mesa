@@ -1504,46 +1504,68 @@ vk_logic_op(uint32_t op)
 }
 
 extern "C" unsigned
-tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
-                           uint32_t src_c, uint32_t dst_c, uint32_t op_c,
-                           uint32_t src_a, uint32_t dst_a, uint32_t op_a,
-                           uint32_t write_mask, const float bc[4],
-                           bool logic_op_enable, uint32_t logic_op,
-                           uint32_t mrt_count,
-                           uint32_t mrt_write_masks,
-                           bool alpha_to_coverage, bool alpha_to_one,
-                           uint32_t sample_mask, uint32_t late_z_mode)
+tu_a5xx_hw_emit_blend_mrt(uint32_t *out, bool enable,
+                          uint32_t src_c, uint32_t dst_c, uint32_t op_c,
+                          uint32_t src_a, uint32_t dst_a, uint32_t op_a,
+                          uint32_t write_mask, const float bc[4],
+                          bool logic_op_enable, uint32_t logic_op,
+                          uint32_t mrt_count,
+                          uint32_t mrt_write_masks,
+                          const struct tu_a5xx_mrt_blend *mrt_blends,
+                          uint32_t mrt_blend_count,
+                          bool alpha_to_coverage, bool alpha_to_one,
+                          uint32_t sample_mask, uint32_t late_z_mode)
 {
    uint32_t *p = out;
-   bool do_blend = enable && !logic_op_enable;
    auto is_dual = [](uint32_t f) { return f >= 15u && f <= 18u; };
-   bool dual_src = do_blend &&
-      (is_dual(src_c) || is_dual(dst_c) || is_dual(src_a) || is_dual(dst_a));
+   uint32_t n_mrts = mrt_count > 0 ? (mrt_count > 8u ? 8u : mrt_count) : 1u;
+   bool any_blend = false;
+   bool dual_src = false;
+   for (uint32_t i = 0; i < n_mrts; i++) {
+      bool b_en = (mrt_blends && i < mrt_blend_count) ? (mrt_blends[i].enable && !logic_op_enable)
+                                                      : (enable && !logic_op_enable);
+      if (i < mrt_count && b_en) {
+         any_blend = true;
+         uint32_t sc = (mrt_blends && i < mrt_blend_count) ? mrt_blends[i].src_c : src_c;
+         uint32_t dc = (mrt_blends && i < mrt_blend_count) ? mrt_blends[i].dst_c : dst_c;
+         uint32_t sa = (mrt_blends && i < mrt_blend_count) ? mrt_blends[i].src_a : src_a;
+         uint32_t da = (mrt_blends && i < mrt_blend_count) ? mrt_blends[i].dst_a : dst_a;
+         if (i == 0 && (is_dual(sc) || is_dual(dc) || is_dual(sa) || is_dual(da)))
+            dual_src = true;
+      }
+   }
    enum a3xx_rop_code rop = logic_op_enable ? vk_logic_op(logic_op) : ROP_COPY;
    /* Every ROP except CLEAR, COPY, COPY_INVERTED, SET reads the destination. */
    bool rop_reads_dst = logic_op_enable &&
                         rop != ROP_CLEAR && rop != ROP_COPY &&
                         rop != ROP_COPY_INVERTED && rop != ROP_SET;
    emit_pkt4(&p, REG_A5XX_RB_BLEND_CNTL, 1);
-   *p++ = A5XX_RB_BLEND_CNTL_ENABLE_BLEND((do_blend || rop_reads_dst) ? 1u : 0u) |
+   *p++ = A5XX_RB_BLEND_CNTL_ENABLE_BLEND((any_blend || rop_reads_dst) ? 1u : 0u) |
           (dual_src ? A5XX_RB_BLEND_CNTL_DUAL_COLOR_IN_ENABLE : 0u) |
           (alpha_to_coverage ? A5XX_RB_BLEND_CNTL_ALPHA_TO_COVERAGE : 0u) |
           (alpha_to_one ? A5XX_RB_BLEND_CNTL_ALPHA_TO_ONE : 0u) |
           A5XX_RB_BLEND_CNTL_SAMPLE_MASK(sample_mask & 0xffffu);
 
-   uint32_t blend_ctrl = A5XX_RB_MRT_BLEND_CONTROL_RGB_SRC_FACTOR(vk_blend_factor(src_c)) |
-                         A5XX_RB_MRT_BLEND_CONTROL_RGB_BLEND_OPCODE(vk_blend_op(op_c)) |
-                         A5XX_RB_MRT_BLEND_CONTROL_RGB_DEST_FACTOR(vk_blend_factor(dst_c)) |
-                         A5XX_RB_MRT_BLEND_CONTROL_ALPHA_SRC_FACTOR(vk_blend_factor(src_a)) |
-                         A5XX_RB_MRT_BLEND_CONTROL_ALPHA_BLEND_OPCODE(vk_blend_op(op_a)) |
-                         A5XX_RB_MRT_BLEND_CONTROL_ALPHA_DEST_FACTOR(vk_blend_factor(dst_a));
-   uint32_t n_mrts = mrt_count > 0 ? (mrt_count > 8u ? 8u : mrt_count) : 1u;
    uint32_t rcomp = 0;
    for (uint32_t i = 0; i < n_mrts; i++) {
+      bool b_en = (mrt_blends && i < mrt_blend_count) ? (mrt_blends[i].enable && !logic_op_enable)
+                                                      : (enable && !logic_op_enable);
+      uint32_t sc = (mrt_blends && i < mrt_blend_count) ? mrt_blends[i].src_c : src_c;
+      uint32_t dc = (mrt_blends && i < mrt_blend_count) ? mrt_blends[i].dst_c : dst_c;
+      uint32_t oc = (mrt_blends && i < mrt_blend_count) ? mrt_blends[i].op_c  : op_c;
+      uint32_t sa = (mrt_blends && i < mrt_blend_count) ? mrt_blends[i].src_a : src_a;
+      uint32_t da = (mrt_blends && i < mrt_blend_count) ? mrt_blends[i].dst_a : dst_a;
+      uint32_t oa = (mrt_blends && i < mrt_blend_count) ? mrt_blends[i].op_a  : op_a;
+      uint32_t blend_ctrl = A5XX_RB_MRT_BLEND_CONTROL_RGB_SRC_FACTOR(vk_blend_factor(sc)) |
+                            A5XX_RB_MRT_BLEND_CONTROL_RGB_BLEND_OPCODE(vk_blend_op(oc)) |
+                            A5XX_RB_MRT_BLEND_CONTROL_RGB_DEST_FACTOR(vk_blend_factor(dc)) |
+                            A5XX_RB_MRT_BLEND_CONTROL_ALPHA_SRC_FACTOR(vk_blend_factor(sa)) |
+                            A5XX_RB_MRT_BLEND_CONTROL_ALPHA_BLEND_OPCODE(vk_blend_op(oa)) |
+                            A5XX_RB_MRT_BLEND_CONTROL_ALPHA_DEST_FACTOR(vk_blend_factor(da));
       uint32_t wm = (i < mrt_count) ? ((mrt_write_masks >> (i * 4u)) & 0xfu) : 0u;
       uint32_t mrt_ctrl = (i < mrt_count && wm != 0)
                              ? (A5XX_RB_MRT_CONTROL_COMPONENT_ENABLE(wm) |
-                                (do_blend ? (A5XX_RB_MRT_CONTROL_BLEND | A5XX_RB_MRT_CONTROL_BLEND2) : 0) |
+                                (b_en ? (A5XX_RB_MRT_CONTROL_BLEND | A5XX_RB_MRT_CONTROL_BLEND2) : 0) |
                                 A5XX_RB_MRT_CONTROL_ROP_CODE(rop) |
                                 (logic_op_enable ? A5XX_RB_MRT_CONTROL_ROP_ENABLE : 0))
                              : 0;
@@ -1588,7 +1610,7 @@ tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
    *p++ = A5XX_RB_BLEND_ALPHA_F32(c3);
 
    emit_pkt4(&p, REG_A5XX_SP_BLEND_CNTL, 1);
-   *p++ = A5XX_SP_BLEND_CNTL_ENABLE_BLEND((do_blend || rop_reads_dst) ? 1u : 0u) |
+   *p++ = A5XX_SP_BLEND_CNTL_ENABLE_BLEND((any_blend || rop_reads_dst) ? 1u : 0u) |
           (dual_src ? A5XX_SP_BLEND_CNTL_DUAL_COLOR_IN_ENABLE : 0u) |
           (alpha_to_coverage ? A5XX_SP_BLEND_CNTL_ALPHA_TO_COVERAGE : 0u) |
           A5XX_SP_BLEND_CNTL_UNK8;
@@ -1602,6 +1624,23 @@ tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
    *p++ = A5XX_GRAS_SU_DEPTH_PLANE_CNTL_Z_MODE(zmode);
 
    return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
+                           uint32_t src_c, uint32_t dst_c, uint32_t op_c,
+                           uint32_t src_a, uint32_t dst_a, uint32_t op_a,
+                           uint32_t write_mask, const float bc[4],
+                           bool logic_op_enable, uint32_t logic_op,
+                           uint32_t mrt_count,
+                           uint32_t mrt_write_masks,
+                           bool alpha_to_coverage, bool alpha_to_one,
+                           uint32_t sample_mask, uint32_t late_z_mode)
+{
+   return tu_a5xx_hw_emit_blend_mrt(
+      out, enable, src_c, dst_c, op_c, src_a, dst_a, op_a, write_mask, bc,
+      logic_op_enable, logic_op, mrt_count, mrt_write_masks, NULL, 0,
+      alpha_to_coverage, alpha_to_one, sample_mask, late_z_mode);
 }
 
 extern "C" unsigned

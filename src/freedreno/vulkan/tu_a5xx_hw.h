@@ -299,6 +299,25 @@ unsigned tu_a5xx_hw_emit_raster(uint32_t *out, uint32_t cull_mode,
 unsigned tu_a5xx_hw_emit_depth_bias(uint32_t *out, float constant_factor,
                                     float clamp, float slope_factor);
 
+struct tu_a5xx_mrt_blend {
+   bool enable;
+   uint32_t src_c, dst_c, op_c;
+   uint32_t src_a, dst_a, op_a;
+};
+
+/* Emit MRT color blend / logicOp state and write mask with per-MRT blend states. */
+unsigned tu_a5xx_hw_emit_blend_mrt(uint32_t *out, bool enable,
+                                   uint32_t src_c, uint32_t dst_c, uint32_t op_c,
+                                   uint32_t src_a, uint32_t dst_a, uint32_t op_a,
+                                   uint32_t write_mask, const float bc[4],
+                                   bool logic_op_enable, uint32_t logic_op,
+                                   uint32_t mrt_count,
+                                   uint32_t mrt_write_masks,
+                                   const struct tu_a5xx_mrt_blend *mrt_blends,
+                                   uint32_t mrt_blend_count,
+                                   bool alpha_to_coverage, bool alpha_to_one,
+                                   uint32_t sample_mask, uint32_t late_z_mode);
+
 /* Emit MRT0 color blend / logicOp state and write mask (preserving RT1..mrt_count-1). */
 unsigned tu_a5xx_hw_emit_blend_mrt0(uint32_t *out, bool enable,
                                     uint32_t src_c, uint32_t dst_c, uint32_t op_c,

@@ -322,6 +322,8 @@ struct tu_a5xx_pipeline {
    uint32_t blend_src_a, blend_dst_a, blend_op_a;
    uint32_t color_write_mask;
    uint32_t mrt_write_masks;
+   uint32_t mrt_blend_count;
+   struct tu_a5xx_mrt_blend mrt_blends[8];
    float blend_constants[4];
    /* Static viewport / scissor */
    bool has_static_vp;
