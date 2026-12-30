@@ -266,6 +266,12 @@ struct tu_a5xx_pipeline {
    struct ir3_shader *vs_shader;
    struct ir3_shader_variant *vs_variant;
    struct tu_suballoc_bo vs_binary_bo;
+   struct ir3_shader *hs_shader;
+   struct ir3_shader_variant *hs_variant;
+   struct tu_suballoc_bo hs_binary_bo;
+   struct ir3_shader *ds_shader;
+   struct ir3_shader_variant *ds_variant;
+   struct tu_suballoc_bo ds_binary_bo;
    struct ir3_shader *gs_shader;
    struct ir3_shader_variant *gs_variant;
    struct tu_suballoc_bo gs_binary_bo;
@@ -273,6 +279,7 @@ struct tu_a5xx_pipeline {
    struct ir3_shader_variant *fs_variant;
    struct tu_suballoc_bo fs_binary_bo;
    struct tu_a5xx_gfx_prog gfx_hw_prog;
+   uint32_t tess_patch_control_points;
    uint32_t topology;
    uint32_t vtx_binding_count;
    struct {
@@ -507,6 +514,8 @@ struct tu_a5xx_device_state {
 
    struct tu_bo *vsc_size_bo;
    struct tu_bo *vsc_pipe_bo;
+   struct tu_bo *tess_factor_bo;
+   struct tu_bo *tess_param_bo;
 
    struct tu_bo *staging_bo;
    uint64_t staging_size;

@@ -6,6 +6,8 @@
 #include "tu_a5xx_internal.h"
 #include "nir/nir_xfb_info.h"
 
+static bool tu_a5xx_ensure_tess_bos(struct tu_device *device);
+
 struct tu_a5xx_cmd_state *
 tu_a5xx_get_cmd_state(VkCommandBuffer commandBuffer, bool create)
 {
@@ -118,6 +120,7 @@ tu_a5xx_get_features(struct tu_physical_device *pdevice,
    features->shaderStorageImageArrayDynamicIndexing = true;
    features->shaderClipDistance = true;
    features->shaderCullDistance = true;
+   features->tessellationShader = true;
 
    /* Vulkan 1.1 core */
    features->storageBuffer16BitAccess = false;
@@ -295,6 +298,14 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
    props->transformFeedbackStreamsLinesTriangles = false;
    props->transformFeedbackRasterizationStreamSelect = false;
    props->transformFeedbackDraw = false;
+   props->maxTessellationGenerationLevel = 64;
+   props->maxTessellationPatchSize = 32;
+   props->maxTessellationControlPerVertexInputComponents = 64;
+   props->maxTessellationControlPerVertexOutputComponents = 64;
+   props->maxTessellationControlPerPatchOutputComponents = 120;
+   props->maxTessellationControlTotalOutputComponents = 4096;
+   props->maxTessellationEvaluationInputComponents = 64;
+   props->maxTessellationEvaluationOutputComponents = 64;
    props->maxViewports = 1;
    props->maxViewportDimensions[0] = MAX_VIEWPORT_SIZE;
    props->maxViewportDimensions[1] = MAX_VIEWPORT_SIZE;
@@ -2613,6 +2624,14 @@ tu_a5xx_DestroyPipeline(VkDevice _device,
          tu_suballoc_bo_free(&device->pipeline_suballoc, &pipe->vs_binary_bo);
          ir3_shader_destroy(pipe->vs_shader);
       }
+      if (pipe->hs_shader) {
+         tu_suballoc_bo_free(&device->pipeline_suballoc, &pipe->hs_binary_bo);
+         ir3_shader_destroy(pipe->hs_shader);
+      }
+      if (pipe->ds_shader) {
+         tu_suballoc_bo_free(&device->pipeline_suballoc, &pipe->ds_binary_bo);
+         ir3_shader_destroy(pipe->ds_shader);
+      }
       if (pipe->gs_shader) {
          tu_suballoc_bo_free(&device->pipeline_suballoc, &pipe->gs_binary_bo);
          ir3_shader_destroy(pipe->gs_shader);
@@ -3801,20 +3820,52 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
       }
 
       bool has_gs = false;
+      bool has_tess = false;
+      unsigned tess_mode = IR3_TESS_NONE;
+      bool tess_lower_left = false;
+      uint32_t tess_cp = ci->pTessellationState
+         ? ci->pTessellationState->patchControlPoints : 0u;
+      if (ci->pTessellationState) {
+         const VkPipelineTessellationDomainOriginStateCreateInfo *do_info =
+            vk_find_struct_const(ci->pTessellationState->pNext,
+                                 PIPELINE_TESSELLATION_DOMAIN_ORIGIN_STATE_CREATE_INFO);
+         if (do_info && do_info->domainOrigin == VK_TESSELLATION_DOMAIN_ORIGIN_LOWER_LEFT)
+            tess_lower_left = true;
+      }
+      pipe->tess_patch_control_points = tess_cp;
       for (uint32_t s = 0; s < ci->stageCount; s++) {
          if (ci->pStages[s].stage == VK_SHADER_STAGE_GEOMETRY_BIT)
             has_gs = true;
+         if (ci->pStages[s].stage == VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT ||
+             ci->pStages[s].stage == VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT)
+            has_tess = true;
       }
 
-      for (uint32_t s = 0; s < ci->stageCount; s++) {
+      /* First pass: convert all stages to NIR so TES determines key.tessellation. */
+      nir_shader *stage_nir[16] = {};
+      for (uint32_t s = 0; s < ci->stageCount && s < 16u; s++) {
          const VkPipelineShaderStageCreateInfo *st = &ci->pStages[s];
          nir_shader *nir = NULL;
          VkResult res = vk_pipeline_shader_stage_to_nir(
             &device->vk, ci->flags, st, &spirv_opts, nir_options, NULL, &nir);
          if (res != VK_SUCCESS || !nir) {
+            for (uint32_t k = 0; k < s; k++)
+               if (stage_nir[k]) ralloc_free(stage_nir[k]);
             tu_a5xx_DestroyPipeline(_device, tu_a5xx_pipeline_to_handle(pipe), pAllocator);
             return res != VK_SUCCESS ? res : VK_ERROR_INVALID_SHADER_NV;
          }
+         stage_nir[s] = nir;
+         if ((nir->info.stage == MESA_SHADER_TESS_EVAL ||
+              nir->info.stage == MESA_SHADER_TESS_CTRL) &&
+             nir->info.tess._primitive_mode != TESS_PRIMITIVE_UNSPECIFIED)
+            tess_mode = ir3_tess_mode(nir->info.tess._primitive_mode);
+      }
+      if (has_tess && tess_mode == IR3_TESS_NONE)
+         tess_mode = IR3_TESS_TRIANGLES;
+
+      for (uint32_t s = 0; s < ci->stageCount && s < 16u; s++) {
+         const VkPipelineShaderStageCreateInfo *st = &ci->pStages[s];
+         nir_shader *nir = stage_nir[s];
 
          NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_ssbo | nir_var_mem_ubo,
                   nir_address_format_32bit_index_offset);
@@ -3877,8 +3928,15 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
             ir3_shader_from_nir(device->compiler, nir, &shader_opts);
          struct ir3_shader_key key = {};
          if (has_gs && (st->stage == VK_SHADER_STAGE_VERTEX_BIT ||
+                        st->stage == VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT ||
                         st->stage == VK_SHADER_STAGE_GEOMETRY_BIT)) {
             key.has_gs = true;
+         }
+         if (has_tess && (st->stage == VK_SHADER_STAGE_VERTEX_BIT ||
+                          st->stage == VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT ||
+                          st->stage == VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT ||
+                          st->stage == VK_SHADER_STAGE_GEOMETRY_BIT)) {
+            key.tessellation = tess_mode;
          }
          struct ir3_shader_variant *v = ir3_shader_create_variant(sh, &key, false);
          if (!v) {
@@ -3891,9 +3949,11 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          uint32_t alloc_bytes = MAX2(bin_bytes, v->info.size);
          struct tu_suballoc_bo *bo =
             (st->stage == VK_SHADER_STAGE_VERTEX_BIT) ? &pipe->vs_binary_bo :
+            (st->stage == VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT) ? &pipe->hs_binary_bo :
+            (st->stage == VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT) ? &pipe->ds_binary_bo :
             (st->stage == VK_SHADER_STAGE_GEOMETRY_BIT) ? &pipe->gs_binary_bo :
             &pipe->fs_binary_bo;
-         res = tu_suballoc_bo_alloc(bo, &device->pipeline_suballoc, alloc_bytes, 128);
+         VkResult res = tu_suballoc_bo_alloc(bo, &device->pipeline_suballoc, alloc_bytes, 128);
          if (res != VK_SUCCESS) {
             ir3_shader_destroy(sh);
             tu_a5xx_DestroyPipeline(_device, tu_a5xx_pipeline_to_handle(pipe), pAllocator);
@@ -3908,6 +3968,8 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
 
          struct tu_a5xx_gfx_stage *gs =
             (st->stage == VK_SHADER_STAGE_VERTEX_BIT) ? &pipe->gfx_hw_prog.vs :
+            (st->stage == VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT) ? &pipe->gfx_hw_prog.hs :
+            (st->stage == VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT) ? &pipe->gfx_hw_prog.ds :
             (st->stage == VK_SHADER_STAGE_GEOMETRY_BIT) ? &pipe->gfx_hw_prog.gs :
             &pipe->gfx_hw_prog.fs;
          gs->shader_iova = bo->iova;
@@ -3922,6 +3984,14 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          if (st->stage == VK_SHADER_STAGE_VERTEX_BIT) {
             pipe->vs_shader = sh;
             pipe->vs_variant = v;
+         } else if (st->stage == VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT) {
+            pipe->hs_shader = sh;
+            pipe->hs_variant = v;
+            pipe->gfx_hw_prog.has_tess = true;
+         } else if (st->stage == VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT) {
+            pipe->ds_shader = sh;
+            pipe->ds_variant = v;
+            pipe->gfx_hw_prog.has_tess = true;
          } else if (st->stage == VK_SHADER_STAGE_GEOMETRY_BIT) {
             pipe->gs_shader = sh;
             pipe->gs_variant = v;
@@ -3967,9 +4037,11 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          }
       }
       struct ir3_shader_variant *vs = pipe->vs_variant;
+      struct ir3_shader_variant *hsv = pipe->hs_variant;
+      struct ir3_shader_variant *dsv = pipe->ds_variant;
       struct ir3_shader_variant *gsv = pipe->gs_variant;
       struct ir3_shader_variant *fs = pipe->fs_variant;
-      struct ir3_shader_variant *last_geom = gsv ? gsv : vs;
+      struct ir3_shader_variant *last_geom = gsv ? gsv : (dsv ? dsv : vs);
       gp->vertex_regid = vs ? ir3_find_sysval_regid(vs, SYSTEM_VALUE_VERTEX_ID_ZERO_BASE) : (63u << 2);
       gp->instance_regid = vs ? ir3_find_sysval_regid(vs, SYSTEM_VALUE_INSTANCE_ID) : (63u << 2);
       bool gs_reads_primid = gsv &&
@@ -4137,6 +4209,78 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          gp->vs_out_regid[k] = l.var[k].regid;
          gp->vs_out_compmask[k] = l.var[k].compmask;
          gp->vs_out_loc[k] = l.var[k].loc;
+      }
+
+      if (hsv && dsv && tu_a5xx_ensure_tess_bos(device)) {
+         struct tu_a5xx_device_state *ds = tu_a5xx_dev_state(device);
+         gp->tess_factor_iova = ds->tess_factor_bo->iova;
+         gp->tess_patch_control_points = MAX2(1u, pipe->tess_patch_control_points);
+         gp->tess_vertices_out = MAX2(1u, (uint32_t)hsv->tess.tcs_vertices_out);
+         gp->tess_mode = tess_mode;
+         switch (dsv->tess.spacing) {
+         case TESS_SPACING_FRACTIONAL_ODD:
+            gp->tess_spacing = ODD_SPACING;
+            break;
+         case TESS_SPACING_FRACTIONAL_EVEN:
+            gp->tess_spacing = EVEN_SPACING;
+            break;
+         default:
+            gp->tess_spacing = EQUAL_SPACING;
+            break;
+         }
+         bool ccw = dsv->tess.ccw || hsv->tess.ccw;
+         gp->tess_cw = tess_lower_left ? ccw : !ccw;
+         gp->tess_connected = !dsv->tess.point_mode;
+         gp->vs_tcs_header_regid = vs ? ir3_find_sysval_regid(vs, SYSTEM_VALUE_TCS_HEADER_IR3) : (63u << 2);
+         gp->vs_rel_patch_id_regid = vs ? ir3_find_sysval_regid(vs, SYSTEM_VALUE_REL_PATCH_ID_IR3) : (63u << 2);
+         gp->hs_tcs_header_regid = ir3_find_sysval_regid(hsv, SYSTEM_VALUE_TCS_HEADER_IR3);
+         gp->hs_rel_patch_id_regid = ir3_find_sysval_regid(hsv, SYSTEM_VALUE_REL_PATCH_ID_IR3);
+         {
+            uint32_t max_verts = MAX2(gp->tess_patch_control_points, gp->tess_vertices_out);
+            uint32_t prims_per_wave = max_verts ? MAX2(1u, 32u / max_verts) : 1u;
+            uint32_t vs_out_bytes = vs ? MAX2(1u, (uint32_t)vs->output_size * 4u) : 16u;
+            uint32_t hs_out_bytes = (uint32_t)hsv->output_size * 4u;
+            uint32_t total_bytes = prims_per_wave * (gp->tess_patch_control_points * vs_out_bytes + hs_out_bytes);
+            gp->hs_local_size = (total_bytes > 0x3fffu) ? 64u : MAX2(1u, (total_bytes + 0xffu) >> 8);
+         }
+         if (vs) {
+            uint32_t vs_primid = ir3_find_sysval_regid(vs, SYSTEM_VALUE_PRIMITIVE_ID);
+            if (vs_primid != (63u << 2))
+               gp->primid_regid = vs_primid;
+         }
+         gp->ds_primid_regid = ir3_find_sysval_regid(dsv, SYSTEM_VALUE_PRIMITIVE_ID);
+         gp->ds_patchid_regid = ir3_find_sysval_regid(dsv, SYSTEM_VALUE_REL_PATCH_ID_IR3);
+         uint32_t tcoord = ir3_find_sysval_regid(dsv, SYSTEM_VALUE_TESS_COORD);
+         gp->ds_tessx_regid = (tcoord != (63u << 2)) ? tcoord : (63u << 2);
+         gp->ds_tessy_regid = (tcoord != (63u << 2)) ? (tcoord + 1u) : (63u << 2);
+         uint32_t ds_pos_regid = ir3_find_output_regid(dsv, VARYING_SLOT_POS);
+         gp->ds_pos_loc = l.max_loc;
+         if (ds_pos_regid != (63u << 2))
+            ir3_link_add(&l, VARYING_SLOT_POS, ds_pos_regid, 0xf, l.max_loc);
+         uint32_t ds_psize_regid = ir3_find_output_regid(dsv, VARYING_SLOT_PSIZ);
+         gp->ds_psize_loc = 0xffu;
+         gp->ds_writes_psize = dsv->writes_psize;
+         if (ds_psize_regid != (63u << 2)) {
+            gp->ds_psize_loc = l.max_loc;
+            ir3_link_add(&l, VARYING_SLOT_PSIZ, ds_psize_regid, 0x1, l.max_loc);
+         }
+         gp->ds_clip_mask = dsv->clip_mask;
+         gp->ds_cull_mask = dsv->cull_mask;
+         gp->ds_clip0_loc = 0xffu;
+         gp->ds_clip1_loc = 0xffu;
+         for (unsigned k = 0; k < l.cnt; k++) {
+            if (l.var[k].slot == VARYING_SLOT_CLIP_DIST0)
+               gp->ds_clip0_loc = l.var[k].loc;
+            if (l.var[k].slot == VARYING_SLOT_CLIP_DIST1)
+               gp->ds_clip1_loc = l.var[k].loc;
+         }
+         gp->ds_out_cnt = MIN2(l.cnt, 32u);
+         gp->ds_max_loc = l.max_loc;
+         for (unsigned k = 0; k < gp->ds_out_cnt; k++) {
+            gp->ds_out_regid[k] = l.var[k].regid;
+            gp->ds_out_compmask[k] = l.var[k].compmask;
+            gp->ds_out_loc[k] = l.var[k].loc;
+         }
       }
 
       if (gsv) {
@@ -5744,6 +5888,29 @@ tu_a5xx_CmdNextSubpass2(VkCommandBuffer commandBuffer,
 #define TU_A5XX_VSC_PIPE_STRIDE 0x10000u /* 64 KB per pipe, 1 MB total */
 
 static bool
+tu_a5xx_ensure_tess_bos(struct tu_device *device)
+{
+   struct tu_a5xx_device_state *ds = tu_a5xx_dev_state(device);
+   if (ds->tess_factor_bo && ds->tess_param_bo)
+      return true;
+   const uint32_t sz = 4u * 1024u * 1024u;
+   if (!ds->tess_factor_bo &&
+       tu_bo_init_new(device, NULL, &ds->tess_factor_bo, sz,
+                      (enum tu_bo_alloc_flags)TU_BO_ALLOC_INTERNAL_RESOURCE,
+                      "a5xx_tess_factor") != VK_SUCCESS)
+      return false;
+   if (!ds->tess_param_bo &&
+       tu_bo_init_new(device, NULL, &ds->tess_param_bo, sz,
+                      (enum tu_bo_alloc_flags)TU_BO_ALLOC_INTERNAL_RESOURCE,
+                      "a5xx_tess_param") != VK_SUCCESS) {
+      tu_bo_finish(device, ds->tess_factor_bo);
+      ds->tess_factor_bo = NULL;
+      return false;
+   }
+   return true;
+}
+
+static bool
 tu_a5xx_ensure_vsc_bos(struct tu_device *device)
 {
    struct tu_a5xx_device_state *ds = tu_a5xx_dev_state(device);
@@ -7050,6 +7217,120 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
          tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->vs_variant, false);
       if (pipe->fs_variant)
          tu_a5xx_emit_gfx_immediates(&cmd->cs, pipe->fs_variant, true);
+      if (pipe->hs_variant && pipe->ds_variant && pipe->vs_variant) {
+         struct tu_a5xx_device_state *ds = tu_a5xx_dev_state(cmd->device);
+         if (tu_a5xx_ensure_tess_bos(cmd->device)) {
+            const struct ir3_shader_variant *vs = pipe->vs_variant;
+            const struct ir3_shader_variant *hsv = pipe->hs_variant;
+            const struct ir3_shader_variant *dsv = pipe->ds_variant;
+            const struct ir3_const_state *vs_cs = ir3_const_state(vs);
+            const struct ir3_const_state *hs_cs = ir3_const_state(hsv);
+            const struct ir3_const_state *ds_cs = ir3_const_state(dsv);
+            uint32_t cp = MAX2(1u, pipe->tess_patch_control_points);
+            uint32_t vs_stride = vs->output_size * 4u;
+            uint32_t vs_params[4] = { vs_stride * cp, vs_stride, 0, 0 };
+            if (vs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].size_vec4 > 0) {
+               uint32_t off = vs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].offset_vec4 * 4u;
+               ndw = tu_a5xx_hw_emit_xs_consts(tmp, 0, off, 4u, vs_params);
+               tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+            }
+            uint64_t tfi = ds->tess_factor_bo->iova;
+            uint64_t tpi = ds->tess_param_bo->iova;
+            uint32_t hs_params[8] = {
+               vs_stride * cp, vs_stride, hsv->output_size, cp,
+               (uint32_t)tpi, (uint32_t)(tpi >> 32),
+               (uint32_t)tfi, (uint32_t)(tfi >> 32),
+            };
+            if (hs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].size_vec4 > 0 ||
+                hs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_MAP].size_vec4 > 0 ||
+                hsv->imm_state.count > 0) {
+               uint32_t hs_consts[128] = {};
+               uint32_t max_dw = 0;
+               if (hs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].size_vec4 > 0) {
+                  uint32_t off = hs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].offset_vec4 * 4u;
+                  if (off + 8u <= ARRAY_SIZE(hs_consts)) {
+                     memcpy(hs_consts + off, hs_params, sizeof(hs_params));
+                     max_dw = MAX2(max_dw, off + 8u);
+                  }
+               }
+               if (hs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_MAP].size_vec4 > 0) {
+                  uint32_t off = hs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_MAP].offset_vec4 * 4u;
+                  uint32_t map_dw = ALIGN_POT(hsv->input_size, 4u);
+                  uint32_t map_max = hs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_MAP].size_vec4 * 4u;
+                  map_dw = MIN2(map_dw, map_max);
+                  if (map_dw > 0 && off + map_dw <= ARRAY_SIZE(hs_consts)) {
+                     memcpy(hs_consts + off, vs->output_loc,
+                            MIN2(map_dw * 4u, sizeof(vs->output_loc)));
+                     max_dw = MAX2(max_dw, off + map_dw);
+                  }
+               }
+               if (hsv->imm_state.count > 0) {
+                  uint32_t off = hs_cs->allocs.max_const_offset_vec4 * 4u;
+                  uint32_t imm_dw = MIN2(hsv->imm_state.count,
+                                         off < ARRAY_SIZE(hs_consts) ? (uint32_t)ARRAY_SIZE(hs_consts) - off : 0u);
+                  if (imm_dw > 0) {
+                     memcpy(hs_consts + off, hsv->imm_state.values, imm_dw * 4u);
+                     max_dw = MAX2(max_dw, off + imm_dw);
+                  }
+               }
+               if (max_dw > 0) {
+                  uint32_t total_dw = MIN2(ALIGN_POT(max_dw, 16u), (uint32_t)ARRAY_SIZE(hs_consts));
+                  for (uint32_t off = 0; off < total_dw; off += 64u) {
+                     uint32_t chunk = MIN2(total_dw - off, 64u);
+                     ndw = tu_a5xx_hw_emit_xs_consts(tmp, 2, off, chunk, hs_consts + off);
+                     tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+                  }
+               }
+            }
+            uint32_t ds_params[8] = {
+               0, dsv->output_size * 4u, hsv->output_size,
+               MAX2(1u, (uint32_t)hsv->tess.tcs_vertices_out),
+               (uint32_t)tpi, (uint32_t)(tpi >> 32),
+               (uint32_t)tfi, (uint32_t)(tfi >> 32),
+            };
+            if (ds_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].size_vec4 > 0 ||
+                ds_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_MAP].size_vec4 > 0 ||
+                dsv->imm_state.count > 0) {
+               uint32_t ds_consts[128] = {};
+               uint32_t max_dw = 0;
+               if (ds_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].size_vec4 > 0) {
+                  uint32_t off = ds_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].offset_vec4 * 4u;
+                  if (off + 8u <= ARRAY_SIZE(ds_consts)) {
+                     memcpy(ds_consts + off, ds_params, sizeof(ds_params));
+                     max_dw = MAX2(max_dw, off + 8u);
+                  }
+               }
+               if (ds_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_MAP].size_vec4 > 0) {
+                  uint32_t off = ds_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_MAP].offset_vec4 * 4u;
+                  uint32_t map_dw = ALIGN_POT(dsv->input_size, 4u);
+                  uint32_t map_max = ds_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_MAP].size_vec4 * 4u;
+                  map_dw = MIN2(map_dw, map_max);
+                  if (map_dw > 0 && off + map_dw <= ARRAY_SIZE(ds_consts)) {
+                     memcpy(ds_consts + off, hsv->output_loc,
+                            MIN2(map_dw * 4u, sizeof(hsv->output_loc)));
+                     max_dw = MAX2(max_dw, off + map_dw);
+                  }
+               }
+               if (dsv->imm_state.count > 0) {
+                  uint32_t off = ds_cs->allocs.max_const_offset_vec4 * 4u;
+                  uint32_t imm_dw = MIN2(dsv->imm_state.count,
+                                         off < ARRAY_SIZE(ds_consts) ? (uint32_t)ARRAY_SIZE(ds_consts) - off : 0u);
+                  if (imm_dw > 0) {
+                     memcpy(ds_consts + off, dsv->imm_state.values, imm_dw * 4u);
+                     max_dw = MAX2(max_dw, off + imm_dw);
+                  }
+               }
+               if (max_dw > 0) {
+                  uint32_t total_dw = MIN2(ALIGN_POT(max_dw, 16u), (uint32_t)ARRAY_SIZE(ds_consts));
+                  for (uint32_t off = 0; off < total_dw; off += 64u) {
+                     uint32_t chunk = MIN2(total_dw - off, 64u);
+                     ndw = tu_a5xx_hw_emit_xs_consts(tmp, 4, off, chunk, ds_consts + off);
+                     tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+                  }
+               }
+            }
+         }
+      }
       if (pipe->gs_variant && pipe->vs_variant) {
          const struct ir3_shader_variant *vs = pipe->vs_variant;
          const struct ir3_shader_variant *gsv = pipe->gs_variant;
@@ -7133,7 +7414,13 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
    unsigned ndw = tu_a5xx_hw_emit_draw(tmp,
                                        st->has_dyn_topology ? st->topology : pipe->topology,
                                        vertexCount, instanceCount, firstVertex, firstInstance);
-   if (pipe->gfx_hw_prog.has_gs) {
+   if (pipe->gfx_hw_prog.has_tess) {
+      st->gmem_has_gs = true;
+      uint32_t ptype = (pipe->gfx_hw_prog.tess_mode == IR3_TESS_QUADS) ? 0u :
+                       (pipe->gfx_hw_prog.tess_mode == IR3_TESS_TRIANGLES) ? 1u : 2u;
+      tu_a5xx_hw_set_draw_tess_enable(tmp, ndw, pipe->gfx_hw_prog.has_gs,
+                                      ptype, pipe->gfx_hw_prog.tess_patch_control_points);
+   } else if (pipe->gfx_hw_prog.has_gs) {
       st->gmem_has_gs = true;
       tu_a5xx_hw_set_draw_gs_enable(tmp, ndw);
    }
@@ -7168,7 +7455,13 @@ tu_a5xx_CmdDrawIndirectByteCountEXT(VkCommandBuffer commandBuffer,
                                             firstInstance,
                                             cbuf->vk.device_address + counterBufferOffset,
                                             counterOffset, vertexStride);
-   if (pipe->gfx_hw_prog.has_gs) {
+   if (pipe->gfx_hw_prog.has_tess) {
+      st->gmem_has_gs = true;
+      uint32_t ptype = (pipe->gfx_hw_prog.tess_mode == IR3_TESS_QUADS) ? 0u :
+                       (pipe->gfx_hw_prog.tess_mode == IR3_TESS_TRIANGLES) ? 1u : 2u;
+      tu_a5xx_hw_set_draw_tess_enable(tmp, ndw, pipe->gfx_hw_prog.has_gs,
+                                      ptype, pipe->gfx_hw_prog.tess_patch_control_points);
+   } else if (pipe->gfx_hw_prog.has_gs) {
       st->gmem_has_gs = true;
       tu_a5xx_hw_set_draw_gs_enable(tmp, ndw);
    }
@@ -7442,7 +7735,13 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
       tmp, st->has_dyn_topology ? st->topology : pipe->topology,
       indexCount, instanceCount, vertexOffset, firstInstance,
       idx_iova, max_indices, is_u16);
-   if (pipe->gfx_hw_prog.has_gs) {
+   if (pipe->gfx_hw_prog.has_tess) {
+      st->gmem_has_gs = true;
+      uint32_t ptype = (pipe->gfx_hw_prog.tess_mode == IR3_TESS_QUADS) ? 0u :
+                       (pipe->gfx_hw_prog.tess_mode == IR3_TESS_TRIANGLES) ? 1u : 2u;
+      tu_a5xx_hw_set_draw_tess_enable(tmp, ndw, pipe->gfx_hw_prog.has_gs,
+                                      ptype, pipe->gfx_hw_prog.tess_patch_control_points);
+   } else if (pipe->gfx_hw_prog.has_gs) {
       st->gmem_has_gs = true;
       tu_a5xx_hw_set_draw_gs_enable(tmp, ndw);
    }
@@ -7918,6 +8217,10 @@ tu_a5xx_device_finish(struct tu_device *device)
       tu_bo_finish(device, ds->vsc_size_bo);
    if (ds->vsc_pipe_bo)
       tu_bo_finish(device, ds->vsc_pipe_bo);
+   if (ds->tess_factor_bo)
+      tu_bo_finish(device, ds->tess_factor_bo);
+   if (ds->tess_param_bo)
+      tu_bo_finish(device, ds->tess_param_bo);
    if (ds->staging_bo)
       tu_bo_finish(device, ds->staging_bo);
    if (ds->cond_bo)

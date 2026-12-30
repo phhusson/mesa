@@ -46,9 +46,41 @@ struct tu_a5xx_gfx_stage {
 
 struct tu_a5xx_gfx_prog {
    struct tu_a5xx_gfx_stage vs;
+   struct tu_a5xx_gfx_stage hs;
+   struct tu_a5xx_gfx_stage ds;
    struct tu_a5xx_gfx_stage gs;
    struct tu_a5xx_gfx_stage fs;
+   bool has_tess;
    bool has_gs;
+   /* Tessellation shader state */
+   uint32_t tess_patch_control_points;
+   uint32_t tess_vertices_out;
+   uint32_t tess_spacing;       /* enum a4xx_tess_spacing */
+   uint32_t tess_mode;          /* IR3_TESS_* */
+   uint32_t hs_local_size;      /* SP_HS_CTRL_REG0[23:16] */
+   uint32_t hs_tcs_header_regid;
+   uint32_t hs_rel_patch_id_regid;
+   bool tess_cw;
+   bool tess_connected;
+   uint32_t ds_primid_regid;
+   uint32_t ds_patchid_regid;
+   uint32_t ds_tessx_regid;
+   uint32_t ds_tessy_regid;
+   uint32_t vs_tcs_header_regid;
+   uint32_t vs_rel_patch_id_regid;
+   uint32_t ds_pos_loc;
+   uint32_t ds_psize_loc;
+   bool ds_writes_psize;
+   uint32_t ds_out_cnt;
+   uint32_t ds_out_regid[32];
+   uint32_t ds_out_compmask[32];
+   uint32_t ds_out_loc[32];
+   uint32_t ds_max_loc;
+   uint8_t ds_clip_mask;
+   uint8_t ds_cull_mask;
+   uint8_t ds_clip0_loc;
+   uint8_t ds_clip1_loc;
+   uint64_t tess_factor_iova;
 
    uint32_t vertex_regid;
    uint32_t instance_regid;
@@ -360,6 +392,8 @@ unsigned tu_a5xx_hw_emit_xs_consts(uint32_t *out, int stage,
 
 /* Patch GS_ENABLE on draw packets previously emitted by tu_a5xx_hw_emit_draw*. */
 void tu_a5xx_hw_set_draw_gs_enable(uint32_t *dw, unsigned ndw);
+void tu_a5xx_hw_set_draw_tess_enable(uint32_t *dw, unsigned ndw, bool has_gs,
+                                     uint32_t patch_type, uint32_t patch_cp);
 
 /* Map VkFormat to A5XX texture format, swap, srgb, and default swizzle. */
 bool tu_a5xx_hw_vk_to_tex_fmt(uint32_t vk_format, uint32_t *out_fmt,

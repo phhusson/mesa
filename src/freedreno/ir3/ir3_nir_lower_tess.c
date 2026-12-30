@@ -49,14 +49,16 @@ build_invocation_id(nir_builder *b, struct state *state)
 static nir_def *
 build_vertex_id(nir_builder *b, struct state *state)
 {
-   return bitfield_extract(b, state->header, 6, 31);
+   uint32_t mask = (state->compiler && state->compiler->gen == 5) ? 15 : 31;
+   return bitfield_extract(b, state->header, 6, mask);
 }
 
 static nir_def *
 build_local_primitive_id(nir_builder *b, struct state *state)
 {
+   uint32_t mask = (state->compiler && state->compiler->gen == 5) ? 31 : 63;
    return bitfield_extract(b, state->header, state->local_primitive_id_start,
-                           63);
+                           mask);
 }
 
 static nir_def *
@@ -339,6 +341,7 @@ ir3_nir_lower_to_explicit_output(nir_shader *shader,
                                  unsigned topology)
 {
    struct state state = {};
+   state.compiler = v->compiler;
 
    state.view_mask = shader->info.view_mask;
    state.view_count = MAX2(1, util_bitcount(shader->info.view_mask));
@@ -438,6 +441,7 @@ ir3_nir_lower_to_explicit_input(nir_shader *shader,
                                 struct ir3_shader_variant *v)
 {
    struct state state = {};
+   state.compiler = v->compiler;
 
    state.view_mask = shader->info.view_mask;
    state.view_count = MAX2(1, util_bitcount(shader->info.view_mask));

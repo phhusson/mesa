@@ -1692,21 +1692,29 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
    uint32_t *p = out;
    bool gs_buf = prog->has_gs && (prog->vs.instrlen + prog->gs.instrlen) <= 48u;
    uint32_t vs_instrlen = gs_buf ? prog->vs.instrlen : 0;
+   uint32_t hs_instrlen = 0;
+   uint32_t ds_instrlen = 0;
    uint32_t gs_instrlen = gs_buf ? prog->gs.instrlen : 0;
    uint32_t fs_instrlen = 0;
    uint32_t vs_constlen = MAX2(prog->vs.constlen / 4, 2u);
+   uint32_t hs_constlen = prog->has_tess ? MAX2(prog->hs.constlen / 4, 2u) : 0;
+   uint32_t ds_constlen = prog->has_tess ? MAX2(prog->ds.constlen / 4, 2u) : 0;
    uint32_t gs_constlen = prog->has_gs ? MAX2(prog->gs.constlen / 4, 2u) : 0;
    uint32_t fs_constlen = MAX2(prog->fs.constlen / 4, 2u);
    enum a3xx_threadsize fssz = prog->fs.double_threadsize ? FOUR_QUADS : TWO_QUADS;
 
-   uint32_t gs_constoff = vs_constlen;
-   uint32_t fs_constoff = vs_constlen + gs_constlen;
+   uint32_t hs_constoff = vs_constlen;
+   uint32_t ds_constoff = vs_constlen + hs_constlen;
+   uint32_t gs_constoff = vs_constlen + hs_constlen + ds_constlen;
+   uint32_t fs_constoff = vs_constlen + hs_constlen + ds_constlen + gs_constlen;
+   uint32_t hs_instroff = 0;
+   uint32_t ds_instroff = prog->has_tess ? hs_instrlen : 0;
    uint32_t gs_instroff = prog->has_gs ? (gs_buf ? vs_instrlen : 30u) : 0;
    uint32_t fs_instroff = prog->has_gs ? (gs_buf ? (vs_instrlen + gs_instrlen) : 38u) : 0;
    /* Emit WFI before FS shader preload */
    emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
 
-   /* VS/FS/GS HLSQ config & const/instr lengths */
+   /* VS/FS/HS/DS/GS HLSQ config & const/instr lengths */
    emit_pkt4(&p, REG_A5XX_HLSQ_VS_CONFIG, 5);
    *p++ = A5XX_HLSQ_VS_CONFIG_CONSTOBJECTOFFSET(0) |
           A5XX_HLSQ_VS_CONFIG_SHADEROBJOFFSET(0) |
@@ -1714,8 +1722,16 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
    *p++ = A5XX_HLSQ_FS_CONFIG_CONSTOBJECTOFFSET(fs_constoff) |
           A5XX_HLSQ_FS_CONFIG_SHADEROBJOFFSET(fs_instroff) |
           A5XX_HLSQ_FS_CONFIG_ENABLED;
-   *p++ = 0; /* HS */
-   *p++ = 0; /* DS */
+   *p++ = prog->has_tess
+             ? (A5XX_HLSQ_HS_CONFIG_CONSTOBJECTOFFSET(hs_constoff) |
+                A5XX_HLSQ_HS_CONFIG_SHADEROBJOFFSET(hs_instroff) |
+                A5XX_HLSQ_HS_CONFIG_ENABLED)
+             : 0; /* HS */
+   *p++ = prog->has_tess
+             ? (A5XX_HLSQ_DS_CONFIG_CONSTOBJECTOFFSET(ds_constoff) |
+                A5XX_HLSQ_DS_CONFIG_SHADEROBJOFFSET(ds_instroff) |
+                A5XX_HLSQ_DS_CONFIG_ENABLED)
+             : 0; /* DS */
    *p++ = prog->has_gs
              ? (A5XX_HLSQ_GS_CONFIG_CONSTOBJECTOFFSET(gs_constoff) |
                 A5XX_HLSQ_GS_CONFIG_SHADEROBJOFFSET(gs_instroff) |
@@ -1730,8 +1746,14 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
           (prog->vs.has_ssbo ? A5XX_HLSQ_VS_CNTL_SSBO_ENABLE : 0);
    *p++ = A5XX_HLSQ_FS_CNTL_INSTRLEN(fs_instrlen) |
           (prog->fs.has_ssbo ? A5XX_HLSQ_FS_CNTL_SSBO_ENABLE : 0);
-   *p++ = 0; /* HS */
-   *p++ = 0; /* DS */
+   *p++ = prog->has_tess
+             ? (A5XX_HLSQ_HS_CNTL_INSTRLEN(hs_instrlen) |
+                A5XX_HLSQ_HS_CNTL_SSBO_ENABLE)
+             : 0; /* HS */
+   *p++ = prog->has_tess
+             ? (A5XX_HLSQ_DS_CNTL_INSTRLEN(ds_instrlen) |
+                A5XX_HLSQ_DS_CNTL_SSBO_ENABLE)
+             : 0; /* DS */
    *p++ = prog->has_gs
              ? (A5XX_HLSQ_GS_CNTL_INSTRLEN(gs_instrlen) |
                 (prog->gs.has_ssbo ? A5XX_HLSQ_GS_CNTL_SSBO_ENABLE : 0))
@@ -1744,8 +1766,16 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
    *p++ = A5XX_SP_FS_CONFIG_CONSTOBJECTOFFSET(fs_constoff) |
           A5XX_SP_FS_CONFIG_SHADEROBJOFFSET(fs_instroff) |
           (prog->fs.shader_iova ? A5XX_SP_FS_CONFIG_ENABLED : 0);
-   *p++ = 0; /* HS */
-   *p++ = 0; /* DS */
+   *p++ = (prog->has_tess && prog->hs.shader_iova)
+             ? (A5XX_SP_HS_CONFIG_CONSTOBJECTOFFSET(hs_constoff) |
+                A5XX_SP_HS_CONFIG_SHADEROBJOFFSET(hs_instroff) |
+                A5XX_SP_HS_CONFIG_ENABLED)
+             : 0; /* HS */
+   *p++ = (prog->has_tess && prog->ds.shader_iova)
+             ? (A5XX_SP_DS_CONFIG_CONSTOBJECTOFFSET(ds_constoff) |
+                A5XX_SP_DS_CONFIG_SHADEROBJOFFSET(ds_instroff) |
+                A5XX_SP_DS_CONFIG_ENABLED)
+             : 0; /* DS */
    *p++ = (prog->has_gs && prog->gs.shader_iova)
              ? (A5XX_SP_GS_CONFIG_CONSTOBJECTOFFSET(gs_constoff) |
                 A5XX_SP_GS_CONFIG_SHADEROBJOFFSET(gs_instroff) |
@@ -1764,12 +1794,12 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
    *p++ = fs_instrlen;
 
    emit_pkt4(&p, REG_A5XX_HLSQ_HS_CONSTLEN, 2);
-   *p++ = 0;
-   *p++ = 0;
+   *p++ = hs_constlen;
+   *p++ = hs_instrlen;
 
    emit_pkt4(&p, REG_A5XX_HLSQ_DS_CONSTLEN, 2);
-   *p++ = 0;
-   *p++ = 0;
+   *p++ = ds_constlen;
+   *p++ = ds_instrlen;
 
    emit_pkt4(&p, REG_A5XX_HLSQ_GS_CONSTLEN, 2);
    *p++ = gs_constlen;
@@ -1791,8 +1821,22 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
    *p++ = A5XX_VFD_CONTROL_1_REGID4VTX(prog->vertex_regid) |
           A5XX_VFD_CONTROL_1_REGID4INST(prog->instance_regid) |
           A5XX_VFD_CONTROL_1_REGID4PRIMID(prog->primid_regid);
-   *p++ = 0x0000fcfc; /* VFD_CONTROL_2 */
-   *p++ = 0x0000fcfc; /* VFD_CONTROL_3 */
+   if (prog->has_tess) {
+      uint32_t hs_rel_patchid = prog->hs_rel_patch_id_regid & 0xffu;
+      uint32_t hs_header = prog->hs_tcs_header_regid & 0xffu;
+      uint32_t ds_primid = prog->ds_primid_regid & 0xffu;
+      uint32_t ds_rel_patchid = prog->ds_patchid_regid & 0xffu;
+      uint32_t tessx = prog->ds_tessx_regid & 0xffu;
+      uint32_t tessy = prog->ds_tessy_regid & 0xffu;
+      *p++ = (hs_rel_patchid) | (hs_header << 8); /* VFD_CONTROL_2 */
+      *p++ = (ds_primid) |
+             A5XX_VFD_CONTROL_3_REGID_PATCHID(ds_rel_patchid) |
+             A5XX_VFD_CONTROL_3_REGID_TESSX(tessx) |
+             A5XX_VFD_CONTROL_3_REGID_TESSY(tessy); /* VFD_CONTROL_3 */
+   } else {
+      *p++ = 0x0000fcfc; /* VFD_CONTROL_2 */
+      *p++ = 0x0000fcfc; /* VFD_CONTROL_3 */
+   }
    *p++ = prog->has_gs ? (prog->gs_header_regid & 0xffu) : 0x000000fc; /* VFD_CONTROL_4 */
    *p++ = 0x00000000; /* VFD_CONTROL_5 */
 
@@ -1902,6 +1946,144 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
                 (prog->fs_need_full_quad ? A5XX_SP_FS_CTRL_REG0_LODPIXMASK : 0) |
                 (prog->fs_need_pixlod ? A5XX_SP_FS_CTRL_REG0_PIXLODENABLE : 0))
              : 0;
+
+   if (prog->has_tess) {
+      /* SP_HS_CTRL_REG0 / SP_HS_OBJ_START (confirmed from A5xHwTessControlShader::Write) */
+      uint32_t hs_local = prog->hs_local_size ? prog->hs_local_size : 1u;
+      if (hs_local > 64u)
+         hs_local = 64u;
+      emit_pkt4(&p, REG_A5XX_SP_HS_CTRL_REG0, 1);
+      *p++ = A5XX_SP_HS_CTRL_REG0_HALFREGFOOTPRINT(prog->hs.max_half_reg + 1) |
+             A5XX_SP_HS_CTRL_REG0_FULLREGFOOTPRINT(prog->hs.max_reg + 1) |
+             (hs_instrlen != 0 ? A5XX_SP_HS_CTRL_REG0_BUFFER : 0) |
+             (hs_local << 16) |
+             0x2 |
+             A5XX_SP_HS_CTRL_REG0_BRANCHSTACK(prog->hs.branchstack);
+
+      emit_pkt4(&p, 0xe602 /* SP_HS_OBJ_FIRST_EXEC_OFFSET */, 3);
+      *p++ = 0;
+      *p++ = (uint32_t)(prog->hs.shader_iova & 0xffffffffu);
+      *p++ = (uint32_t)(prog->hs.shader_iova >> 32);
+
+      /* SP_DS_CTRL_REG0 / PRIMITIVE_CNTL / OUT_REG / VPC_DST / OBJ_START
+       * (confirmed from A5xHwTessEvalShader::Write) */
+      emit_pkt4(&p, REG_A5XX_SP_DS_CTRL_REG0, 1);
+      *p++ = A5XX_SP_DS_CTRL_REG0_HALFREGFOOTPRINT(prog->ds.max_half_reg + 1) |
+             A5XX_SP_DS_CTRL_REG0_FULLREGFOOTPRINT(prog->ds.max_reg + 1) |
+             (ds_instrlen != 0 ? A5XX_SP_DS_CTRL_REG0_BUFFER : 0) |
+             0x2 |
+             A5XX_SP_DS_CTRL_REG0_BRANCHSTACK(prog->ds.branchstack);
+
+      uint32_t ds_out_cnt = prog->ds_out_cnt ? prog->ds_out_cnt : 1u;
+      emit_pkt4(&p, 0xe612 /* SP_DS_PRIMITIVE_CNTL */, 1);
+      *p++ = ds_out_cnt & 0x1fu;
+
+      for (unsigned i = 0, j = 0; i < 16 && j < prog->ds_out_cnt; i++) {
+         uint32_t reg = 0;
+         emit_pkt4(&p, 0xe613 + i /* SP_DS_OUT_REG(i) */, 1);
+         reg |= A5XX_SP_GS_OUT_REG_A_REGID(prog->ds_out_regid[j]);
+         reg |= A5XX_SP_GS_OUT_REG_A_COMPMASK(prog->ds_out_compmask[j]);
+         j++;
+         if (j < prog->ds_out_cnt) {
+            reg |= A5XX_SP_GS_OUT_REG_B_REGID(prog->ds_out_regid[j]);
+            reg |= A5XX_SP_GS_OUT_REG_B_COMPMASK(prog->ds_out_compmask[j]);
+            j++;
+         } else {
+            reg |= A5XX_SP_GS_OUT_REG_B_REGID((63u << 2));
+         }
+         *p++ = reg;
+      }
+
+      for (unsigned i = 0, j = 0; i < 8 && j < prog->ds_out_cnt; i++) {
+         uint32_t reg = 0;
+         emit_pkt4(&p, 0xe623 + i /* SP_DS_VPC_DST_REG(i) */, 1);
+         reg |= A5XX_SP_GS_VPC_DST_REG_OUTLOC0(prog->ds_out_loc[j]);
+         j++;
+         reg |= A5XX_SP_GS_VPC_DST_REG_OUTLOC1(j < prog->ds_out_cnt ? prog->ds_out_loc[j] : 0);
+         j++;
+         reg |= A5XX_SP_GS_VPC_DST_REG_OUTLOC2(j < prog->ds_out_cnt ? prog->ds_out_loc[j] : 0);
+         j++;
+         reg |= A5XX_SP_GS_VPC_DST_REG_OUTLOC3(j < prog->ds_out_cnt ? prog->ds_out_loc[j] : 0);
+         j++;
+         *p++ = reg;
+      }
+
+      emit_pkt4(&p, 0xe62b /* SP_DS_OBJ_FIRST_EXEC_OFFSET */, 3);
+      *p++ = 0;
+      *p++ = (uint32_t)(prog->ds.shader_iova & 0xffffffffu);
+      *p++ = (uint32_t)(prog->ds.shader_iova >> 32);
+
+      uint8_t ds_cc_mask = prog->ds_clip_mask | prog->ds_cull_mask;
+      emit_pkt4(&p, 0xe38b /* PC_DS_CLIP_CNTL */, 1);
+      *p++ = A5XX_PC_CLIP_CNTL_CLIP_MASK(ds_cc_mask);
+
+      emit_pkt4(&p, 0xe29c /* VPC_DS_CLIP_CNTL */, 1);
+      *p++ = A5XX_VPC_CLIP_CNTL_CLIP_MASK(ds_cc_mask) |
+             A5XX_VPC_CLIP_CNTL_CLIP_DIST_03_LOC(prog->ds_clip0_loc) |
+             A5XX_VPC_CLIP_CNTL_CLIP_DIST_47_LOC(prog->ds_clip1_loc);
+
+      emit_pkt4(&p, 0xe29f /* VPC_DS_PACK */, 1);
+      *p++ = A5XX_VPC_PACK_NUMNONPOSVAR(prog->ds_pos_loc) |
+             A5XX_VPC_PACK_PSIZELOC(prog->ds_writes_psize ? prog->ds_psize_loc : 0xff);
+
+      emit_pkt4(&p, 0xe002 /* GRAS_DS_CL_CNTL */, 1);
+      *p++ = A5XX_GRAS_VS_CL_CNTL_CLIP_MASK(prog->ds_clip_mask) |
+             A5XX_GRAS_VS_CL_CNTL_CULL_MASK(prog->ds_cull_mask);
+
+      emit_pkt4(&p, 0xe387 /* PC_DS_PRIM_VTX_CNTL */, 1);
+      *p++ = prog->ds_writes_psize ? A5XX_PC_PRIM_VTX_CNTL_PSIZE : 0;
+
+      emit_pkt4(&p, REG_A5XX_PC_HS_PARAM, 1);
+      *p++ = A5XX_PC_HS_PARAM_VERTICES_OUT(prog->tess_vertices_out) |
+             A5XX_PC_HS_PARAM_SPACING((enum a4xx_tess_spacing)prog->tess_spacing) |
+             (prog->tess_cw ? A5XX_PC_HS_PARAM_CW : 0u) |
+             (prog->tess_connected ? A5XX_PC_HS_PARAM_CONNECTED : 0u);
+
+      emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
+      emit_pkt4(&p, REG_A5XX_PC_TESSFACTOR_ADDR, 2);
+      *p++ = (uint32_t)(prog->tess_factor_iova & 0xffffffffu);
+      *p++ = (uint32_t)(prog->tess_factor_iova >> 32);
+
+      /* CP_SET_SUBDRAW_SIZE (0x35): required on A505 when IsTessEnabled()
+       * (from A5xContext::WriteShaderControlRegs -> WriteSetSubDrawSize). */
+      uint32_t cp = prog->tess_patch_control_points ? prog->tess_patch_control_points : 1u;
+      uint32_t subdraw_patches = 64u;
+      emit_pkt7(&p, CP_SET_SUBDRAW_SIZE, 1);
+      *p++ = cp * subdraw_patches;
+
+      if (hs_instrlen > 0) {
+         emit_pkt7(&p, CP_LOAD_STATE4, 3);
+         *p++ = CP_LOAD_STATE4_0_DST_OFF(0) |
+                CP_LOAD_STATE4_0_STATE_SRC(SS4_INDIRECT) |
+                CP_LOAD_STATE4_0_STATE_BLOCK(SB4_HS_SHADER) |
+                CP_LOAD_STATE4_0_NUM_UNIT(hs_instrlen);
+         *p++ = (uint32_t)(prog->hs.shader_iova & 0xffffffffu) |
+                CP_LOAD_STATE4_1_STATE_TYPE(ST4_SHADER);
+         *p++ = (uint32_t)(prog->hs.shader_iova >> 32);
+      }
+
+      if (ds_instrlen > 0) {
+         emit_pkt7(&p, CP_LOAD_STATE4, 3);
+         *p++ = CP_LOAD_STATE4_0_DST_OFF(0) |
+                CP_LOAD_STATE4_0_STATE_SRC(SS4_INDIRECT) |
+                CP_LOAD_STATE4_0_STATE_BLOCK(SB4_DS_SHADER) |
+                CP_LOAD_STATE4_0_NUM_UNIT(ds_instrlen);
+         *p++ = (uint32_t)(prog->ds.shader_iova & 0xffffffffu) |
+                CP_LOAD_STATE4_1_STATE_TYPE(ST4_SHADER);
+         *p++ = (uint32_t)(prog->ds.shader_iova >> 32);
+      }
+
+      if (!prog->has_gs) {
+         uint32_t ds_stride = prog->ds_max_loc ? prog->ds_max_loc : 1u;
+         emit_pkt4(&p, REG_A5XX_PC_PRIMITIVE_CNTL, 1);
+         *p++ = A5XX_PC_PRIMITIVE_CNTL_STRIDE_IN_VPC(ds_stride) |
+                (prog->primitive_restart ? A5XX_PC_PRIMITIVE_CNTL_PRIMITIVE_RESTART : 0u);
+         emit_pkt4(&p, REG_A5XX_VPC_CNTL_0, 1);
+         *p++ = A5XX_VPC_CNTL_0_STRIDE_IN_VPC(ds_stride) |
+                ((prog->fs_total_in > 0 || prog->so_enable) ? A5XX_VPC_CNTL_0_VARYING : 0) |
+                0x10000;
+      }
+   }
 
    if (prog->has_gs) {
       uint32_t gs_local = prog->gs_local_size ? prog->gs_local_size : 1u;
@@ -3047,6 +3229,8 @@ tu_a5xx_hw_emit_xs_consts(uint32_t *out, int stage,
    uint32_t *p = out;
    uint32_t aligned = (count_dwords + 3u) & ~3u;
    enum a4xx_state_block sb = (stage == 3) ? SB4_GS_SHADER :
+                              (stage == 2) ? SB4_HS_SHADER :
+                              (stage == 4) ? SB4_DS_SHADER :
                               (stage == 1) ? SB4_FS_SHADER : SB4_VS_SHADER;
    emit_pkt7(&p, CP_LOAD_STATE4, 3 + aligned);
    *p++ = CP_LOAD_STATE4_0_DST_OFF(dst_off_dwords / 4u) |
@@ -3061,6 +3245,38 @@ tu_a5xx_hw_emit_xs_consts(uint32_t *out, int stage,
    for (uint32_t i = count_dwords; i < aligned; i++)
       *p++ = 0;
    return (unsigned)(p - out);
+}
+
+extern "C" void
+tu_a5xx_hw_set_draw_tess_enable(uint32_t *dw, unsigned ndw, bool has_gs,
+                                uint32_t patch_type, uint32_t patch_cp)
+{
+   for (unsigned i = 0; i < ndw; ) {
+      uint32_t hdr = dw[i];
+      uint32_t type = hdr >> 28;
+      if (type == 7u) {
+         uint32_t opc = (hdr >> 16) & 0x7fu;
+         uint32_t cnt = hdr & 0x7fffu;
+         if ((opc == CP_DRAW_INDX_OFFSET || opc == CP_DRAW_INDIRECT ||
+              opc == CP_DRAW_INDX_INDIRECT) &&
+             cnt >= 1u && i + 1u < ndw) {
+            uint32_t w0 = dw[i + 1u];
+            w0 &= ~(0x3fu << 0);
+            w0 |= (DI_PT_PATCHES0 + MIN2(patch_cp, 32u)) & 0x3fu;
+            w0 &= ~(0x3u << 20);
+            w0 |= (patch_type & 0x3u) << 20;
+            w0 &= ~(0x7u << 22);
+            w0 |= (has_gs ? 4u : 3u) << 22;
+            dw[i + 1u] = w0;
+         }
+         i += 1u + cnt;
+      } else if (type == 4u) {
+         uint32_t cnt = hdr & 0x7fu;
+         i += 1u + cnt;
+      } else {
+         i++;
+      }
+   }
 }
 
 extern "C" void
