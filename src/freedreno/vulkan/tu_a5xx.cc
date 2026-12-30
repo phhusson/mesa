@@ -63,6 +63,7 @@ tu_a5xx_get_device_extensions(const struct tu_physical_device *device,
       .KHR_zero_initialize_workgroup_memory = true,
       .EXT_custom_border_color = true,
       .EXT_depth_clip_enable = true,
+      .EXT_descriptor_indexing = true,
       .EXT_extended_dynamic_state = true,
       .EXT_extended_dynamic_state2 = true,
       .EXT_extended_dynamic_state3 = true,
@@ -162,6 +163,24 @@ tu_a5xx_get_features(struct tu_physical_device *pdevice,
    features->nullDescriptor = true;
    features->customBorderColors = true;
    features->customBorderColorWithoutFormat = true;
+
+   /* VK_EXT_descriptor_indexing */
+   features->descriptorIndexing = true;
+   features->shaderUniformTexelBufferArrayDynamicIndexing = true;
+   features->shaderStorageTexelBufferArrayDynamicIndexing = true;
+   features->shaderUniformBufferArrayNonUniformIndexing = true;
+   features->shaderSampledImageArrayNonUniformIndexing = true;
+   /* On A5xx (ir3 < a6xx), SSBO/image slots are mapped statically via
+    * image_mapping and hit nir_src_as_uint() in ir3_compiler_nir.c.
+    */
+   features->shaderStorageBufferArrayNonUniformIndexing = false;
+   features->shaderStorageImageArrayNonUniformIndexing = false;
+   features->shaderUniformTexelBufferArrayNonUniformIndexing = true;
+   features->shaderStorageTexelBufferArrayNonUniformIndexing = false;
+   features->descriptorBindingPartiallyBound = true;
+   features->descriptorBindingVariableDescriptorCount = true;
+   features->descriptorBindingUpdateUnusedWhilePending = true;
+   features->runtimeDescriptorArray = true;
 }
 
 void
@@ -213,6 +232,29 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
    props->maxDescriptorSetSampledImages = 64;
    props->maxDescriptorSetStorageImages = 32;
    props->maxDescriptorSetInputAttachments = 8;
+   props->maxUpdateAfterBindDescriptorsInAllPools = 0;
+   props->shaderUniformBufferArrayNonUniformIndexingNative = false;
+   props->shaderSampledImageArrayNonUniformIndexingNative = false;
+   props->shaderStorageBufferArrayNonUniformIndexingNative = false;
+   props->shaderStorageImageArrayNonUniformIndexingNative = false;
+   props->shaderInputAttachmentArrayNonUniformIndexingNative = false;
+   props->robustBufferAccessUpdateAfterBind = false;
+   props->quadDivergentImplicitLod = false;
+   props->maxPerStageDescriptorUpdateAfterBindSamplers = 16;
+   props->maxPerStageDescriptorUpdateAfterBindUniformBuffers = 16;
+   props->maxPerStageDescriptorUpdateAfterBindStorageBuffers = TU_A5XX_MAX_SSBOS;
+   props->maxPerStageDescriptorUpdateAfterBindSampledImages = 16;
+   props->maxPerStageDescriptorUpdateAfterBindStorageImages = 8;
+   props->maxPerStageDescriptorUpdateAfterBindInputAttachments = 8;
+   props->maxPerStageUpdateAfterBindResources = 128;
+   props->maxDescriptorSetUpdateAfterBindSamplers = 64;
+   props->maxDescriptorSetUpdateAfterBindUniformBuffers = 64;
+   props->maxDescriptorSetUpdateAfterBindUniformBuffersDynamic = 8;
+   props->maxDescriptorSetUpdateAfterBindStorageBuffers = 64;
+   props->maxDescriptorSetUpdateAfterBindStorageBuffersDynamic = 4;
+   props->maxDescriptorSetUpdateAfterBindSampledImages = 64;
+   props->maxDescriptorSetUpdateAfterBindStorageImages = 32;
+   props->maxDescriptorSetUpdateAfterBindInputAttachments = 8;
    props->maxVertexInputAttributes = 16;
    props->maxVertexInputBindings = 16;
    props->maxVertexInputAttributeOffset = 2047;
@@ -2294,6 +2336,18 @@ tu_a5xx_CreateComputePipelines_locked(VkDevice _device,
          .has_base_workgroup_id = true,
       };
       NIR_PASS(_, nir, nir_lower_compute_system_values, &compute_sysval_opts);
+      const nir_lower_non_uniform_access_options non_unif_opts = {
+         .types = (enum nir_lower_non_uniform_access_type)(
+            nir_lower_non_uniform_ubo_access |
+            nir_lower_non_uniform_ssbo_access |
+            nir_lower_non_uniform_get_ssbo_size |
+            nir_lower_non_uniform_texture_access |
+            nir_lower_non_uniform_texture_query |
+            nir_lower_non_uniform_image_access |
+            nir_lower_non_uniform_image_query),
+      };
+      if (nir_has_non_uniform_access(nir, non_unif_opts.types))
+         NIR_PASS(_, nir, nir_lower_non_uniform_access, &non_unif_opts);
       NIR_PASS(_, nir, nir_shader_intrinsics_pass,
                tu_a5xx_lower_vk_resource_index, nir_metadata_none, layout);
       NIR_PASS(_, nir, nir_shader_intrinsics_pass,
@@ -3617,6 +3671,18 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          NIR_PASS(_, nir, nir_lower_vars_to_ssa);
          NIR_PASS(_, nir, nir_lower_frexp);
          NIR_PASS(_, nir, nir_lower_system_values);
+         const nir_lower_non_uniform_access_options non_unif_opts = {
+            .types = (enum nir_lower_non_uniform_access_type)(
+               nir_lower_non_uniform_ubo_access |
+               nir_lower_non_uniform_ssbo_access |
+               nir_lower_non_uniform_get_ssbo_size |
+               nir_lower_non_uniform_texture_access |
+               nir_lower_non_uniform_texture_query |
+               nir_lower_non_uniform_image_access |
+               nir_lower_non_uniform_image_query),
+         };
+         if (nir_has_non_uniform_access(nir, non_unif_opts.types))
+            NIR_PASS(_, nir, nir_lower_non_uniform_access, &non_unif_opts);
          NIR_PASS(_, nir, nir_shader_intrinsics_pass,
                   tu_a5xx_lower_vk_resource_index, nir_metadata_none, layout);
          if (nir->info.stage == MESA_SHADER_FRAGMENT) {
