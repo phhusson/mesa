@@ -3906,6 +3906,7 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          nir_assign_io_var_locations(nir, nir_var_shader_in);
          nir_assign_io_var_locations(nir, nir_var_shader_out);
          if (nir->info.stage == MESA_SHADER_VERTEX ||
+             nir->info.stage == MESA_SHADER_TESS_EVAL ||
              nir->info.stage == MESA_SHADER_GEOMETRY)
             nir_shader_gather_xfb_info(nir);
          if (nir->info.stage == MESA_SHADER_GEOMETRY)
@@ -4253,6 +4254,30 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          uint32_t tcoord = ir3_find_sysval_regid(dsv, SYSTEM_VALUE_TESS_COORD);
          gp->ds_tessx_regid = (tcoord != (63u << 2)) ? tcoord : (63u << 2);
          gp->ds_tessy_regid = (tcoord != (63u << 2)) ? (tcoord + 1u) : (63u << 2);
+         if (!gsv && dsv->stream_output.num_outputs > 0) {
+            const struct ir3_stream_output_info *strmout = &dsv->stream_output;
+            for (unsigned k = 0; k < strmout->num_outputs; k++) {
+               const struct ir3_stream_output *out = &strmout->output[k];
+               gl_varying_slot slot = (gl_varying_slot)out->location;
+               unsigned idx;
+               for (idx = 0; idx < l.cnt; idx++) {
+                  if (l.var[idx].slot == slot)
+                     break;
+               }
+               if (idx == l.cnt) {
+                  uint32_t regid = ir3_find_output_regid(dsv, slot);
+                  if (regid != (63u << 2)) {
+                     unsigned mask = 0;
+                     for (unsigned m = k; m < strmout->num_outputs; m++) {
+                        const struct ir3_stream_output *om = &strmout->output[m];
+                        if ((gl_varying_slot)om->location == slot)
+                           mask |= ((1u << om->num_components) - 1u) << om->start_component;
+                     }
+                     ir3_link_add(&l, slot, regid, mask, l.max_loc);
+                  }
+               }
+            }
+         }
          uint32_t ds_pos_regid = ir3_find_output_regid(dsv, VARYING_SLOT_POS);
          gp->ds_pos_loc = l.max_loc;
          if (ds_pos_regid != (63u << 2))
@@ -4273,6 +4298,51 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
                gp->ds_clip0_loc = l.var[k].loc;
             if (l.var[k].slot == VARYING_SLOT_CLIP_DIST1)
                gp->ds_clip1_loc = l.var[k].loc;
+         }
+         if (!gsv && dsv->stream_output.num_outputs > 0) {
+            const struct ir3_stream_output_info *strmout = &dsv->stream_output;
+            unsigned prog_cnt = DIV_ROUND_UP(l.max_loc, 2u);
+            if (prog_cnt > 32u)
+               prog_cnt = 32u;
+            memset(gp->so_prog, 0, sizeof(gp->so_prog));
+            for (unsigned k = 0; k < strmout->num_outputs; k++) {
+               const struct ir3_stream_output *out = &strmout->output[k];
+               gl_varying_slot slot = (gl_varying_slot)out->location;
+               unsigned idx;
+               for (idx = 0; idx < l.cnt; idx++) {
+                  if (l.var[idx].slot == slot)
+                     break;
+               }
+               if (idx == l.cnt)
+                  continue;
+               for (unsigned j = 0; j < out->num_components; j++) {
+                  unsigned c = j + out->start_component;
+                  unsigned loc = l.var[idx].loc + c;
+                  unsigned off = j + out->dst_offset;
+                  if (loc / 2u >= 32u)
+                     continue;
+                  if (loc < 128u)
+                     gp->varmask[loc / 32u] |= 1u << (loc % 32u);
+                  if (loc & 1u) {
+                     gp->so_prog[loc / 2u] |= (1u << 23) |
+                                              ((out->output_buffer & 3u) << 12) |
+                                              ((off & 0x1ffu) << 14);
+                  } else {
+                     gp->so_prog[loc / 2u] |= (1u << 11) |
+                                              ((out->output_buffer & 3u) << 0) |
+                                              ((off & 0x1ffu) << 2);
+                  }
+               }
+            }
+            gp->so_enable = true;
+            gp->so_prog_cnt = prog_cnt;
+            gp->so_buf_cntl = (1u << 15) |
+                              (strmout->stride[0] > 0 ? (1u << 0) : 0u) |
+                              (strmout->stride[1] > 0 ? (1u << 3) : 0u) |
+                              (strmout->stride[2] > 0 ? (1u << 6) : 0u) |
+                              (strmout->stride[3] > 0 ? (1u << 9) : 0u);
+            for (unsigned k = 0; k < 4; k++)
+               gp->so_stride[k] = strmout->stride[k];
          }
          gp->ds_out_cnt = MIN2(l.cnt, 32u);
          gp->ds_max_loc = l.max_loc;
