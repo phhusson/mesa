@@ -3391,8 +3391,21 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          pipe->depth_bias_clamp = ci->pRasterizationState->depthBiasClamp;
          pipe->depth_bias_slope = ci->pRasterizationState->depthBiasSlopeFactor;
       }
+      bool rast_discard = ci->pRasterizationState &&
+                          ci->pRasterizationState->rasterizerDiscardEnable;
+      VK_FROM_HANDLE(tu_a5xx_render_pass, rp, ci->renderPass);
+      bool has_color_att = false, has_depth_att = false;
+      if (!rast_discard && rp && ci->subpass < rp->subpass_count) {
+         const auto *sp = &rp->subpasses[ci->subpass];
+         for (uint32_t c = 0; c < sp->color_count; c++)
+            if (sp->color_att[c] >= 0) has_color_att = true;
+         has_depth_att = (sp->depth_att >= 0);
+      } else if (!rast_discard) {
+         has_color_att = true;
+         has_depth_att = true;
+      }
       pipe->sample_mask = 0xffffu;
-      if (ci->pMultisampleState) {
+      if (!rast_discard && ci->pMultisampleState) {
          pipe->alpha_to_coverage = ci->pMultisampleState->alphaToCoverageEnable;
          pipe->alpha_to_one = ci->pMultisampleState->alphaToOneEnable;
          if (ci->pMultisampleState->pSampleMask)
@@ -3400,7 +3413,7 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
       }
       pipe->color_write_mask = 0xf;
       pipe->mrt_write_masks = 0xffffffffu;
-      if (ci->pColorBlendState) {
+      if (has_color_att && ci->pColorBlendState) {
          pipe->logic_op_enable = ci->pColorBlendState->logicOpEnable;
          pipe->logic_op = (uint32_t)ci->pColorBlendState->logicOp;
          memcpy(pipe->blend_constants, ci->pColorBlendState->blendConstants,
@@ -3423,7 +3436,7 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
                   ((uint32_t)ci->pColorBlendState->pAttachments[a].colorWriteMask & 0xfu) << (a * 4u);
          }
       }
-      if (ci->pDepthStencilState) {
+      if (has_depth_att && ci->pDepthStencilState) {
          pipe->depth_test_enable = ci->pDepthStencilState->depthTestEnable;
          pipe->depth_write_enable = ci->pDepthStencilState->depthWriteEnable;
          pipe->depth_compare_op = (uint32_t)ci->pDepthStencilState->depthCompareOp;
@@ -3445,7 +3458,7 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          pipe->stencil_back.write_mask = sb->writeMask;
          pipe->stencil_back.reference = sb->reference;
       }
-      if (ci->pViewportState) {
+      if (!rast_discard && ci->pViewportState) {
          bool dyn_vp = false, dyn_sc = false;
          if (ci->pDynamicState) {
             for (uint32_t d = 0; d < ci->pDynamicState->dynamicStateCount; d++) {
