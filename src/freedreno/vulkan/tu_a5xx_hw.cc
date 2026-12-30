@@ -1748,11 +1748,14 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
    *p++ = 0x000000ff;
 
    emit_pkt4(&p, REG_A5XX_GRAS_VS_CL_CNTL, 1);
-   *p++ = 0;
+   *p++ = A5XX_GRAS_VS_CL_CNTL_CLIP_MASK(prog->clip_mask) |
+          A5XX_GRAS_VS_CL_CNTL_CULL_MASK(prog->cull_mask);
 
+   uint8_t clip_cull_mask = prog->clip_mask | prog->cull_mask;
    emit_pkt4(&p, REG_A5XX_VPC_CLIP_CNTL, 1);
-   *p++ = A5XX_VPC_CLIP_CNTL_CLIP_DIST_03_LOC(0xff) |
-          A5XX_VPC_CLIP_CNTL_CLIP_DIST_47_LOC(0xff);
+   *p++ = A5XX_VPC_CLIP_CNTL_CLIP_MASK(clip_cull_mask) |
+          A5XX_VPC_CLIP_CNTL_CLIP_DIST_03_LOC(prog->clip0_loc) |
+          A5XX_VPC_CLIP_CNTL_CLIP_DIST_47_LOC(prog->clip1_loc);
 
    emit_pkt4(&p, REG_A5XX_SP_VS_CONFIG_MAX_CONST, 1);
    *p++ = 0;
@@ -1764,7 +1767,7 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
    *p++ = 0;
 
    emit_pkt4(&p, REG_A5XX_PC_CLIP_CNTL, 1);
-   *p++ = 0;
+   *p++ = A5XX_PC_CLIP_CNTL_CLIP_MASK(clip_cull_mask);
 
    if (fs_instrlen > 0) {
       emit_pkt7(&p, CP_LOAD_STATE4, 3);

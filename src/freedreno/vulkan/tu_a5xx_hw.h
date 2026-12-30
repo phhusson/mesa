@@ -73,6 +73,10 @@ struct tu_a5xx_gfx_prog {
    uint32_t max_loc;
    uint32_t varmask[4];
    uint32_t vinterp[8];
+   uint8_t clip_mask;
+   uint8_t cull_mask;
+   uint8_t clip0_loc;
+   uint8_t clip1_loc;
 };
 
 /* Returns number of dwords written into out. Max 64 dwords. */

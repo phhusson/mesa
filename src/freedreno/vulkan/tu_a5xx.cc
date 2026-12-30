@@ -4002,6 +4002,29 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          gp->psize_loc = l.max_loc;
          ir3_link_add(&l, VARYING_SLOT_PSIZ, psize_regid, 0x1, l.max_loc);
       }
+      gp->clip_mask = vs ? vs->clip_mask : 0;
+      gp->cull_mask = vs ? vs->cull_mask : 0;
+      gp->clip0_loc = 0xffu;
+      gp->clip1_loc = 0xffu;
+      for (unsigned k = 0; k < l.cnt; k++) {
+         if (l.var[k].slot == VARYING_SLOT_CLIP_DIST0)
+            gp->clip0_loc = l.var[k].loc;
+         if (l.var[k].slot == VARYING_SLOT_CLIP_DIST1)
+            gp->clip1_loc = l.var[k].loc;
+      }
+      uint8_t clip_cull_mask = gp->clip_mask | gp->cull_mask;
+      uint32_t clip0_regid = vs ? ir3_find_output_regid(vs, VARYING_SLOT_CLIP_DIST0) : (63u << 2);
+      uint32_t clip1_regid = vs ? ir3_find_output_regid(vs, VARYING_SLOT_CLIP_DIST1) : (63u << 2);
+      if (gp->clip0_loc == 0xffu && clip0_regid != (63u << 2) && (clip_cull_mask & 0xfu) != 0) {
+         gp->clip0_loc = l.max_loc;
+         ir3_link_add(&l, VARYING_SLOT_CLIP_DIST0, clip0_regid,
+                      clip_cull_mask & 0xfu, l.max_loc);
+      }
+      if (gp->clip1_loc == 0xffu && clip1_regid != (63u << 2) && (clip_cull_mask >> 4) != 0) {
+         gp->clip1_loc = l.max_loc;
+         ir3_link_add(&l, VARYING_SLOT_CLIP_DIST1, clip1_regid,
+                      clip_cull_mask >> 4, l.max_loc);
+      }
       gp->vs_out_cnt = MIN2(l.cnt, 32u);
       gp->max_loc = l.max_loc;
       for (unsigned k = 0; k < gp->vs_out_cnt; k++) {
