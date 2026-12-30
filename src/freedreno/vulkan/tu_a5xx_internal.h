@@ -435,6 +435,9 @@ struct tu_a5xx_cmd_state {
       VkClearRect *rects;
    } *deferred_clears;
    uint32_t deferred_clear_count;
+   /* Temporary render pass / framebuffer owned by CmdBeginRendering */
+   struct tu_a5xx_render_pass *dyn_rp;
+   struct tu_a5xx_framebuffer *dyn_fb;
 };
 
 

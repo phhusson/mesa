@@ -28,28 +28,52 @@ tu_a5xx_get_device_extensions(const struct tu_physical_device *device,
    *ext = (struct vk_device_extension_table) {
       .KHR_bind_memory2 = true,
       .KHR_copy_commands2 = true,
+      .KHR_create_renderpass2 = true,
       .KHR_dedicated_allocation = true,
+      .KHR_depth_stencil_resolve = true,
+      .KHR_driver_properties = true,
+      .KHR_dynamic_rendering = true,
       .KHR_external_memory = true,
       .KHR_external_memory_fd = true,
+      .KHR_format_feature_flags2 = true,
       .KHR_get_memory_requirements2 = true,
+      .KHR_image_format_list = true,
       .KHR_maintenance1 = true,
       .KHR_maintenance2 = true,
       .KHR_maintenance3 = true,
+      .KHR_maintenance4 = true,
       .KHR_relaxed_block_layout = true,
+      .KHR_sampler_mirror_clamp_to_edge = true,
+      .KHR_shader_float_controls = true,
+      .KHR_shader_integer_dot_product = true,
+      .KHR_shader_non_semantic_info = true,
+      .KHR_shader_subgroup_extended_types = true,
+      .KHR_shader_terminate_invocation = true,
+      .KHR_spirv_1_4 = true,
       .KHR_storage_buffer_storage_class = true,
 #ifdef TU_USE_WSI_PLATFORM
       .KHR_swapchain = true,
 #endif
       .KHR_synchronization2 = true,
       .KHR_timeline_semaphore = true,
+      .KHR_uniform_buffer_standard_layout = true,
+      .KHR_vulkan_memory_model = true,
+      .KHR_zero_initialize_workgroup_memory = true,
       .EXT_extended_dynamic_state = true,
       .EXT_extended_dynamic_state2 = true,
       .EXT_extended_dynamic_state3 = true,
       .EXT_external_memory_dma_buf = true,
       .EXT_host_query_reset = true,
+      .EXT_image_robustness = true,
       .EXT_pipeline_creation_cache_control = true,
+      .EXT_private_data = true,
       .EXT_robustness2 = true,
       .EXT_scalar_block_layout = true,
+      .EXT_separate_stencil_usage = true,
+      .EXT_shader_demote_to_helper_invocation = true,
+      .EXT_subgroup_size_control = true,
+      .EXT_texel_buffer_alignment = true,
+      .EXT_ycbcr_2plane_444_formats = true,
    };
 }
 
@@ -84,10 +108,29 @@ tu_a5xx_get_features(struct tu_physical_device *pdevice,
    features->shaderDrawParameters = true;
    features->hostQueryReset = true;
 
-   /* Vulkan 1.2 / 1.3 & Zink requirements/nice-to-haves */
+   /* Vulkan 1.2 */
+   features->samplerMirrorClampToEdge = true;
    features->timelineSemaphore = true;
    features->scalarBlockLayout = true;
+   features->uniformBufferStandardLayout = true;
+   features->vulkanMemoryModel = true;
+   features->shaderSubgroupExtendedTypes = true;
+   features->separateDepthStencilLayouts = false;
+
+   /* Vulkan 1.3 */
+   features->robustImageAccess = true;
+   features->pipelineCreationCacheControl = true;
+   features->privateData = true;
+   features->shaderDemoteToHelperInvocation = true;
+   features->shaderTerminateInvocation = true;
+   features->subgroupSizeControl = true;
    features->synchronization2 = true;
+   features->dynamicRendering = true;
+   features->shaderZeroInitializeWorkgroupMemory = true;
+   features->shaderIntegerDotProduct = true;
+   features->maintenance4 = true;
+
+   /* Zink requirements/nice-to-haves */
    features->extendedDynamicState = true;
    features->extendedDynamicState2 = true;
    features->extendedDynamicState2LogicOp = true;
@@ -109,7 +152,7 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
    const uint32_t max_texture_size = 16384;
    const uint32_t max_ssbo_range = 1u << 27; /* 128 MiB */
 
-   props->apiVersion = VK_MAKE_VERSION(1, 1, VK_HEADER_VERSION);
+   props->apiVersion = VK_MAKE_VERSION(1, 3, VK_HEADER_VERSION);
    props->driverVersion = vk_get_driver_version();
    props->vendorID = 0x5143;
    props->deviceID = pdevice->dev_id.chip_id;
@@ -228,6 +271,37 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
    props->subgroupSize = 32;
    props->subgroupSupportedStages = VK_SHADER_STAGE_COMPUTE_BIT;
    props->subgroupSupportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT;
+
+   /* Vulkan 1.2 */
+   props->driverID = VK_DRIVER_ID_MESA_TURNIP;
+   memset(props->driverName, 0, sizeof(props->driverName));
+   snprintf(props->driverName, VK_MAX_DRIVER_NAME_SIZE, "turnip Mesa driver");
+   memset(props->driverInfo, 0, sizeof(props->driverInfo));
+   snprintf(props->driverInfo, VK_MAX_DRIVER_INFO_SIZE, "Mesa " PACKAGE_VERSION);
+   props->conformanceVersion = (VkConformanceVersion) {
+      .major = 0,
+      .minor = 0,
+      .subminor = 0,
+      .patch = 0,
+   };
+   props->denormBehaviorIndependence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_ALL;
+   props->roundingModeIndependence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_ALL;
+   props->supportedDepthResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+   props->supportedStencilResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+   props->maxTimelineSemaphoreValueDifference = UINT64_MAX;
+   props->framebufferIntegerColorSampleCounts =
+      VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT;
+
+   /* Vulkan 1.3 */
+   props->minSubgroupSize = 32;
+   props->maxSubgroupSize = 32;
+   props->maxComputeWorkgroupSubgroups = 16;
+   props->requiredSubgroupSizeStages = VK_SHADER_STAGE_COMPUTE_BIT;
+   props->storageTexelBufferOffsetAlignmentBytes = 64;
+   props->storageTexelBufferOffsetSingleTexelAlignment = true;
+   props->uniformTexelBufferOffsetAlignmentBytes = 64;
+   props->uniformTexelBufferOffsetSingleTexelAlignment = true;
+   props->maxBufferSize = 1ull << 32;
    props->subgroupQuadOperationsInAllStages = false;
    props->maxMemoryAllocationSize = 1ull << 30; /* 1 GiB */
    props->maxPerSetDescriptors = 1024;
@@ -273,6 +347,14 @@ tu_a5xx_cmd_buffer_finish(struct tu_cmd_buffer *cmd)
       free(st->deferred_clears[i].rects);
    }
    free(st->deferred_clears);
+   if (st->dyn_rp) {
+      free(st->dyn_rp->formats);
+      free(st->dyn_rp->load_ops);
+      free(st->dyn_rp->stencil_load_ops);
+      free(st->dyn_rp->subpasses);
+      free(st->dyn_rp);
+   }
+   free(st->dyn_fb);
    free(st);
    cmd->a5xx_state = NULL;
 }
@@ -3343,8 +3425,16 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
             if (sp->color_att[c] >= 0) has_color_att = true;
          has_depth_att = (sp->depth_att >= 0);
       } else if (!rast_discard) {
-         has_color_att = true;
-         has_depth_att = true;
+         const VkPipelineRenderingCreateInfo *pri =
+            vk_find_struct_const(ci->pNext, PIPELINE_RENDERING_CREATE_INFO);
+         if (pri) {
+            has_color_att = pri->colorAttachmentCount > 0;
+            has_depth_att = (pri->depthAttachmentFormat != VK_FORMAT_UNDEFINED ||
+                             pri->stencilAttachmentFormat != VK_FORMAT_UNDEFINED);
+         } else {
+            has_color_att = true;
+            has_depth_att = true;
+         }
       }
       pipe->sample_mask = 0xffffu;
       if (!rast_discard && ci->pMultisampleState) {
@@ -5203,6 +5293,141 @@ tu_a5xx_CreateRenderPass2(VkDevice _device,
    return VK_SUCCESS;
 }
 
+static void
+tu_a5xx_free_dyn_rendering(struct tu_a5xx_cmd_state *st)
+{
+   if (st->dyn_rp) {
+      free(st->dyn_rp->formats);
+      free(st->dyn_rp->load_ops);
+      free(st->dyn_rp->stencil_load_ops);
+      free(st->dyn_rp->subpasses);
+      free(st->dyn_rp);
+      st->dyn_rp = NULL;
+   }
+   if (st->dyn_fb) {
+      free(st->dyn_fb);
+      st->dyn_fb = NULL;
+   }
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdBeginRendering(VkCommandBuffer commandBuffer,
+                          const VkRenderingInfo *pRenderingInfo)
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   tu_a5xx_free_dyn_rendering(st);
+
+   uint32_t ccount = MIN2(pRenderingInfo->colorAttachmentCount, 8u);
+   bool has_depth = (pRenderingInfo->pDepthAttachment &&
+                     pRenderingInfo->pDepthAttachment->imageView != VK_NULL_HANDLE);
+   bool has_stencil = (pRenderingInfo->pStencilAttachment &&
+                       pRenderingInfo->pStencilAttachment->imageView != VK_NULL_HANDLE);
+   bool has_ds = has_depth || has_stencil;
+
+   /* Allocate attachments: [0..ccount-1] color, [ccount..2*ccount-1] resolve (if any), last ds (if any) */
+   uint32_t max_atts = ccount * 2u + (has_ds ? 1u : 0u);
+   if (max_atts == 0)
+      return;
+
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   struct tu_a5xx_render_pass *rp = (struct tu_a5xx_render_pass *)calloc(1, sizeof(*rp));
+   struct tu_a5xx_framebuffer *fb = (struct tu_a5xx_framebuffer *)calloc(
+      1, sizeof(*fb) + max_atts * sizeof(fb->attachments[0]));
+   if (!rp || !fb) {
+      free(rp);
+      free(fb);
+      return;
+   }
+   vk_object_base_init(&cmd->device->vk, &rp->base, VK_OBJECT_TYPE_RENDER_PASS);
+   vk_object_base_init(&cmd->device->vk, &fb->base, VK_OBJECT_TYPE_FRAMEBUFFER);
+
+   rp->formats = (VkFormat *)calloc(max_atts, sizeof(VkFormat));
+   rp->load_ops = (VkAttachmentLoadOp *)calloc(max_atts, sizeof(VkAttachmentLoadOp));
+   rp->stencil_load_ops = (VkAttachmentLoadOp *)calloc(max_atts, sizeof(VkAttachmentLoadOp));
+   rp->subpasses = (decltype(rp->subpasses))calloc(1, sizeof(*rp->subpasses));
+   rp->subpass_count = 1;
+   rp->subpasses[0].color_count = ccount;
+   rp->subpasses[0].depth_att = -1;
+   for (uint32_t i = 0; i < 8u; i++) {
+      rp->subpasses[0].color_att[i] = -1;
+      rp->subpasses[0].resolve_att[i] = -1;
+   }
+
+   VkClearValue clear_vals[17] = {};
+   uint32_t idx = 0;
+   for (uint32_t i = 0; i < ccount; i++) {
+      const VkRenderingAttachmentInfo *ca = &pRenderingInfo->pColorAttachments[i];
+      if (ca->imageView == VK_NULL_HANDLE)
+         continue;
+      VK_FROM_HANDLE(tu_a5xx_image_view, iv, ca->imageView);
+      fb->attachments[idx] = iv;
+      rp->formats[idx] = iv ? iv->format : VK_FORMAT_UNDEFINED;
+      rp->load_ops[idx] = ca->loadOp;
+      rp->stencil_load_ops[idx] = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+      rp->subpasses[0].color_att[i] = (int32_t)idx;
+      clear_vals[idx] = ca->clearValue;
+      idx++;
+      if (ca->resolveMode != VK_RESOLVE_MODE_NONE &&
+          ca->resolveImageView != VK_NULL_HANDLE) {
+         VK_FROM_HANDLE(tu_a5xx_image_view, riv, ca->resolveImageView);
+         fb->attachments[idx] = riv;
+         rp->formats[idx] = riv ? riv->format : VK_FORMAT_UNDEFINED;
+         rp->load_ops[idx] = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+         rp->stencil_load_ops[idx] = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+         rp->subpasses[0].resolve_att[i] = (int32_t)idx;
+         idx++;
+      }
+   }
+
+   if (has_ds) {
+      const VkRenderingAttachmentInfo *da = has_depth ? pRenderingInfo->pDepthAttachment : NULL;
+      const VkRenderingAttachmentInfo *sa = has_stencil ? pRenderingInfo->pStencilAttachment : NULL;
+      VkImageView ds_view = da ? da->imageView : sa->imageView;
+      VK_FROM_HANDLE(tu_a5xx_image_view, div, ds_view);
+      fb->attachments[idx] = div;
+      rp->formats[idx] = div ? div->format : VK_FORMAT_UNDEFINED;
+      rp->load_ops[idx] = da ? da->loadOp : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+      rp->stencil_load_ops[idx] = sa ? sa->loadOp : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+      rp->subpasses[0].depth_att = (int32_t)idx;
+      if (da)
+         clear_vals[idx].depthStencil.depth = da->clearValue.depthStencil.depth;
+      if (sa)
+         clear_vals[idx].depthStencil.stencil = sa->clearValue.depthStencil.stencil;
+      idx++;
+   }
+
+   rp->attachment_count = idx;
+   fb->attachment_count = idx;
+   fb->width = pRenderingInfo->renderArea.offset.x + pRenderingInfo->renderArea.extent.width;
+   fb->height = pRenderingInfo->renderArea.offset.y + pRenderingInfo->renderArea.extent.height;
+   fb->layers = MAX2(pRenderingInfo->layerCount, 1u);
+
+   st->dyn_rp = rp;
+   st->dyn_fb = fb;
+
+   VkRenderPassBeginInfo bi = {
+      .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+      .renderPass = tu_a5xx_render_pass_to_handle(rp),
+      .framebuffer = tu_a5xx_framebuffer_to_handle(fb),
+      .renderArea = pRenderingInfo->renderArea,
+      .clearValueCount = idx,
+      .pClearValues = clear_vals,
+   };
+   tu_a5xx_CmdBeginRenderPass(commandBuffer, &bi, VK_SUBPASS_CONTENTS_INLINE);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdEndRenderPass(VkCommandBuffer commandBuffer);
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdEndRendering(VkCommandBuffer commandBuffer)
+{
+   tu_a5xx_CmdEndRenderPass(commandBuffer);
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
+   if (st)
+      tu_a5xx_free_dyn_rendering(st);
+}
+
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
                             const VkRenderPassBeginInfo *pRenderPassBegin,
@@ -6618,6 +6843,8 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->CmdDispatchIndirect = tu_a5xx_CmdDispatchIndirect;
    dispatch_table->CmdBeginRenderPass = tu_a5xx_CmdBeginRenderPass;
    dispatch_table->CmdBeginRenderPass2 = tu_a5xx_CmdBeginRenderPass2;
+   dispatch_table->CmdBeginRendering = tu_a5xx_CmdBeginRendering;
+   dispatch_table->CmdEndRendering = tu_a5xx_CmdEndRendering;
    dispatch_table->CmdNextSubpass = tu_a5xx_CmdNextSubpass;
    dispatch_table->CmdNextSubpass2 = tu_a5xx_CmdNextSubpass2;
    dispatch_table->CmdEndRenderPass = tu_a5xx_CmdEndRenderPass;
