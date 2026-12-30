@@ -1498,7 +1498,7 @@ tu_a5xx_FreeDescriptorSets(VkDevice _device,
 }
 
 static void
-tu_a5xx_swizzle_border_color(VkFormat fmt, VkClearColorValue *color)
+tu_a5xx_swizzle_border_color(VkFormat fmt, VkClearColorValue *color, bool is_int)
 {
    /* A5xx TPL1 applies texture SWAP/SWIZ and packed-format channel order to
     * custom border colors read from bcolor[]. Pre-permute using the inverse.
@@ -1506,6 +1506,11 @@ tu_a5xx_swizzle_border_color(VkFormat fmt, VkClearColorValue *color)
    uint32_t orig[4];
    memcpy(orig, color, sizeof(orig));
    switch (fmt) {
+   case VK_FORMAT_D24_UNORM_S8_UINT:
+      /* Stencil aspect is sampled as R8G8B8A8_UINT with R remapped to A. */
+      if (is_int)
+         color->uint32[3] = orig[0];
+      break;
    case VK_FORMAT_B8G8R8A8_UNORM:
    case VK_FORMAT_B8G8R8A8_SNORM:
    case VK_FORMAT_B8G8R8A8_SRGB:
@@ -1586,7 +1591,7 @@ tu_a5xx_CreateSampler(VkDevice _device,
          bool is_int = (pCreateInfo->borderColor == VK_BORDER_COLOR_INT_CUSTOM_EXT);
          VkClearColorValue color = custom_bc->customBorderColor;
          if (custom_bc->format != VK_FORMAT_UNDEFINED)
-            tu_a5xx_swizzle_border_color(custom_bc->format, &color);
+            tu_a5xx_swizzle_border_color(custom_bc->format, &color, is_int);
          tu6_pack_border_color(
             &device->global_bo_map->bcolor[border_color_index],
             &color, is_int);
