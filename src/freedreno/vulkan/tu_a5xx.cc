@@ -356,6 +356,8 @@ struct tu_a5xx_cmd_state {
    float depth_bias_constant;
    float depth_bias_clamp;
    float depth_bias_slope;
+   bool has_dyn_blend_constants;
+   float blend_constants[4];
    bool has_dyn_stencil_cmask[2];
    uint32_t stencil_cmask[2];
    bool has_dyn_stencil_wmask[2];
@@ -1502,8 +1504,22 @@ tu_a5xx_CreateDescriptorSetLayout(VkDevice _device,
 
    uint32_t ssbo_off = 0, ubo_off = 0, img_off = 0, tex_off = 0, samp_off = 0;
    uint32_t max_bindings = ARRAY_SIZE(layout->bindings);
-   for (uint32_t i = 0; i < pCreateInfo->bindingCount && i < max_bindings; i++) {
-      const VkDescriptorSetLayoutBinding *b = &pCreateInfo->pBindings[i];
+   uint32_t nbind = MIN2(pCreateInfo->bindingCount, max_bindings);
+   uint32_t order[ARRAY_SIZE(layout->bindings)];
+   for (uint32_t i = 0; i < nbind; i++)
+      order[i] = i;
+   for (uint32_t i = 1; i < nbind; i++) {
+      uint32_t key = order[i];
+      uint32_t key_b = pCreateInfo->pBindings[key].binding;
+      int32_t j = (int32_t)i - 1;
+      while (j >= 0 && pCreateInfo->pBindings[order[j]].binding > key_b) {
+         order[j + 1] = order[j];
+         j--;
+      }
+      order[j + 1] = key;
+   }
+   for (uint32_t i = 0; i < nbind; i++) {
+      const VkDescriptorSetLayoutBinding *b = &pCreateInfo->pBindings[order[i]];
       layout->bindings[i].binding = b->binding;
       layout->bindings[i].type = b->descriptorType;
       layout->bindings[i].count = b->descriptorCount;
@@ -5830,6 +5846,16 @@ tu_a5xx_CmdSetStencilWriteMask(VkCommandBuffer commandBuffer,
 }
 
 static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_CmdSetBlendConstants(VkCommandBuffer commandBuffer,
+                             const float blendConstants[4])
+{
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   st->has_dyn_blend_constants = true;
+   memcpy(st->blend_constants, blendConstants, sizeof(st->blend_constants));
+   st->gfx_dirty = true;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdSetStencilReference(VkCommandBuffer commandBuffer,
                                VkStencilFaceFlags faceMask,
                                uint32_t reference)
@@ -6242,7 +6268,8 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
       ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable && !pipe->logic_op_enable,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
-                                       pipe->color_write_mask, pipe->blend_constants,
+                                       pipe->color_write_mask,
+                                       st->has_dyn_blend_constants ? st->blend_constants : pipe->blend_constants,
                                        pipe->logic_op_enable && !st->mrt0_no_logic_op, pipe->logic_op,
                                        st->mrt_count,
                                        valid_mrt_masks,
@@ -9597,7 +9624,8 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
       ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable && !pipe->logic_op_enable,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
-                                       pipe->color_write_mask, pipe->blend_constants,
+                                       pipe->color_write_mask,
+                                       st->has_dyn_blend_constants ? st->blend_constants : pipe->blend_constants,
                                        pipe->logic_op_enable && !st->mrt0_no_logic_op, pipe->logic_op,
                                        st->mrt_count,
                                        valid_mrt_masks,
@@ -9679,7 +9707,8 @@ tu_a5xx_CmdDrawIndirect(VkCommandBuffer commandBuffer,
       ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable && !pipe->logic_op_enable,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
-                                       pipe->color_write_mask, pipe->blend_constants,
+                                       pipe->color_write_mask,
+                                       st->has_dyn_blend_constants ? st->blend_constants : pipe->blend_constants,
                                        pipe->logic_op_enable && !st->mrt0_no_logic_op, pipe->logic_op,
                                        st->mrt_count,
                                        valid_mrt_masks,
@@ -9776,7 +9805,8 @@ tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
       ndw = tu_a5xx_hw_emit_blend_mrt0(tmp, pipe->blend_enable && !pipe->logic_op_enable,
                                        pipe->blend_src_c, pipe->blend_dst_c, pipe->blend_op_c,
                                        pipe->blend_src_a, pipe->blend_dst_a, pipe->blend_op_a,
-                                       pipe->color_write_mask, pipe->blend_constants,
+                                       pipe->color_write_mask,
+                                       st->has_dyn_blend_constants ? st->blend_constants : pipe->blend_constants,
                                        pipe->logic_op_enable && !st->mrt0_no_logic_op, pipe->logic_op,
                                        st->mrt_count,
                                        valid_mrt_masks,
@@ -9961,6 +9991,7 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->CmdSetStencilCompareMask = tu_a5xx_CmdSetStencilCompareMask;
    dispatch_table->CmdSetStencilWriteMask = tu_a5xx_CmdSetStencilWriteMask;
    dispatch_table->CmdSetStencilReference = tu_a5xx_CmdSetStencilReference;
+   dispatch_table->CmdSetBlendConstants = tu_a5xx_CmdSetBlendConstants;
    dispatch_table->CmdBindVertexBuffers = tu_a5xx_CmdBindVertexBuffers;
    dispatch_table->CmdBindIndexBuffer = tu_a5xx_CmdBindIndexBuffer;
    dispatch_table->CmdDraw = tu_a5xx_CmdDraw;
