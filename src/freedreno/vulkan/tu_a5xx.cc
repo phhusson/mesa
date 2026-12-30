@@ -2236,6 +2236,8 @@ tu_a5xx_CreateComputePipelines_locked(VkDevice _device,
    spirv_opts.ssbo_addr_format = nir_address_format_32bit_index_offset;
    spirv_opts.shared_addr_format = nir_address_format_32bit_offset;
 
+   for (uint32_t i = 0; i < count; i++)
+      pPipelines[i] = VK_NULL_HANDLE;
    for (uint32_t i = 0; i < count; i++) {
       const VkComputePipelineCreateInfo *ci = &pCreateInfos[i];
       VK_FROM_HANDLE(tu_a5xx_pipeline_layout, layout, ci->layout);
@@ -3359,6 +3361,8 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
    spirv_opts.ssbo_addr_format = nir_address_format_32bit_index_offset;
    spirv_opts.shared_addr_format = nir_address_format_32bit_offset;
 
+   for (uint32_t i = 0; i < count; i++)
+      pPipelines[i] = VK_NULL_HANDLE;
    for (uint32_t i = 0; i < count; i++) {
       const VkGraphicsPipelineCreateInfo *ci = &pCreateInfos[i];
       VK_FROM_HANDLE(tu_a5xx_pipeline_layout, layout, ci->layout);
