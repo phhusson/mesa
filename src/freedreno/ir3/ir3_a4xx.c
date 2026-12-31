@@ -328,6 +328,33 @@ emit_intrinsic_load_image(struct ir3_context *ctx, nir_intrinsic_instr *intr,
    ldib->barrier_class = IR3_BARRIER_IMAGE_R;
    ldib->barrier_conflict = IR3_BARRIER_IMAGE_W;
 
+   enum pipe_format fmt = nir_intrinsic_format(intr);
+   if (ctx->compiler->gen == 5 &&
+       (fmt == PIPE_FORMAT_R32G32B32A32_UINT ||
+        fmt == PIPE_FORMAT_R32G32B32A32_SINT)) {
+      /* On Adreno 505, R32G32 views (cpp == 8) are remapped in the descriptor
+       * to TFMT5_16_16_16_16_UINT because 2-channel typed IBOs drop writes.
+       * When a format-mismatched rgba32ui/rgba32i shader binds an R32G32 view,
+       * recombine the 4x16-bit channels dynamically when A5XX_SSBO_0_3_CPP == 8.
+       */
+      struct ir3_instruction *raw[4];
+      ir3_split_dest(b, raw, ldib, 0, 4);
+      unsigned index = nir_src_as_uint(intr->src[0]);
+      unsigned cb = A4XX_SSBO_CB_BASE(ctx->s->info.num_ssbos + index);
+      struct ir3_instruction *is_cpp8 =
+         ir3_CMPS_U(b, create_uniform(b, cb + 3), 0, create_immed(b, 8), 0);
+      is_cpp8->cat2.condition = IR3_COND_EQ;
+      struct ir3_instruction *unpacked[4] = {
+         ir3_OR_B(b, raw[0], 0, ir3_SHL_B(b, raw[1], 0, create_immed(b, 16), 0), 0),
+         ir3_OR_B(b, raw[2], 0, ir3_SHL_B(b, raw[3], 0, create_immed(b, 16), 0), 0),
+         create_immed(b, 0),
+         create_immed(b, 1),
+      };
+      for (unsigned i = 0; i < intr->num_components; i++)
+         dst[i] = ir3_SEL_B32(b, unpacked[i], 0, is_cpp8, 0, raw[i], 0);
+      return;
+   }
+
    ir3_split_dest(b, dst, ldib, 0, intr->num_components);
 }
 
@@ -351,12 +378,37 @@ emit_intrinsic_store_image(struct ir3_context *ctx, nir_intrinsic_instr *intr)
 
    offset = get_image_offset(ctx, intr, coords, true);
 
+   struct ir3_instruction *val_arr[4];
+   struct ir3_instruction *const *store_val = value;
+   enum pipe_format fmt = nir_intrinsic_format(intr);
+   if (ctx->compiler->gen == 5 && ncomp == 4 &&
+       (fmt == PIPE_FORMAT_R32G32B32A32_UINT ||
+        fmt == PIPE_FORMAT_R32G32B32A32_SINT)) {
+      /* Match R32G32 -> TFMT5_16_16_16_16_UINT descriptor remapping when a
+       * rgba32ui/rgba32i shader writes to a 64-bit (cpp == 8) image view.
+       */
+      unsigned index = nir_src_as_uint(intr->src[0]);
+      unsigned cb = A4XX_SSBO_CB_BASE(ctx->s->info.num_ssbos + index);
+      struct ir3_instruction *is_cpp8 =
+         ir3_CMPS_U(b, create_uniform(b, cb + 3), 0, create_immed(b, 8), 0);
+      is_cpp8->cat2.condition = IR3_COND_EQ;
+      struct ir3_instruction *r_lo = ir3_AND_B(b, value[0], 0, create_immed(b, 0xffff), 0);
+      struct ir3_instruction *r_hi = ir3_SHR_B(b, value[0], 0, create_immed(b, 16), 0);
+      struct ir3_instruction *g_lo = ir3_AND_B(b, value[1], 0, create_immed(b, 0xffff), 0);
+      struct ir3_instruction *g_hi = ir3_SHR_B(b, value[1], 0, create_immed(b, 16), 0);
+      val_arr[0] = ir3_SEL_B32(b, r_lo, 0, is_cpp8, 0, value[0], 0);
+      val_arr[1] = ir3_SEL_B32(b, r_hi, 0, is_cpp8, 0, value[1], 0);
+      val_arr[2] = ir3_SEL_B32(b, g_lo, 0, is_cpp8, 0, value[2], 0);
+      val_arr[3] = ir3_SEL_B32(b, g_hi, 0, is_cpp8, 0, value[3], 0);
+      store_val = val_arr;
+   }
+
    /* NOTE: stib seems to take byte offset, but stgb.typed can be used
     * too and takes a dword offset.. not quite sure yet why blob uses
     * one over the other in various cases.
     */
 
-   stib = ir3_STIB(b, ibo, 0, ir3_create_collect(b, value, ncomp), 0,
+   stib = ir3_STIB(b, ibo, 0, ir3_create_collect(b, store_val, ncomp), 0,
                    ir3_create_collect(b, coords, ncoords), 0, offset, 0);
    stib->cat6.iim_val = ncomp;
    stib->cat6.d = ncoords;
