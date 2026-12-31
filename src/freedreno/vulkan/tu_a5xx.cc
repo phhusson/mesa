@@ -4431,7 +4431,11 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          const VkPipelineRenderingCreateInfo *pri =
             vk_find_struct_const(ci->pNext, PIPELINE_RENDERING_CREATE_INFO);
          if (pri) {
-            has_color_att = pri->colorAttachmentCount > 0;
+            for (uint32_t c = 0; c < pri->colorAttachmentCount; c++) {
+               if (pri->pColorAttachmentFormats &&
+                   pri->pColorAttachmentFormats[c] != VK_FORMAT_UNDEFINED)
+                  has_color_att = true;
+            }
             has_depth_att = (pri->depthAttachmentFormat != VK_FORMAT_UNDEFINED ||
                              pri->stencilAttachmentFormat != VK_FORMAT_UNDEFINED);
          } else {
@@ -4456,7 +4460,12 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          pipe->logic_op = (uint32_t)ci->pColorBlendState->logicOp;
          memcpy(pipe->blend_constants, ci->pColorBlendState->blendConstants,
                 sizeof(pipe->blend_constants));
-         if (ci->pColorBlendState->attachmentCount > 0 &&
+         bool all_blend_att_dyn =
+            (pipe->dyn_mask & TU_A5XX_DYN_COLOR_BLEND_ENABLE) &&
+            (pipe->dyn_mask & TU_A5XX_DYN_COLOR_BLEND_EQUATION) &&
+            (pipe->dyn_mask & TU_A5XX_DYN_COLOR_WRITE_MASK);
+         if (!all_blend_att_dyn &&
+             ci->pColorBlendState->attachmentCount > 0 &&
              ci->pColorBlendState->pAttachments) {
             const VkPipelineColorBlendAttachmentState *att =
                &ci->pColorBlendState->pAttachments[0];
@@ -4548,12 +4557,22 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
       }
 
       bool has_gs = false;
-      bool has_tess = false;
+      bool has_tcs = false;
+      bool has_tes = false;
+      for (uint32_t s = 0; s < ci->stageCount; s++) {
+         if (ci->pStages[s].stage == VK_SHADER_STAGE_GEOMETRY_BIT)
+            has_gs = true;
+         if (ci->pStages[s].stage == VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT)
+            has_tcs = true;
+         if (ci->pStages[s].stage == VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT)
+            has_tes = true;
+      }
+      bool has_tess = has_tcs && has_tes;
       unsigned tess_mode = IR3_TESS_NONE;
       bool tess_lower_left = false;
-      uint32_t tess_cp = ci->pTessellationState
+      uint32_t tess_cp = (has_tess && ci->pTessellationState)
          ? ci->pTessellationState->patchControlPoints : 0u;
-      if (ci->pTessellationState) {
+      if (has_tess && ci->pTessellationState) {
          const VkPipelineTessellationDomainOriginStateCreateInfo *do_info =
             vk_find_struct_const(ci->pTessellationState->pNext,
                                  PIPELINE_TESSELLATION_DOMAIN_ORIGIN_STATE_CREATE_INFO);
@@ -4561,13 +4580,6 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
             tess_lower_left = true;
       }
       pipe->tess_patch_control_points = tess_cp;
-      for (uint32_t s = 0; s < ci->stageCount; s++) {
-         if (ci->pStages[s].stage == VK_SHADER_STAGE_GEOMETRY_BIT)
-            has_gs = true;
-         if (ci->pStages[s].stage == VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT ||
-             ci->pStages[s].stage == VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT)
-            has_tess = true;
-      }
 
       /* First pass: convert all stages to NIR so TES determines key.tessellation. */
       nir_shader *stage_nir[16] = {};
@@ -4674,7 +4686,7 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
             NIR_PASS(_, nir, ir3_nir_lower_gs);
          ir3_nir_lower_io(nir);
          nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
-         if (nir->info.stage == MESA_SHADER_FRAGMENT &&
+         if (nir->info.stage == MESA_SHADER_FRAGMENT && !rast_discard &&
              ci->pMultisampleState && ci->pMultisampleState->sampleShadingEnable &&
              ci->pMultisampleState->minSampleShading > 0.0f) {
             nir->info.fs.uses_sample_shading = true;
@@ -4694,7 +4706,7 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          struct ir3_shader *sh =
             ir3_shader_from_nir(device->compiler, nir, &shader_opts);
          struct ir3_shader_key key = {};
-         if (st->stage == VK_SHADER_STAGE_FRAGMENT_BIT &&
+         if (st->stage == VK_SHADER_STAGE_FRAGMENT_BIT && !rast_discard &&
              ci->pMultisampleState &&
              ci->pMultisampleState->rasterizationSamples > VK_SAMPLE_COUNT_1_BIT) {
             key.msaa = true;
@@ -4843,7 +4855,8 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
       gp->fs_need_full_quad = fs ? fs->need_full_quad : false;
       gp->fs_sample_shading =
          (fs && fs->sample_shading) ||
-         (ci->pMultisampleState && ci->pMultisampleState->sampleShadingEnable &&
+         (!rast_discard && ci->pMultisampleState &&
+          ci->pMultisampleState->sampleShadingEnable &&
           ci->pMultisampleState->minSampleShading > 0.0f);
       gp->ij_regid[0] = fs ? ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_PERSP_PIXEL) : (63u << 2);
       gp->ij_regid[1] = fs ? ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_LINEAR_PIXEL) : (63u << 2);
