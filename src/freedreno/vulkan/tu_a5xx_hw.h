@@ -393,7 +393,8 @@ unsigned tu_a5xx_hw_emit_draw_indexed(uint32_t *out, uint32_t prim_type,
                                       uint32_t first_instance,
                                       uint64_t idx_iova,
                                       uint32_t max_indices,
-                                      bool is_u16);
+                                      bool is_u16,
+                                      bool primitive_restart);
 
 /* Emit indirect non-indexed draw. */
 unsigned tu_a5xx_hw_emit_draw_indirect(uint32_t *out, uint32_t prim_type,
@@ -404,6 +405,7 @@ unsigned tu_a5xx_hw_emit_draw_indexed_indirect(uint32_t *out, uint32_t prim_type
                                                uint64_t idx_iova,
                                                uint32_t max_indices,
                                                bool is_u16,
+                                               bool primitive_restart,
                                                uint64_t indirect_iova);
 
 /* Emit CP_LOAD_STATE4 direct constants for VS (stage=0), FS (stage=1), or GS (stage=3). */

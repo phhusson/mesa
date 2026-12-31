@@ -1608,6 +1608,17 @@ tu_a5xx_hw_emit_blend_mrt(uint32_t *out, bool enable,
    /* dual source blending has an extra fs output in the 2nd slot */
    if (dual_src)
       rcomp |= A5XX_RB_RENDER_COMPONENTS_RT1(0xf);
+   /* alpha-to-coverage with no color attachment still needs SP to export RT0 alpha */
+   if (alpha_to_coverage && mrt_count == 0) {
+      emit_pkt4(&p, REG_A5XX_RB_MRT_BUF_INFO(0), 5);
+      *p++ = A5XX_RB_MRT_BUF_INFO_COLOR_FORMAT(RB5_R8G8B8A8_UNORM) |
+             A5XX_RB_MRT_BUF_INFO_COLOR_TILE_MODE(TILE5_LINEAR) |
+             A5XX_RB_MRT_BUF_INFO_COLOR_SWAP(WZYX);
+      *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0;
+      emit_pkt4(&p, REG_A5XX_SP_FS_MRT_REG(0), 1);
+      *p++ = A5XX_SP_FS_MRT_REG_COLOR_FORMAT(RB5_R8G8B8A8_UNORM);
+      rcomp |= A5XX_RB_RENDER_COMPONENTS_RT0(0xf);
+   }
    emit_pkt4(&p, REG_A5XX_RB_RENDER_COMPONENTS, 1);
    *p++ = rcomp;
 
@@ -3285,11 +3296,11 @@ tu_a5xx_hw_emit_draw_indexed(uint32_t *out, uint32_t prim_type,
                              uint32_t index_count, uint32_t instance_count,
                              int32_t vertex_offset, uint32_t first_instance,
                              uint64_t idx_iova, uint32_t max_indices,
-                             bool is_u16)
+                             bool is_u16, bool primitive_restart)
 {
    uint32_t *p = out;
    emit_pkt4(&p, REG_A5XX_PC_RESTART_INDEX, 1);
-   *p++ = is_u16 ? 0xffffu : 0xffffffffu;
+   *p++ = (primitive_restart && is_u16) ? 0xffffu : 0xffffffffu;
    emit_pkt4(&p, REG_A5XX_VFD_INDEX_OFFSET, 2);
    *p++ = (uint32_t)vertex_offset;
    *p++ = first_instance;
@@ -3329,11 +3340,12 @@ tu_a5xx_hw_emit_draw_indirect(uint32_t *out, uint32_t prim_type,
 extern "C" unsigned
 tu_a5xx_hw_emit_draw_indexed_indirect(uint32_t *out, uint32_t prim_type,
                                       uint64_t idx_iova, uint32_t max_indices,
-                                      bool is_u16, uint64_t indirect_iova)
+                                      bool is_u16, bool primitive_restart,
+                                      uint64_t indirect_iova)
 {
    uint32_t *p = out;
    emit_pkt4(&p, REG_A5XX_PC_RESTART_INDEX, 1);
-   *p++ = is_u16 ? 0xffffu : 0xffffffffu;
+   *p++ = (primitive_restart && is_u16) ? 0xffffu : 0xffffffffu;
    emit_pkt7(&p, CP_WAIT_FOR_ME, 0);
    emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
    emit_pkt7(&p, CP_DRAW_INDX_INDIRECT, 6);

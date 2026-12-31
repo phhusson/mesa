@@ -6163,14 +6163,20 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
             }
          }
       }
-      if (rt0_dirty && cimg) {
-         uint32_t rb_fmt_clr = 0, swap_clr = 0;
-         tu_a5xx_hw_vk_to_rb_fmt((uint32_t)cfmt, &rb_fmt_clr, &swap_clr);
-         ndw = tu_a5xx_hw_emit_color_rt0(tmp, rb_fmt_clr, swap_clr,
-                                         tu_a5xx_vk_fmt_is_srgb(cfmt),
-                                         c_iova, c_pitch, cimg->size);
-         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-         ndw = tu_a5xx_hw_emit_msaa(tmp, cimg->samples);
+      if (rt0_dirty) {
+         if (cimg) {
+            uint32_t rb_fmt_clr = 0, swap_clr = 0;
+            tu_a5xx_hw_vk_to_rb_fmt((uint32_t)cfmt, &rb_fmt_clr, &swap_clr);
+            ndw = tu_a5xx_hw_emit_color_rt0(tmp, rb_fmt_clr, swap_clr,
+                                            tu_a5xx_vk_fmt_is_srgb(cfmt),
+                                            c_iova, c_pitch, cimg->size);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         } else {
+            ndw = tu_a5xx_hw_emit_color_rt0(tmp, 0xff, 0, false, 0, 0, 0);
+            tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         }
+         uint32_t msaa_samples = cimg ? cimg->samples : (dimg ? dimg->samples : 1u);
+         ndw = tu_a5xx_hw_emit_msaa(tmp, msaa_samples);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       }
    }
@@ -6238,6 +6244,8 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
                         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
                         depth_dirty = true;
                      }
+                     ndw = tu_a5xx_hw_emit_msaa(tmp, adimg->samples);
+                     tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
                      ndw = tu_a5xx_hw_emit_clear_zs_rect(tmp, ra_x, ra_y, ra_w, ra_h,
                                                          val, zs_mask, cmd->device->global_bo->iova);
                      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
@@ -7923,6 +7931,7 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
             mrt_blends[0].op_a = st->blend_op_a;
          }
       }
+      bool a2c = st->has_dyn_alpha_to_coverage ? st->alpha_to_coverage : pipe->alpha_to_coverage;
       ndw = tu_a5xx_hw_emit_blend_mrt(
          tmp, blend_en && !logic_op_en,
          bsrc_c, bdst_c, bop_c, bsrc_a, bdst_a, bop_a,
@@ -7934,12 +7943,13 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
          valid_mrt_masks,
          mrt_blend_cnt > 0 ? mrt_blends : NULL,
          mrt_blend_cnt,
-         st->has_dyn_alpha_to_coverage ? st->alpha_to_coverage : pipe->alpha_to_coverage,
+         a2c,
          st->has_dyn_alpha_to_one ? st->alpha_to_one : pipe->alpha_to_one,
          st->has_dyn_sample_mask ? st->sample_mask : pipe->sample_mask,
          pipe->force_late_z ? (pipe->gfx_hw_prog.fragcoord_compmask ? 3u : 1u) : 0u);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_fs_output_cntl(tmp, rast_discard ? 0u : st->mrt_count,
+      uint32_t fs_mrt_count = rast_discard ? 0u : ((a2c && st->mrt_count == 0) ? 1u : st->mrt_count);
+      ndw = tu_a5xx_hw_emit_fs_output_cntl(tmp, fs_mrt_count,
                                            !rast_discard && pipe->fs_writes_pos, pipe->fs_posz_regid,
                                            !rast_discard && pipe->fs_writes_smask, pipe->fs_smask_regid,
                                            !rast_discard && dual_src);
@@ -8498,10 +8508,12 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
    uint32_t max_indices = st->idx_buf_size > (uint64_t)firstIndex * elem_sz
       ? (uint32_t)((st->idx_buf_size - (uint64_t)firstIndex * elem_sz) / elem_sz)
       : 0;
+   bool prim_restart = st->has_dyn_primitive_restart ? st->primitive_restart_enable
+                                                     : pipe->gfx_hw_prog.primitive_restart;
    unsigned ndw = tu_a5xx_hw_emit_draw_indexed(
       tmp, st->has_dyn_topology ? st->topology : pipe->topology,
       indexCount, instanceCount, vertexOffset, firstInstance,
-      idx_iova, max_indices, is_u16);
+      idx_iova, max_indices, is_u16, prim_restart);
    if (pipe->gfx_hw_prog.has_tess) {
       st->gmem_has_gs = true;
       uint32_t ptype = (pipe->gfx_hw_prog.tess_mode == IR3_TESS_QUADS) ? 0u :
@@ -8618,9 +8630,11 @@ tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
             dp_buf, 0, dp_off / 4, 1, scratch);
          tu_a5xx_emit_dwords(&cmd->cs, dp_buf, dndw);
       }
+      bool prim_restart = st->has_dyn_primitive_restart ? st->primitive_restart_enable
+                                                        : pipe->gfx_hw_prog.primitive_restart;
       unsigned ndw = tu_a5xx_hw_emit_draw_indexed_indirect(
          tmp, st->has_dyn_topology ? st->topology : pipe->topology,
-         st->idx_buf_iova, max_indices, is_u16, iova);
+         st->idx_buf_iova, max_indices, is_u16, prim_restart, iova);
       if (pipe->gfx_hw_prog.has_tess) {
          st->gmem_has_gs = true;
          uint32_t ptype = (pipe->gfx_hw_prog.tess_mode == IR3_TESS_QUADS) ? 0u :
@@ -8702,9 +8716,11 @@ tu_a5xx_emit_indirect_draw_one(struct tu_cmd_buffer *cmd,
       bndw += tu_a5xx_hw_emit_const_bo(body + bndw, 0, dp_off / 4, 1, scratch);
    }
    uint32_t topo = st->has_dyn_topology ? st->topology : pipe->topology;
+   bool prim_restart = st->has_dyn_primitive_restart ? st->primitive_restart_enable
+                                                     : pipe->gfx_hw_prog.primitive_restart;
    if (indexed)
       bndw += tu_a5xx_hw_emit_draw_indexed_indirect(
-         body + bndw, topo, st->idx_buf_iova, max_indices, is_u16, draw_iova);
+         body + bndw, topo, st->idx_buf_iova, max_indices, is_u16, prim_restart, draw_iova);
    else
       bndw += tu_a5xx_hw_emit_draw_indirect(body + bndw, topo, draw_iova);
    if (pipe->gfx_hw_prog.has_gs) {
