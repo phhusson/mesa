@@ -5739,6 +5739,8 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
                                                   tu_a5xx_vk_fmt_is_srgb(afmt),
                                                   liova, a_pitch, aimg->size);
                   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+                  ndw = tu_a5xx_hw_emit_msaa(tmp, aimg->samples);
+                  tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
                   rt0_dirty = true;
                }
                if (full_ra) {
@@ -5758,6 +5760,8 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
          ndw = tu_a5xx_hw_emit_color_rt0(tmp, rb_fmt_clr, swap_clr,
                                          tu_a5xx_vk_fmt_is_srgb(cfmt),
                                          c_iova, c_pitch, cimg->size);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         ndw = tu_a5xx_hw_emit_msaa(tmp, cimg->samples);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       }
    }
