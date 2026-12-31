@@ -135,6 +135,8 @@ tu_a5xx_get_features(struct tu_physical_device *pdevice,
    features->scalarBlockLayout = true;
    features->uniformBufferStandardLayout = true;
    features->vulkanMemoryModel = true;
+   features->vulkanMemoryModelDeviceScope = true;
+   features->vulkanMemoryModelAvailabilityVisibilityChains = true;
    features->shaderSubgroupExtendedTypes = true;
    features->separateDepthStencilLayouts = false;
 
