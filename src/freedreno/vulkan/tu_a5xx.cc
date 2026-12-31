@@ -3740,8 +3740,11 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
                ? vk_find_struct_const(ci->pRasterizationState->pNext,
                                       PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT)
                : NULL;
+         pipe->has_explicit_depth_clip = (dc != NULL);
          pipe->depth_clip_enable = dc ? dc->depthClipEnable : !pipe->depth_clamp_enable;
       }
+      pipe->rast_discard = ci->pRasterizationState &&
+                           ci->pRasterizationState->rasterizerDiscardEnable;
       pipe->polygon_mode = ci->pRasterizationState
          ? (uint32_t)ci->pRasterizationState->polygonMode : 0u;
       pipe->front_cw = ci->pRasterizationState
@@ -7005,8 +7008,10 @@ tu_a5xx_CmdSetDepthClipEnableEXT(VkCommandBuffer commandBuffer, VkBool32 enable)
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdSetRasterizerDiscardEnable(VkCommandBuffer commandBuffer, VkBool32 enable)
 {
-   (void)commandBuffer;
-   (void)enable;
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   st->has_dyn_rast_discard = true;
+   st->rast_discard = !!enable;
+   st->gfx_dirty = true;
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -7391,7 +7396,8 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
       bool dclamp = st->has_dyn_depth_clamp_enable
          ? st->depth_clamp_enable : pipe->depth_clamp_enable;
       bool dclip = st->has_dyn_depth_clip_enable
-         ? st->depth_clip_enable : pipe->depth_clip_enable;
+         ? st->depth_clip_enable
+         : (pipe->has_explicit_depth_clip ? pipe->depth_clip_enable : !dclamp);
       ndw = tu_a5xx_hw_emit_depth_state(
          tmp,
          st->has_dyn_depth_test ? st->depth_test_enable : pipe->depth_test_enable,
@@ -7452,10 +7458,11 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
          st->has_dyn_sample_mask ? st->sample_mask : pipe->sample_mask,
          pipe->force_late_z ? (pipe->gfx_hw_prog.fragcoord_compmask ? 3u : 1u) : 0u);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      ndw = tu_a5xx_hw_emit_fs_output_cntl(tmp, st->mrt_count,
-                                           pipe->fs_writes_pos, pipe->fs_posz_regid,
-                                           pipe->fs_writes_smask, pipe->fs_smask_regid,
-                                           dual_src);
+      bool rast_discard = st->has_dyn_rast_discard ? st->rast_discard : pipe->rast_discard;
+      ndw = tu_a5xx_hw_emit_fs_output_cntl(tmp, rast_discard ? 0u : st->mrt_count,
+                                           !rast_discard && pipe->fs_writes_pos, pipe->fs_posz_regid,
+                                           !rast_discard && pipe->fs_writes_smask, pipe->fs_smask_regid,
+                                           !rast_discard && dual_src);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       if (st->mrt_count == 0 && pipe->samples > 1u) {
          ndw = tu_a5xx_hw_emit_msaa(tmp, pipe->samples);
@@ -7656,6 +7663,9 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
    if (!st || !st->gfx_pipeline)
       return;
    struct tu_a5xx_pipeline *pipe = st->gfx_pipeline;
+   if ((st->has_dyn_rast_discard ? st->rast_discard : pipe->rast_discard) &&
+       !pipe->gfx_hw_prog.so_enable)
+      return;
    uint32_t tmp[256];
 
    tu_a5xx_emit_draw_state(cmd, st, pipe);
@@ -7970,6 +7980,9 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
    if (!st || !st->gfx_pipeline)
       return;
    struct tu_a5xx_pipeline *pipe = st->gfx_pipeline;
+   if ((st->has_dyn_rast_discard ? st->rast_discard : pipe->rast_discard) &&
+       !pipe->gfx_hw_prog.so_enable)
+      return;
    uint32_t tmp[256];
 
    tu_a5xx_emit_draw_state(cmd, st, pipe);

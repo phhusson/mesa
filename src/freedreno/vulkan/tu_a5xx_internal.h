@@ -340,6 +340,8 @@ struct tu_a5xx_pipeline {
    uint32_t depth_compare_op;
    bool depth_clamp_enable;
    bool depth_clip_enable;
+   bool has_explicit_depth_clip;
+   bool rast_discard;
    /* Stencil state */
    bool stencil_test_enable;
    struct tu_a5xx_stencil_op_state stencil_front;
@@ -414,6 +416,8 @@ struct tu_a5xx_cmd_state {
    bool depth_clamp_enable;
    bool has_dyn_depth_clip_enable;
    bool depth_clip_enable;
+   bool has_dyn_rast_discard;
+   bool rast_discard;
    bool has_dyn_polygon_mode;
    uint32_t polygon_mode;
    bool has_dyn_sample_mask;
