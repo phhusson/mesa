@@ -2995,10 +2995,17 @@ tu_a5xx_CreateComputePipelines_locked(VkDevice _device,
    spirv_opts.global_addr_format = nir_address_format_64bit_global;
    spirv_opts.shared_addr_format = nir_address_format_32bit_offset;
 
+   VkResult final_res = VK_SUCCESS;
    for (uint32_t i = 0; i < count; i++)
       pPipelines[i] = VK_NULL_HANDLE;
    for (uint32_t i = 0; i < count; i++) {
       const VkComputePipelineCreateInfo *ci = &pCreateInfos[i];
+      if (ci->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT) {
+         final_res = VK_PIPELINE_COMPILE_REQUIRED;
+         if (ci->flags & VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT)
+            break;
+         continue;
+      }
       VK_FROM_HANDLE(tu_a5xx_pipeline_layout, layout, ci->layout);
       nir_shader *nir = NULL;
 
@@ -3160,7 +3167,7 @@ tu_a5xx_CreateComputePipelines_locked(VkDevice _device,
       pPipelines[i] = tu_a5xx_pipeline_to_handle(pipe);
    }
 
-   return VK_SUCCESS;
+   return final_res;
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -4298,10 +4305,17 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
    spirv_opts.global_addr_format = nir_address_format_64bit_global;
    spirv_opts.shared_addr_format = nir_address_format_32bit_offset;
 
+   VkResult final_res = VK_SUCCESS;
    for (uint32_t i = 0; i < count; i++)
       pPipelines[i] = VK_NULL_HANDLE;
    for (uint32_t i = 0; i < count; i++) {
       const VkGraphicsPipelineCreateInfo *ci = &pCreateInfos[i];
+      if (ci->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT) {
+         final_res = VK_PIPELINE_COMPILE_REQUIRED;
+         if (ci->flags & VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT)
+            break;
+         continue;
+      }
       VK_FROM_HANDLE(tu_a5xx_pipeline_layout, layout, ci->layout);
       struct tu_a5xx_pipeline *pipe =
          (struct tu_a5xx_pipeline *)vk_zalloc2(
@@ -5370,7 +5384,7 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
       pPipelines[i] = tu_a5xx_pipeline_to_handle(pipe);
    }
 
-   return VK_SUCCESS;
+   return final_res;
 }
 
 static uint32_t
