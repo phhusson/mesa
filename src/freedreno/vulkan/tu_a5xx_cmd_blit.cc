@@ -3592,23 +3592,45 @@ tu_a5xx_CmdClearDepthStencilImage(VkCommandBuffer commandBuffer,
                 img->format != VK_FORMAT_S8_UINT) {
                uint64_t dst = img->iova + img->mip_offset[lvl] + layer_off;
                if (img->format == VK_FORMAT_D24_UNORM_S8_UINT && (clr_d != clr_s)) {
-                  uint32_t zs_mask = (clr_d ? 0x1u : 0u) | (clr_s ? 0x2u : 0u);
-                  uint64_t saved_iova = img->iova;
-                  uint32_t saved_pitch = img->pitch;
-                  uint32_t saved_w = img->width;
-                  uint32_t saved_h = img->height;
-                  uint32_t saved_size = img->size;
-                  img->iova = dst;
-                  img->pitch = mp;
-                  img->width = mw;
-                  img->height = mh;
-                  img->size = msz;
-                  tu_a5xx_clear_d24s8_rect_masked(cmd, img, 0, 0, mw, mh, val, zs_mask);
-                  img->iova = saved_iova;
-                  img->pitch = saved_pitch;
-                  img->width = saved_w;
-                  img->height = saved_h;
-                  img->size = saved_size;
+                  if (img->samples > 1u) {
+                     uint32_t stmp[128];
+                     unsigned sndw = tu_a5xx_hw_emit_sysmem_prep(
+                        stmp, cmd->device->physical_device->info->num_sp_cores,
+                        mw, mh, 0, 0, 0, false);
+                     tu_a5xx_emit_dwords(&cmd->cs, stmp, sndw);
+                     sndw = tu_a5xx_hw_emit_color_rt0(stmp, 0xff, 0, false, 0, 0, 0);
+                     tu_a5xx_emit_dwords(&cmd->cs, stmp, sndw);
+                     tu_a5xx_clear_zs_rect_3d(
+                        cmd, img->format, img->samples, dst, mp, msz,
+                        0, 0, mw, mh, clr_d, clr_s,
+                        pDepthStencil->depth, pDepthStencil->stencil);
+                     sndw = tu_a5xx_hw_emit_sysmem_fini(stmp, cmd->device->global_bo->iova);
+                     tu_a5xx_emit_dwords(&cmd->cs, stmp, sndw);
+                     struct tu_a5xx_cmd_state *st =
+                        tu_a5xx_get_cmd_state(commandBuffer, false);
+                     if (st) {
+                        st->gfx_dirty = true;
+                        st->vtx_dirty = true;
+                     }
+                  } else {
+                     uint32_t zs_mask = (clr_d ? 0x1u : 0u) | (clr_s ? 0x2u : 0u);
+                     uint64_t saved_iova = img->iova;
+                     uint32_t saved_pitch = img->pitch;
+                     uint32_t saved_w = img->width;
+                     uint32_t saved_h = img->height;
+                     uint32_t saved_size = img->size;
+                     img->iova = dst;
+                     img->pitch = mp;
+                     img->width = mw;
+                     img->height = mh;
+                     img->size = msz;
+                     tu_a5xx_clear_d24s8_rect_masked(cmd, img, 0, 0, mw, mh, val, zs_mask);
+                     img->iova = saved_iova;
+                     img->pitch = saved_pitch;
+                     img->width = saved_w;
+                     img->height = saved_h;
+                     img->size = saved_size;
+                  }
                } else if (lvl == 0 && layers == img->array_layers && img->array_layers == 1 &&
                           img->format != VK_FORMAT_D32_SFLOAT_S8_UINT) {
                   tu_a5xx_clear_image_rect_cpu_dw(&cmd->cs, img, 0, 0, img->width, img->height, val);
