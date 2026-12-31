@@ -5767,6 +5767,18 @@ tu_a5xx_iv_pitch(const struct tu_a5xx_image_view *iv)
    return img->mip_pitch[lvl] ? img->mip_pitch[lvl] : img->pitch;
 }
 
+static inline uint32_t
+tu_a5xx_iv_array_pitch(const struct tu_a5xx_image_view *iv)
+{
+   if (!iv || !iv->image)
+      return 0;
+   const struct tu_a5xx_image *img = iv->image;
+   uint32_t lvl = iv->base_mip_level < img->mip_levels ? iv->base_mip_level : 0u;
+   if (img->is_3d)
+      return img->mip_slice_size[lvl] ? img->mip_slice_size[lvl] : img->size;
+   return img->layer_size ? (uint32_t)img->layer_size : img->size;
+}
+
 static inline bool
 tu_a5xx_vk_fmt_is_bgra(VkFormat fmt)
 {
@@ -5823,7 +5835,8 @@ tu_a5xx_bind_subpass_mrts(struct tu_cmd_buffer *cmd,
          ndw = tu_a5xx_hw_emit_color_rt0(tmp, rb_fmt, swap,
                                          tu_a5xx_vk_fmt_is_srgb(m0_fmt),
                                          tu_a5xx_iv_iova(mrt_ivs[0]),
-                                         tu_a5xx_iv_pitch(mrt_ivs[0]), mrts[0]->size);
+                                         tu_a5xx_iv_pitch(mrt_ivs[0]),
+                                         tu_a5xx_iv_array_pitch(mrt_ivs[0]));
          tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       } else {
          ndw = tu_a5xx_hw_emit_color_rt0(tmp, 0xff, 0, false, 0, 0, 0);
@@ -5837,7 +5850,8 @@ tu_a5xx_bind_subpass_mrts(struct tu_cmd_buffer *cmd,
             ndw = tu_a5xx_hw_emit_mrt_slot(tmp, m, mfmt, mswap,
                                            tu_a5xx_vk_fmt_is_srgb(mm_fmt),
                                            tu_a5xx_iv_iova(mrt_ivs[m]),
-                                           tu_a5xx_iv_pitch(mrt_ivs[m]), mrts[m]->size);
+                                           tu_a5xx_iv_pitch(mrt_ivs[m]),
+                                           tu_a5xx_iv_array_pitch(mrt_ivs[m]));
             tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
          } else {
             ndw = tu_a5xx_hw_emit_mrt_slot(tmp, m, 0xff, 0, false, 0, 0, 0);
@@ -5876,8 +5890,11 @@ tu_a5xx_bind_subpass_mrts(struct tu_cmd_buffer *cmd,
       uint32_t dlvl = (div && div->base_mip_level < dimg->mip_levels) ? div->base_mip_level : 0u;
       uint32_t dlayer = div ? div->base_array_layer : 0u;
       uint32_t dfmt = tu_a5xx_hw_vk_to_depth_fmt((uint32_t)dimg->format);
-      uint32_t dsize = dimg->mip_slice_size[dlvl] ? dimg->mip_slice_size[dlvl]
-         : (dimg->format == VK_FORMAT_D32_SFLOAT_S8_UINT ? dimg->stencil_offset : dimg->size);
+      uint32_t dsize = dimg->is_3d
+         ? (dimg->mip_slice_size[dlvl] ? dimg->mip_slice_size[dlvl] : dimg->size)
+         : (dimg->layer_size ? (uint32_t)dimg->layer_size
+                             : (dimg->format == VK_FORMAT_D32_SFLOAT_S8_UINT
+                                ? dimg->stencil_offset : dimg->size));
       uint64_t diova = dimg->iova + dimg->mip_offset[dlvl] +
                        (uint64_t)dlayer * dimg->layer_size;
       uint32_t dpitch = dimg->mip_pitch[dlvl] ? dimg->mip_pitch[dlvl] : dimg->pitch;
@@ -6298,20 +6315,20 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
       tmp, cmd->device->physical_device->info->num_sp_cores,
       fb->width, fb->height,
       c_iova, c_pitch,
-      cimg ? cimg->size : 0, cimg ? tu_a5xx_vk_fmt_is_bgra(cfmt) : false);
+      tu_a5xx_iv_array_pitch(civ), cimg ? tu_a5xx_vk_fmt_is_bgra(cfmt) : false);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
    if (color_count > 0 && color_idxs[0] >= 0 &&
        fb->attachments[color_idxs[0]] && fb->attachments[color_idxs[0]]->image) {
       const struct tu_a5xx_image_view *c0iv = fb->attachments[color_idxs[0]];
-      struct tu_a5xx_image *c0img = c0iv->image;
       VkFormat c0fmt = c0iv->format;
       uint32_t rb_fmt = 0, swap = 0;
       tu_a5xx_hw_vk_to_rb_fmt((uint32_t)c0fmt, &rb_fmt, &swap);
       ndw = tu_a5xx_hw_emit_color_rt0(tmp, rb_fmt, swap,
                                       tu_a5xx_vk_fmt_is_srgb(c0fmt),
                                       tu_a5xx_iv_iova(c0iv),
-                                      tu_a5xx_iv_pitch(c0iv), c0img->size);
+                                      tu_a5xx_iv_pitch(c0iv),
+                                      tu_a5xx_iv_array_pitch(c0iv));
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    } else {
       ndw = tu_a5xx_hw_emit_color_rt0(tmp, 0xff, 0, false, 0, 0, 0);
@@ -6323,13 +6340,13 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
          if (color_idxs[m] >= 0 && fb->attachments[color_idxs[m]] &&
              fb->attachments[color_idxs[m]]->image) {
             const struct tu_a5xx_image_view *miv = fb->attachments[color_idxs[m]];
-            struct tu_a5xx_image *mi = miv->image;
             VkFormat m_vk_fmt = miv->format;
             uint32_t mfmt = 0, mswap = 0;
             tu_a5xx_hw_vk_to_rb_fmt((uint32_t)m_vk_fmt, &mfmt, &mswap);
             ndw = tu_a5xx_hw_emit_mrt_slot(tmp, m, mfmt, mswap,
                                            tu_a5xx_vk_fmt_is_srgb(m_vk_fmt),
-                                           tu_a5xx_iv_iova(miv), tu_a5xx_iv_pitch(miv), mi->size);
+                                           tu_a5xx_iv_iova(miv), tu_a5xx_iv_pitch(miv),
+                                           tu_a5xx_iv_array_pitch(miv));
             tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
          } else {
             ndw = tu_a5xx_hw_emit_mrt_slot(tmp, m, 0xff, 0, false, 0, 0, 0);
@@ -6363,8 +6380,11 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
       uint32_t dlvl = (div && div->base_mip_level < dimg->mip_levels) ? div->base_mip_level : 0u;
       uint32_t dlayer = div ? div->base_array_layer : 0u;
       uint32_t dfmt = tu_a5xx_hw_vk_to_depth_fmt((uint32_t)dimg->format);
-      uint32_t dsize = dimg->mip_slice_size[dlvl] ? dimg->mip_slice_size[dlvl]
-         : (dimg->format == VK_FORMAT_D32_SFLOAT_S8_UINT ? dimg->stencil_offset : dimg->size);
+      uint32_t dsize = dimg->is_3d
+         ? (dimg->mip_slice_size[dlvl] ? dimg->mip_slice_size[dlvl] : dimg->size)
+         : (dimg->layer_size ? (uint32_t)dimg->layer_size
+                             : (dimg->format == VK_FORMAT_D32_SFLOAT_S8_UINT
+                                ? dimg->stencil_offset : dimg->size));
       uint64_t diova = dimg->iova + dimg->mip_offset[dlvl] +
                        (uint64_t)dlayer * dimg->layer_size;
       uint32_t dpitch = dimg->mip_pitch[dlvl] ? dimg->mip_pitch[dlvl] : dimg->pitch;
@@ -6487,7 +6507,8 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
             ndw = tu_a5xx_hw_emit_color_rt0(tmp, rb_fmt_clr, swap_clr,
                                             tu_a5xx_vk_fmt_is_srgb(c0fmt),
                                             tu_a5xx_iv_iova(c0iv),
-                                            tu_a5xx_iv_pitch(c0iv), c0iv->image->size);
+                                            tu_a5xx_iv_pitch(c0iv),
+                                            tu_a5xx_iv_array_pitch(c0iv));
             tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
          } else {
             ndw = tu_a5xx_hw_emit_color_rt0(tmp, 0xff, 0, false, 0, 0, 0);
@@ -6681,9 +6702,11 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
             ? div->base_mip_level : 0u;
          uint32_t dlayer = div ? div->base_array_layer : 0u;
          uint32_t dfmt = tu_a5xx_hw_vk_to_depth_fmt((uint32_t)dimg->format);
-         uint32_t dsize = dimg->mip_slice_size[dlvl] ? dimg->mip_slice_size[dlvl]
-            : (dimg->format == VK_FORMAT_D32_SFLOAT_S8_UINT
-               ? dimg->stencil_offset : dimg->size);
+         uint32_t dsize = dimg->is_3d
+            ? (dimg->mip_slice_size[dlvl] ? dimg->mip_slice_size[dlvl] : dimg->size)
+            : (dimg->layer_size ? (uint32_t)dimg->layer_size
+                                : (dimg->format == VK_FORMAT_D32_SFLOAT_S8_UINT
+                                   ? dimg->stencil_offset : dimg->size));
          uint64_t diova = dimg->iova + dimg->mip_offset[dlvl] +
                           (uint64_t)dlayer * dimg->layer_size;
          uint32_t dpitch = dimg->mip_pitch[dlvl] ? dimg->mip_pitch[dlvl] : dimg->pitch;
