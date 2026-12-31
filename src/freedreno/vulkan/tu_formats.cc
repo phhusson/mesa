@@ -391,9 +391,22 @@ tu_physical_device_get_format_properties(
 
 end:
    /* On Adreno 5xx (A505), ldib.typed / stib.typed silently drop writes for
-    * SNORM, 16-bit UNORM, RGB10A2, and R11G11B10F in A5XX_SSBO_1_0_FMT.
+    * SNORM, 16-bit UNORM, RGB10A2, and R11G11B10F in A5XX_SSBO_1_0_FMT, and
+    * A5XX_SSBO_1_0 has no sRGB encoding bit.
     */
    if (physical_device->info->chip == 5) {
+      const VkFormatFeatureFlags2 no_storage_mask =
+         ~(VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT |
+           VK_FORMAT_FEATURE_2_STORAGE_IMAGE_ATOMIC_BIT |
+           VK_FORMAT_FEATURE_2_STORAGE_TEXEL_BUFFER_BIT |
+           VK_FORMAT_FEATURE_2_STORAGE_TEXEL_BUFFER_ATOMIC_BIT |
+           VK_FORMAT_FEATURE_2_STORAGE_READ_WITHOUT_FORMAT_BIT |
+           VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT);
+      if (util_format_is_srgb(format)) {
+         linear &= no_storage_mask;
+         optimal &= no_storage_mask;
+         buffer &= no_storage_mask;
+      }
       switch (vk_format) {
       case VK_FORMAT_R8_SNORM:
       case VK_FORMAT_R8G8_SNORM:
@@ -406,17 +419,34 @@ end:
       case VK_FORMAT_R16G16B16A16_SNORM:
       case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
       case VK_FORMAT_A2B10G10R10_UINT_PACK32:
-      case VK_FORMAT_B10G11R11_UFLOAT_PACK32: {
-         const VkFormatFeatureFlags2 mask =
-            ~(VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT |
-              VK_FORMAT_FEATURE_2_STORAGE_IMAGE_ATOMIC_BIT |
-              VK_FORMAT_FEATURE_2_STORAGE_TEXEL_BUFFER_BIT |
-              VK_FORMAT_FEATURE_2_STORAGE_TEXEL_BUFFER_ATOMIC_BIT |
-              VK_FORMAT_FEATURE_2_STORAGE_READ_WITHOUT_FORMAT_BIT |
+      case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
+      case VK_FORMAT_A2R10G10B10_UINT_PACK32:
+      case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
+         linear &= no_storage_mask;
+         optimal &= no_storage_mask;
+         buffer &= no_storage_mask;
+         break;
+      /* 2-channel RG and RGBA8_SNORM storage images rely on compile-time NIR
+       * packing/unpacking into exact-width raw uint formats on A505, so they
+       * support formatted load/store but not read/write-without-format.
+       */
+      case VK_FORMAT_R8G8_UNORM:
+      case VK_FORMAT_R8G8_UINT:
+      case VK_FORMAT_R8G8_SINT:
+      case VK_FORMAT_R16G16_SFLOAT:
+      case VK_FORMAT_R16G16_UINT:
+      case VK_FORMAT_R16G16_SINT:
+      case VK_FORMAT_R32G32_SFLOAT:
+      case VK_FORMAT_R32G32_UINT:
+      case VK_FORMAT_R32G32_SINT:
+      case VK_FORMAT_R8G8B8A8_SNORM:
+      case VK_FORMAT_A8B8G8R8_SNORM_PACK32: {
+         const VkFormatFeatureFlags2 no_unfmt_mask =
+            ~(VK_FORMAT_FEATURE_2_STORAGE_READ_WITHOUT_FORMAT_BIT |
               VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT);
-         linear &= mask;
-         optimal &= mask;
-         buffer &= mask;
+         linear &= no_unfmt_mask;
+         optimal &= no_unfmt_mask;
+         buffer &= no_unfmt_mask;
          break;
       }
       default:

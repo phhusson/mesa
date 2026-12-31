@@ -2616,6 +2616,9 @@ tu_a5xx_hw_emit_storage_image(uint32_t *out,
    uint32_t fmt = 0, swap = WZYX, swiz = 0;
    bool srgb = false;
    tu_a5xx_hw_vk_to_tex_fmt(vk_format, &fmt, &swap, &srgb, &swiz);
+   uint32_t rb_fmt = 0, ibo_swap = swap;
+   if (tu_a5xx_hw_vk_to_rb_fmt(vk_format, &rb_fmt, &ibo_swap))
+      swap = ibo_swap;
 
    /* On Adreno 505, ldib.typed / stib.typed silently drop writes for 2-channel
     * (RG8/RG16/RG32) TFMT5 values in A5XX_SSBO_1_0_FMT, while mapping them to
