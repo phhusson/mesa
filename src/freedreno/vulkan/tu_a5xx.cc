@@ -9089,6 +9089,30 @@ tu_a5xx_copy_image_region(struct tu_cmd_buffer *cmd,
    if (smip >= src->mip_levels || dmip >= dst->mip_levels)
       return;
 
+   if (src->is_depth && dst->is_depth && src->format == dst->format &&
+       src->samples <= 1u && dst->samples <= 1u) {
+      uint32_t d = rg->extent.depth ? rg->extent.depth : 1u;
+      VkImageBlit2 brg = {
+         .sType = VK_STRUCTURE_TYPE_IMAGE_BLIT_2,
+         .srcSubresource = rg->srcSubresource,
+         .srcOffsets = {
+            rg->srcOffset,
+            { rg->srcOffset.x + (int32_t)rg->extent.width,
+              rg->srcOffset.y + (int32_t)rg->extent.height,
+              rg->srcOffset.z + (int32_t)d },
+         },
+         .dstSubresource = rg->dstSubresource,
+         .dstOffsets = {
+            rg->dstOffset,
+            { rg->dstOffset.x + (int32_t)rg->extent.width,
+              rg->dstOffset.y + (int32_t)rg->extent.height,
+              rg->dstOffset.z + (int32_t)d },
+         },
+      };
+      tu_a5xx_emit_ds_blit_region(cmd, src, dst, &brg);
+      return;
+   }
+
    if (dst->is_depth)
       dst->depth_linear = src->depth_linear;
 
