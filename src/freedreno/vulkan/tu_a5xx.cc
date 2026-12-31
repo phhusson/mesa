@@ -8038,7 +8038,7 @@ tu_a5xx_CmdDrawIndirect(VkCommandBuffer commandBuffer,
          uint64_t scratch = cmd->device->global_bo->iova + 2048 +
                             (uint64_t)(st->indirect_seq++ & 15u) * 128u;
          uint32_t cp_buf[8];
-         unsigned cndw = tu_a5xx_hw_emit_mem_write(cp_buf, scratch + 0, 0, 1);
+         unsigned cndw = tu_a5xx_hw_emit_mem_write(cp_buf, scratch + 0, i, 1);
          tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
          cndw = tu_a5xx_hw_emit_mem_to_mem(cp_buf, scratch + 4, iova + 8);
          tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
@@ -8099,7 +8099,7 @@ tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
          uint64_t scratch = cmd->device->global_bo->iova + 2048 +
                             (uint64_t)(st->indirect_seq++ & 15u) * 128u;
          uint32_t cp_buf[8];
-         unsigned cndw = tu_a5xx_hw_emit_mem_write(cp_buf, scratch + 0, 0, 1);
+         unsigned cndw = tu_a5xx_hw_emit_mem_write(cp_buf, scratch + 0, i, 1);
          tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
          cndw = tu_a5xx_hw_emit_mem_to_mem(cp_buf, scratch + 4, iova + 12);
          tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
