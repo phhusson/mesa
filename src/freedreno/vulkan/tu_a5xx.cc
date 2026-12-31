@@ -2941,6 +2941,7 @@ tu_a5xx_CreateComputePipelines_locked(VkDevice _device,
          const unsigned shared_size = align(nir->info.shared_size, chunk_size);
          NIR_PASS(_, nir, nir_zero_initialize_shared_memory, shared_size,
                   chunk_size);
+         nir->info.uses_control_barrier = true;
       }
       NIR_PASS(_, nir, nir_lower_global_vars_to_local);
       NIR_PASS(_, nir, nir_lower_vars_to_ssa);
