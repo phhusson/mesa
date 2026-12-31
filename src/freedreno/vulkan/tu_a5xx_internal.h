@@ -40,7 +40,7 @@
 #define TU_A5XX_MAX_SSBOS 16
 #define TU_A5XX_MAX_UBOS 16
 #define TU_A5XX_MAX_IMAGES 16
-#define TU_A5XX_MAX_TEXTURES 32
+#define TU_A5XX_MAX_TEXTURES 128
 #define TU_A5XX_MAX_VTX_ATTRS 16
 #define TU_A5XX_MAX_VTX_BINDINGS 16
 
@@ -48,8 +48,72 @@
 struct tu_a5xx_image_view;
 struct tu_a5xx_sampler;
 
+struct tu_a5xx_sampler_desc {
+   bool valid;
+   uint32_t mag_filter;
+   uint32_t min_filter;
+   uint32_t mipmap_mode;
+   uint32_t addr_u;
+   uint32_t addr_v;
+   uint32_t addr_w;
+   float mip_lod_bias;
+   float min_lod;
+   float max_lod;
+   bool compare_enable;
+   uint32_t compare_op;
+   bool unnorm_coords;
+   bool aniso_enable;
+   float max_aniso;
+   uint32_t border_color;
+   bool custom_border_color;
+   bool custom_bc_formatless;
+   bool custom_bc_is_int;
+   VkClearColorValue raw_border_color;
+};
+
+struct tu_a5xx_tex_desc {
+   bool valid;
+   bool is_depth;
+   uint64_t iova;
+   uint32_t layer_stride;
+   VkFormat format;
+   VkFormat img_format;
+   VkImageAspectFlags aspect_mask;
+   uint32_t sfmt;
+   uint32_t tex_type;
+   uint32_t w, h, tex_depth;
+   uint32_t spitch, arr_pitch, min_layersz;
+   uint32_t cnt, spa, samples;
+   uint32_t cr, cg, cb, ca;
+   bool sis_depth;
+};
+
+struct tu_a5xx_storage_img_desc {
+   bool valid;
+   uint32_t format;
+   uint32_t w, h, depth;
+   uint32_t pitch, arr_pitch, cpp;
+   uint64_t iova;
+   bool is_3d;
+};
+
+struct tu_a5xx_layout_snap {
+   uint32_t set_count;
+   uint32_t set_ssbo_offset[TU_A5XX_MAX_SETS];
+   uint32_t set_ubo_offset[TU_A5XX_MAX_SETS];
+   uint32_t set_image_offset[TU_A5XX_MAX_SETS];
+   uint32_t set_tex_offset[TU_A5XX_MAX_SETS];
+   uint32_t set_samp_offset[TU_A5XX_MAX_SETS];
+   uint32_t total_ssbos;
+   uint32_t total_ubos;
+   uint32_t total_images;
+   uint32_t total_tex;
+   uint32_t total_samp;
+};
+
 struct tu_a5xx_descriptor_set_layout {
    struct vk_object_base base;
+   uint32_t refcnt;
    uint32_t binding_count;
    struct {
       uint32_t binding;
@@ -69,8 +133,9 @@ struct tu_a5xx_descriptor_set_layout {
    uint32_t total_tex;
    uint32_t total_samp;
    bool has_immutable_samplers;
+   bool has_uab;
    uint32_t input_att_tex_mask;
-   struct tu_a5xx_sampler *immutable_samplers[TU_A5XX_MAX_TEXTURES];
+   struct tu_a5xx_sampler_desc immutable_samplers[TU_A5XX_MAX_TEXTURES];
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_descriptor_set_layout, base,
                                VkDescriptorSetLayout,
@@ -147,18 +212,19 @@ VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_sampler, base,
 struct tu_a5xx_descriptor_set {
    struct vk_object_base base;
    struct list_head link;
-   const struct tu_a5xx_descriptor_set_layout *layout;
+   struct tu_a5xx_descriptor_set_layout *layout;
    uint64_t ssbo_addrs[TU_A5XX_MAX_SSBOS];
    uint32_t ssbo_sizes[TU_A5XX_MAX_SSBOS];
    uint32_t ssbo_count;
    uint64_t ubo_addrs[TU_A5XX_MAX_UBOS];
    uint32_t ubo_sizes[TU_A5XX_MAX_UBOS];
    uint32_t ubo_count;
-   struct tu_a5xx_image_view *image_views[TU_A5XX_MAX_IMAGES];
+   struct tu_a5xx_storage_img_desc image_descs[TU_A5XX_MAX_IMAGES];
    uint32_t image_count;
    struct tu_a5xx_image_view *tex_views[TU_A5XX_MAX_TEXTURES];
+   struct tu_a5xx_tex_desc tex_descs[TU_A5XX_MAX_TEXTURES];
    uint32_t tex_count;
-   struct tu_a5xx_sampler *samplers[TU_A5XX_MAX_TEXTURES];
+   struct tu_a5xx_sampler_desc samp_descs[TU_A5XX_MAX_TEXTURES];
    uint32_t samp_count;
    struct tu_suballoc_bo inline_bo;
    bool has_inline_bo;
@@ -539,6 +605,23 @@ struct tu_a5xx_cmd_state {
    uint32_t *mv_view_patch_pos;
    uint32_t mv_view_patch_count;
    uint32_t mv_view_patch_cap;
+   /* Deferred UpdateAfterBind descriptor patches resolved at QueueSubmit */
+   struct tu_a5xx_uab_patch {
+      uint32_t cs_entry_idx;
+      uint32_t sec_dw_pos;
+      bool is_compute;
+      struct tu_a5xx_pipeline *pipe;
+      struct tu_a5xx_layout_snap layout_snap;
+      struct tu_a5xx_descriptor_set *sets[TU_A5XX_MAX_SETS];
+      uint32_t set_dyn_counts[TU_A5XX_MAX_SETS];
+      uint32_t set_dyn_offsets[TU_A5XX_MAX_SETS][TU_A5XX_MAX_SSBOS + TU_A5XX_MAX_UBOS];
+      uint32_t cur_view_index;
+      uint8_t push_constants[MAX_PUSH_CONSTANTS_SIZE];
+   } *uab_patches;
+   uint32_t uab_patch_count;
+   uint32_t uab_patch_cap;
+   struct tu_cs uab_cs;
+   bool uab_cs_inited;
 };
 
 

@@ -14,6 +14,7 @@
 #include "vk_util.h"
 
 #include "tu_buffer.h"
+#include "tu_a5xx.h"
 #include "tu_cmd_buffer.h"
 #include "tu_device.h"
 #include "tu_dynamic_rendering.h"
@@ -487,6 +488,9 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
 
          submit_add_entries(device, submit, &dump_cmds, perf_cs_entry, 1);
       }
+
+      if (device->physical_device->info->chip == A5XX)
+         tu_a5xx_resolve_uab_patches(cmd_buffer);
 
       submit_add_entries(device, submit, &dump_cmds, cs->entries,
                          cs->entry_count);
