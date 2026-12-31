@@ -358,7 +358,7 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
    props->lineWidthRange[1] = 127.5f;
    props->pointSizeGranularity = 0.0625f;
    props->lineWidthGranularity = 0.5f;
-   props->strictLines = true;
+   props->strictLines = false;
    props->standardSampleLocations = true;
    props->optimalBufferCopyOffsetAlignment = 64;
    props->optimalBufferCopyRowPitchAlignment = 64;
