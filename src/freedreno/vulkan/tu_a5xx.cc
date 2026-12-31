@@ -2927,6 +2927,10 @@ tu_a5xx_CreateComputePipelines_locked(VkDevice _device,
          memcpy(map + v->info.constant_data_offset, v->constant_data,
                 v->constant_data_size);
       }
+      ralloc_free(shader->nir);
+      shader->nir = NULL;
+      ralloc_free(v->bin);
+      v->bin = NULL;
 
       pipe->cs_hw_prog.shader_iova = pipe->cs_binary_bo.iova;
       pipe->cs_hw_prog.instrlen = v->instrlen;
@@ -4520,6 +4524,10 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
             memcpy(map + v->info.constant_data_offset, v->constant_data,
                    v->constant_data_size);
          }
+         ralloc_free(sh->nir);
+         sh->nir = NULL;
+         ralloc_free(v->bin);
+         v->bin = NULL;
 
          struct tu_a5xx_gfx_stage *gs =
             (st->stage == VK_SHADER_STAGE_VERTEX_BIT) ? &pipe->gfx_hw_prog.vs :
