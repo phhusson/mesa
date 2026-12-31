@@ -260,8 +260,9 @@ ir3_compiler_create(struct fd_device *dev, const struct fd_dev_id *dev_id,
    compiler->delay_slots.non_alu = 6;
    compiler->delay_slots.cat3_src2_read = 2;
 
+   compiler->samgq_workaround = compiler->gen >= 5;
+
    if (compiler->gen >= 6) {
-      compiler->samgq_workaround = true;
       /* a6xx split the pipeline state into geometry and fragment state, in
        * order to let the VS run ahead of the FS. As a result there are now
        * separate const files for the the fragment shader and everything
