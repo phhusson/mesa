@@ -3205,20 +3205,10 @@ tu_a5xx_vk_format_cpp(VkFormat fmt)
    }
 }
 
-static VKAPI_ATTR VkResult VKAPI_CALL
-tu_a5xx_CreateImage(VkDevice _device,
-                    const VkImageCreateInfo *pCreateInfo,
-                    const VkAllocationCallbacks *pAllocator,
-                    VkImage *pImage)
+static void
+tu_a5xx_image_init_layout(struct tu_a5xx_image *img,
+                          const VkImageCreateInfo *pCreateInfo)
 {
-   VK_FROM_HANDLE(tu_device, device, _device);
-   struct tu_a5xx_image *img =
-      (struct tu_a5xx_image *)vk_zalloc2(
-         &device->vk.alloc, pAllocator, sizeof(*img), 8,
-         VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
-   if (!img)
-      return VK_ERROR_OUT_OF_HOST_MEMORY;
-   vk_object_base_init(&device->vk, &img->base, VK_OBJECT_TYPE_IMAGE);
    img->format = pCreateInfo->format;
    const VkExternalMemoryImageCreateInfo *ext_mem =
       vk_find_struct_const(pCreateInfo->pNext, EXTERNAL_MEMORY_IMAGE_CREATE_INFO);
@@ -3358,6 +3348,23 @@ tu_a5xx_CreateImage(VkDevice _device,
          img->stencil_mip_pitch[l] = img->mip_pitch[l];
       }
    }
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+tu_a5xx_CreateImage(VkDevice _device,
+                    const VkImageCreateInfo *pCreateInfo,
+                    const VkAllocationCallbacks *pAllocator,
+                    VkImage *pImage)
+{
+   VK_FROM_HANDLE(tu_device, device, _device);
+   struct tu_a5xx_image *img =
+      (struct tu_a5xx_image *)vk_zalloc2(
+         &device->vk.alloc, pAllocator, sizeof(*img), 8,
+         VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+   if (!img)
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+   vk_object_base_init(&device->vk, &img->base, VK_OBJECT_TYPE_IMAGE);
+   tu_a5xx_image_init_layout(img, pCreateInfo);
    *pImage = tu_a5xx_image_to_handle(img);
    return VK_SUCCESS;
 }
@@ -3374,23 +3381,35 @@ tu_a5xx_DestroyImage(VkDevice _device, VkImage _image,
    vk_free2(&device->vk.alloc, pAllocator, img);
 }
 
-static VKAPI_ATTR void VKAPI_CALL
-tu_a5xx_GetImageMemoryRequirements(VkDevice _device, VkImage _image,
-                                   VkMemoryRequirements *pMemoryRequirements)
+static void
+tu_a5xx_fill_image_memory_requirements(const struct tu_a5xx_image *img,
+                                       VkMemoryRequirements *pMemoryRequirements)
 {
-   VK_FROM_HANDLE(tu_a5xx_image, img, _image);
    pMemoryRequirements->size = ALIGN_POT(img->size, 4096ULL);
    pMemoryRequirements->alignment = 4096u;
    pMemoryRequirements->memoryTypeBits = 1;
 }
 
-static VKAPI_ATTR void VKAPI_CALL
-tu_a5xx_GetImageSubresourceLayout(VkDevice _device,
-                                  VkImage _image,
-                                  const VkImageSubresource *pSubresource,
-                                  VkSubresourceLayout *pLayout)
+static void
+tu_a5xx_fill_image_memory_requirements2(const struct tu_a5xx_image *img,
+                                        VkMemoryRequirements2 *pMemoryRequirements)
 {
-   VK_FROM_HANDLE(tu_a5xx_image, img, _image);
+   tu_a5xx_fill_image_memory_requirements(img, &pMemoryRequirements->memoryRequirements);
+   vk_foreach_struct(sType, ext, pMemoryRequirements->pNext) {
+      if (sType == VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS) {
+         VkMemoryDedicatedRequirements *req =
+            static_cast<VkMemoryDedicatedRequirements *>(ext);
+         req->requiresDedicatedAllocation = img->external_handle_types != 0;
+         req->prefersDedicatedAllocation = req->requiresDedicatedAllocation;
+      }
+   }
+}
+
+static void
+tu_a5xx_fill_image_subresource_layout(const struct tu_a5xx_image *img,
+                                      const VkImageSubresource *pSubresource,
+                                      VkSubresourceLayout *pLayout)
+{
    memset(pLayout, 0, sizeof(*pLayout));
    uint32_t lvl = pSubresource ? MIN2(pSubresource->mipLevel, img->mip_levels - 1u) : 0u;
    uint32_t layer = pSubresource ? pSubresource->arrayLayer : 0u;
@@ -3423,6 +3442,46 @@ tu_a5xx_GetImageSubresourceLayout(VkDevice _device,
       pLayout->size = (pLayout->offset < img->size) ? (img->size - pLayout->offset) : 0u;
 }
 
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_GetImageMemoryRequirements(VkDevice _device, VkImage _image,
+                                   VkMemoryRequirements *pMemoryRequirements)
+{
+   VK_FROM_HANDLE(tu_a5xx_image, img, _image);
+   tu_a5xx_fill_image_memory_requirements(img, pMemoryRequirements);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_GetImageSubresourceLayout(VkDevice _device,
+                                  VkImage _image,
+                                  const VkImageSubresource *pSubresource,
+                                  VkSubresourceLayout *pLayout)
+{
+   VK_FROM_HANDLE(tu_a5xx_image, img, _image);
+   tu_a5xx_fill_image_subresource_layout(img, pSubresource, pLayout);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_GetImageSubresourceLayout2(VkDevice _device,
+                                   VkImage _image,
+                                   const VkImageSubresource2 *pSubresource,
+                                   VkSubresourceLayout2 *pLayout)
+{
+   VK_FROM_HANDLE(tu_a5xx_image, img, _image);
+   tu_a5xx_fill_image_subresource_layout(img, &pSubresource->imageSubresource,
+                                         &pLayout->subresourceLayout);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_GetDeviceImageSubresourceLayout(VkDevice _device,
+                                        const VkDeviceImageSubresourceInfo *pInfo,
+                                        VkSubresourceLayout2 *pLayout)
+{
+   struct tu_a5xx_image img = {};
+   tu_a5xx_image_init_layout(&img, pInfo->pCreateInfo);
+   tu_a5xx_fill_image_subresource_layout(&img, &pInfo->pSubresource->imageSubresource,
+                                         &pLayout->subresourceLayout);
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL
 tu_a5xx_BindImageMemory(VkDevice _device, VkImage _image,
                         VkDeviceMemory _memory, VkDeviceSize memoryOffset)
@@ -3441,16 +3500,43 @@ tu_a5xx_GetImageMemoryRequirements2(VkDevice _device,
                                     VkMemoryRequirements2 *pMemoryRequirements)
 {
    VK_FROM_HANDLE(tu_a5xx_image, img, pInfo->image);
-   tu_a5xx_GetImageMemoryRequirements(_device, pInfo->image,
-                                      &pMemoryRequirements->memoryRequirements);
-   vk_foreach_struct(sType, ext, pMemoryRequirements->pNext) {
-      if (sType == VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS) {
-         VkMemoryDedicatedRequirements *req =
-            static_cast<VkMemoryDedicatedRequirements *>(ext);
-         req->requiresDedicatedAllocation = img->external_handle_types != 0;
-         req->prefersDedicatedAllocation = req->requiresDedicatedAllocation;
-      }
-   }
+   tu_a5xx_fill_image_memory_requirements2(img, pMemoryRequirements);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_GetDeviceImageMemoryRequirements(VkDevice _device,
+                                         const VkDeviceImageMemoryRequirements *pInfo,
+                                         VkMemoryRequirements2 *pMemoryRequirements)
+{
+   struct tu_a5xx_image img = {};
+   tu_a5xx_image_init_layout(&img, pInfo->pCreateInfo);
+   tu_a5xx_fill_image_memory_requirements2(&img, pMemoryRequirements);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_GetImageSparseMemoryRequirements(VkDevice _device, VkImage _image,
+                                         uint32_t *pSparseMemoryRequirementCount,
+                                         VkSparseImageMemoryRequirements *pSparseMemoryRequirements)
+{
+   *pSparseMemoryRequirementCount = 0;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_GetImageSparseMemoryRequirements2(VkDevice _device,
+                                          const VkImageSparseMemoryRequirementsInfo2 *pInfo,
+                                          uint32_t *pSparseMemoryRequirementCount,
+                                          VkSparseImageMemoryRequirements2 *pSparseMemoryRequirements)
+{
+   *pSparseMemoryRequirementCount = 0;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+tu_a5xx_GetDeviceImageSparseMemoryRequirements(VkDevice _device,
+                                               const VkDeviceImageMemoryRequirements *pInfo,
+                                               uint32_t *pSparseMemoryRequirementCount,
+                                               VkSparseImageMemoryRequirements2 *pSparseMemoryRequirements)
+{
+   *pSparseMemoryRequirementCount = 0;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL
@@ -8482,7 +8568,13 @@ tu_a5xx_create_device_dispatch(struct vk_device_dispatch_table *dispatch_table)
    dispatch_table->DestroyImage = tu_a5xx_DestroyImage;
    dispatch_table->GetImageMemoryRequirements = tu_a5xx_GetImageMemoryRequirements;
    dispatch_table->GetImageMemoryRequirements2 = tu_a5xx_GetImageMemoryRequirements2;
+   dispatch_table->GetImageSparseMemoryRequirements = tu_a5xx_GetImageSparseMemoryRequirements;
+   dispatch_table->GetImageSparseMemoryRequirements2 = tu_a5xx_GetImageSparseMemoryRequirements2;
+   dispatch_table->GetDeviceImageMemoryRequirements = tu_a5xx_GetDeviceImageMemoryRequirements;
+   dispatch_table->GetDeviceImageSparseMemoryRequirements = tu_a5xx_GetDeviceImageSparseMemoryRequirements;
    dispatch_table->GetImageSubresourceLayout = tu_a5xx_GetImageSubresourceLayout;
+   dispatch_table->GetImageSubresourceLayout2 = tu_a5xx_GetImageSubresourceLayout2;
+   dispatch_table->GetDeviceImageSubresourceLayout = tu_a5xx_GetDeviceImageSubresourceLayout;
    dispatch_table->BindImageMemory = tu_a5xx_BindImageMemory;
    dispatch_table->BindImageMemory2 = tu_a5xx_BindImageMemory2;
    dispatch_table->CreateBufferView = tu_a5xx_CreateBufferView;
