@@ -7495,6 +7495,10 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
          memcpy(mrt_blends, pipe->mrt_blends, mrt_blend_cnt * sizeof(mrt_blends[0]));
          if (st->has_dyn_blend_enable)
             mrt_blends[0].enable = st->blend_enable;
+         if (logic_op_en) {
+            for (uint32_t i = 0; i < mrt_blend_cnt; i++)
+               mrt_blends[i].enable = false;
+         }
          if (st->has_dyn_blend_eq) {
             mrt_blends[0].src_c = st->blend_src_c;
             mrt_blends[0].dst_c = st->blend_dst_c;
