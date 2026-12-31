@@ -278,9 +278,10 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
    props->maxComputeWorkGroupCount[0] = 65535;
    props->maxComputeWorkGroupCount[1] = 65535;
    props->maxComputeWorkGroupCount[2] = 65535;
-   props->maxComputeWorkGroupInvocations = 1024;
-   props->maxComputeWorkGroupSize[0] = 1024;
-   props->maxComputeWorkGroupSize[1] = 1024;
+   props->maxComputeWorkGroupInvocations =
+      pdevice->info->threadsize_base * pdevice->info->max_wg_waves;
+   props->maxComputeWorkGroupSize[0] = props->maxComputeWorkGroupInvocations;
+   props->maxComputeWorkGroupSize[1] = props->maxComputeWorkGroupInvocations;
    props->maxComputeWorkGroupSize[2] = 64;
    props->subPixelPrecisionBits = 8;
    props->subTexelPrecisionBits = 8;
@@ -2554,6 +2555,12 @@ tu_a5xx_CreateComputePipelines_locked(VkDevice _device,
                nir_var_mem_shared, tu_a5xx_shared_type_info);
       NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_shared,
                nir_address_format_32bit_offset);
+      if (nir->info.zero_initialize_shared_memory && nir->info.shared_size > 0) {
+         const unsigned chunk_size = 16;
+         const unsigned shared_size = align(nir->info.shared_size, chunk_size);
+         NIR_PASS(_, nir, nir_zero_initialize_shared_memory, shared_size,
+                  chunk_size);
+      }
       NIR_PASS(_, nir, nir_lower_global_vars_to_local);
       NIR_PASS(_, nir, nir_lower_vars_to_ssa);
       NIR_PASS(_, nir, nir_lower_frexp);
