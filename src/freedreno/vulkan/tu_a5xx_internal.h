@@ -395,6 +395,7 @@ struct tu_a5xx_pipeline {
    struct ir3_shader *fs_shader;
    struct ir3_shader_variant *fs_variant;
    struct tu_suballoc_bo fs_binary_bo;
+   struct tu_bo *gfx_pvtmem_bo[5]; /* vs, hs, ds, gs, fs */
    struct tu_a5xx_gfx_prog gfx_hw_prog;
    uint32_t tess_patch_control_points;
    uint32_t topology;

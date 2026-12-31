@@ -40,6 +40,9 @@ struct tu_a5xx_gfx_stage {
    uint32_t max_reg;
    uint32_t max_half_reg;
    uint32_t branchstack;
+   uint64_t pvtmem_iova;
+   uint32_t pvtmem_per_fiber;
+   uint32_t pvtmem_per_sp;
    bool double_threadsize;
    bool has_ssbo;
 };

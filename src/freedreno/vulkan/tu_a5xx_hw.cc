@@ -1984,10 +1984,11 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
    emit_pkt4(&p, REG_A5XX_SP_VS_OBJ_START, 6);
    *p++ = (uint32_t)(prog->vs.shader_iova & 0xffffffffu);
    *p++ = (uint32_t)(prog->vs.shader_iova >> 32);
-   *p++ = 0;
-   *p++ = 0;
-   *p++ = 0;
-   *p++ = 0;
+   *p++ = A5XX_SP_VS_PVT_MEM_PARAM_MEMSIZEPERITEM(prog->vs.pvtmem_per_fiber) |
+          A5XX_SP_VS_PVT_MEM_PARAM_HWSTACKOFFSET(prog->vs.pvtmem_per_sp);
+   *p++ = (uint32_t)(prog->vs.pvtmem_iova & 0xffffffffu);
+   *p++ = (uint32_t)(prog->vs.pvtmem_iova >> 32);
+   *p++ = A5XX_SP_VS_PVT_MEM_SIZE_TOTALPVTMEMSIZE(prog->vs.pvtmem_per_sp);
 
    emit_pkt4(&p, REG_A5XX_PC_PRIM_VTX_CNTL, 1);
    *p++ = prog->writes_psize ? A5XX_PC_PRIM_VTX_CNTL_PSIZE : 0;
@@ -2008,10 +2009,11 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
    emit_pkt4(&p, REG_A5XX_SP_FS_OBJ_START, 6);
    *p++ = (uint32_t)(prog->fs.shader_iova & 0xffffffffu);
    *p++ = (uint32_t)(prog->fs.shader_iova >> 32);
-   *p++ = 0;
-   *p++ = 0;
-   *p++ = 0;
-   *p++ = 0;
+   *p++ = A5XX_SP_VS_PVT_MEM_PARAM_MEMSIZEPERITEM(prog->fs.pvtmem_per_fiber) |
+          A5XX_SP_VS_PVT_MEM_PARAM_HWSTACKOFFSET(prog->fs.pvtmem_per_sp);
+   *p++ = (uint32_t)(prog->fs.pvtmem_iova & 0xffffffffu);
+   *p++ = (uint32_t)(prog->fs.pvtmem_iova >> 32);
+   *p++ = A5XX_SP_VS_PVT_MEM_SIZE_TOTALPVTMEMSIZE(prog->fs.pvtmem_per_sp);
 
    /* Pass r0.x (0) as IJ_PERSP_PIXEL when FS reads varyings with bary.f (ei)r63.x */
    bool any_ij = false;
@@ -2071,10 +2073,15 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
              0x2 |
              A5XX_SP_HS_CTRL_REG0_BRANCHSTACK(prog->hs.branchstack);
 
-      emit_pkt4(&p, 0xe602 /* SP_HS_OBJ_FIRST_EXEC_OFFSET */, 3);
+      emit_pkt4(&p, 0xe602 /* SP_HS_OBJ_FIRST_EXEC_OFFSET */, 7);
       *p++ = 0;
       *p++ = (uint32_t)(prog->hs.shader_iova & 0xffffffffu);
       *p++ = (uint32_t)(prog->hs.shader_iova >> 32);
+      *p++ = A5XX_SP_VS_PVT_MEM_PARAM_MEMSIZEPERITEM(prog->hs.pvtmem_per_fiber) |
+             A5XX_SP_VS_PVT_MEM_PARAM_HWSTACKOFFSET(prog->hs.pvtmem_per_sp);
+      *p++ = (uint32_t)(prog->hs.pvtmem_iova & 0xffffffffu);
+      *p++ = (uint32_t)(prog->hs.pvtmem_iova >> 32);
+      *p++ = A5XX_SP_VS_PVT_MEM_SIZE_TOTALPVTMEMSIZE(prog->hs.pvtmem_per_sp);
 
       /* SP_DS_CTRL_REG0 / PRIMITIVE_CNTL / OUT_REG / VPC_DST / OBJ_START
        * (confirmed from A5xHwTessEvalShader::Write) */
@@ -2119,10 +2126,15 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
          *p++ = reg;
       }
 
-      emit_pkt4(&p, 0xe62b /* SP_DS_OBJ_FIRST_EXEC_OFFSET */, 3);
+      emit_pkt4(&p, 0xe62b /* SP_DS_OBJ_FIRST_EXEC_OFFSET */, 7);
       *p++ = 0;
       *p++ = (uint32_t)(prog->ds.shader_iova & 0xffffffffu);
       *p++ = (uint32_t)(prog->ds.shader_iova >> 32);
+      *p++ = A5XX_SP_VS_PVT_MEM_PARAM_MEMSIZEPERITEM(prog->ds.pvtmem_per_fiber) |
+             A5XX_SP_VS_PVT_MEM_PARAM_HWSTACKOFFSET(prog->ds.pvtmem_per_sp);
+      *p++ = (uint32_t)(prog->ds.pvtmem_iova & 0xffffffffu);
+      *p++ = (uint32_t)(prog->ds.pvtmem_iova >> 32);
+      *p++ = A5XX_SP_VS_PVT_MEM_SIZE_TOTALPVTMEMSIZE(prog->ds.pvtmem_per_sp);
 
       uint8_t ds_cc_mask = prog->ds_clip_mask | prog->ds_cull_mask;
       emit_pkt4(&p, 0xe38b /* PC_DS_CLIP_CNTL */, 1);
@@ -2263,10 +2275,11 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
       emit_pkt4(&p, REG_A5XX_SP_GS_OBJ_START, 6);
       *p++ = (uint32_t)(prog->gs.shader_iova & 0xffffffffu);
       *p++ = (uint32_t)(prog->gs.shader_iova >> 32);
-      *p++ = 0;
-      *p++ = 0;
-      *p++ = 0;
-      *p++ = 0;
+      *p++ = A5XX_SP_VS_PVT_MEM_PARAM_MEMSIZEPERITEM(prog->gs.pvtmem_per_fiber) |
+             A5XX_SP_VS_PVT_MEM_PARAM_HWSTACKOFFSET(prog->gs.pvtmem_per_sp);
+      *p++ = (uint32_t)(prog->gs.pvtmem_iova & 0xffffffffu);
+      *p++ = (uint32_t)(prog->gs.pvtmem_iova >> 32);
+      *p++ = A5XX_SP_VS_PVT_MEM_SIZE_TOTALPVTMEMSIZE(prog->gs.pvtmem_per_sp);
    }
 
    emit_pkt4(&p, REG_A5XX_HLSQ_UPDATE_CNTL, 1);

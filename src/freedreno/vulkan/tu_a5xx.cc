@@ -3612,6 +3612,10 @@ tu_a5xx_DestroyPipeline(VkDevice _device,
       tu_suballoc_bo_free(&device->pipeline_suballoc, &pipe->cs_binary_bo);
       ir3_shader_destroy(pipe->cs_shader);
    } else {
+      for (unsigned p = 0; p < 5; p++) {
+         if (pipe->gfx_pvtmem_bo[p])
+            tu_bo_finish(device, pipe->gfx_pvtmem_bo[p]);
+      }
       if (pipe->vs_shader) {
          tu_suballoc_bo_free(&device->pipeline_suballoc, &pipe->vs_binary_bo);
          ir3_shader_destroy(pipe->vs_shader);
@@ -5247,6 +5251,24 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          gs->branchstack = ir3_shader_branchstack_hw(v);
          gs->double_threadsize = v->info.double_threadsize;
          gs->has_ssbo = v->has_ssbo;
+         if (v->pvtmem_size > 0) {
+            unsigned pvt_idx =
+               (st->stage == VK_SHADER_STAGE_VERTEX_BIT) ? 0u :
+               (st->stage == VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT) ? 1u :
+               (st->stage == VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT) ? 2u :
+               (st->stage == VK_SHADER_STAGE_GEOMETRY_BIT) ? 3u : 4u;
+            const struct fd_dev_info *dinfo = device->physical_device->info;
+            uint32_t per_fiber = util_next_power_of_two(ALIGN_POT(v->pvtmem_size, 512u));
+            uint32_t per_sp = ALIGN_POT(per_fiber * dinfo->fibers_per_sp, 4096u);
+            uint32_t total = per_sp * dinfo->num_sp_cores;
+            if (tu_bo_init_new(device, NULL, &pipe->gfx_pvtmem_bo[pvt_idx], total,
+                               (enum tu_bo_alloc_flags)TU_BO_ALLOC_INTERNAL_RESOURCE,
+                               "a5xx_gfx_pvtmem") == VK_SUCCESS) {
+               gs->pvtmem_iova = pipe->gfx_pvtmem_bo[pvt_idx]->iova;
+               gs->pvtmem_per_fiber = per_fiber;
+               gs->pvtmem_per_sp = per_sp;
+            }
+         }
 
          if (st->stage == VK_SHADER_STAGE_VERTEX_BIT) {
             pipe->vs_shader = sh;
