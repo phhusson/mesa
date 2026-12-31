@@ -4,6 +4,7 @@
  */
 
 #include "tu_a5xx_internal.h"
+#include "compiler/nir/nir_format_convert.h"
 
 VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdCopyImage(VkCommandBuffer commandBuffer,
@@ -566,6 +567,12 @@ tu_a5xx_vk_to_resolve_mode(VkFormat fmt, uint32_t cpp, uint32_t *out_nwords, uin
    case VK_FORMAT_B8G8R8A8_SRGB:
    case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
       return TU_RESOLVE_SRGB8_4;
+   case VK_FORMAT_R8G8_SRGB:
+      *out_px_per_wg = 2u;
+      return TU_RESOLVE_SRGB8_2;
+   case VK_FORMAT_R8_SRGB:
+      *out_px_per_wg = 4u;
+      return TU_RESOLVE_SRGB8_1;
    case VK_FORMAT_R16_UNORM:
       *out_px_per_wg = 2u;
       return TU_RESOLVE_UNORM16_1;
@@ -593,8 +600,24 @@ tu_a5xx_vk_to_resolve_mode(VkFormat fmt, uint32_t cpp, uint32_t *out_nwords, uin
       *out_nwords = cpp / 4u;
       return TU_RESOLVE_F32;
    case VK_FORMAT_R5G6B5_UNORM_PACK16:
+   case VK_FORMAT_B5G6R5_UNORM_PACK16:
       *out_px_per_wg = 2u;
       return TU_RESOLVE_RGB565;
+   case VK_FORMAT_R4G4B4A4_UNORM_PACK16:
+   case VK_FORMAT_B4G4R4A4_UNORM_PACK16:
+   case VK_FORMAT_A4R4G4B4_UNORM_PACK16:
+   case VK_FORMAT_A4B4G4R4_UNORM_PACK16:
+      *out_px_per_wg = 2u;
+      return TU_RESOLVE_4444;
+   case VK_FORMAT_R5G5B5A1_UNORM_PACK16:
+   case VK_FORMAT_B5G5R5A1_UNORM_PACK16:
+      *out_px_per_wg = 2u;
+      return TU_RESOLVE_5551;
+   case VK_FORMAT_A1R5G5B5_UNORM_PACK16:
+      *out_px_per_wg = 2u;
+      return TU_RESOLVE_1555;
+   case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
+      return TU_RESOLVE_R11G11B10F;
    case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
    case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
       return TU_RESOLVE_A2RGB10;
@@ -687,9 +710,12 @@ tu_a5xx_resolve_combine(nir_builder *b, enum tu_a5xx_resolve_mode mode,
       return out;
    }
 
-   case TU_RESOLVE_SRGB8_4: {
+   case TU_RESOLVE_SRGB8_4:
+   case TU_RESOLVE_SRGB8_2:
+   case TU_RESOLVE_SRGB8_1: {
+      uint32_t nc = (mode == TU_RESOLVE_SRGB8_4) ? 3u : (mode == TU_RESOLVE_SRGB8_2 ? 2u : 1u);
       nir_def *out = nir_imm_int(b, 0);
-      for (uint32_t c = 0; c < 3; c++) {
+      for (uint32_t c = 0; c < nc; c++) {
          nir_def *sum = nir_imm_float(b, 0.0f);
          for (uint32_t i = 0; i < nsamp; i++) {
             nir_def *ch = nir_u2f32(b, nir_iand_imm(b, nir_ushr_imm(b, s[i], c * 8u), 0xffu));
@@ -700,10 +726,12 @@ tu_a5xx_resolve_combine(nir_builder *b, enum tu_a5xx_resolve_mode mode,
          q = nir_umin(b, q, nir_imm_int(b, 255));
          out = nir_ior(b, out, nir_ishl_imm(b, q, c * 8u));
       }
-      nir_def *asum = nir_imm_int(b, round_bias);
-      for (uint32_t i = 0; i < nsamp; i++)
-         asum = nir_iadd(b, asum, nir_iand_imm(b, nir_ushr_imm(b, s[i], 24), 0xffu));
-      out = nir_ior(b, out, nir_ishl_imm(b, nir_ushr_imm(b, asum, samp_shift), 24));
+      if (mode == TU_RESOLVE_SRGB8_4) {
+         nir_def *asum = nir_imm_int(b, round_bias);
+         for (uint32_t i = 0; i < nsamp; i++)
+            asum = nir_iadd(b, asum, nir_iand_imm(b, nir_ushr_imm(b, s[i], 24), 0xffu));
+         out = nir_ior(b, out, nir_ishl_imm(b, nir_ushr_imm(b, asum, samp_shift), 24));
+      }
       return out;
    }
 
@@ -775,6 +803,44 @@ tu_a5xx_resolve_combine(nir_builder *b, enum tu_a5xx_resolve_mode mode,
       return out;
    }
 
+   case TU_RESOLVE_4444: {
+      static const uint32_t shifts[4] = { 0, 4, 8, 12 };
+      nir_def *out = nir_imm_int(b, 0);
+      for (uint32_t c = 0; c < 4; c++) {
+         nir_def *sum = nir_imm_int(b, round_bias);
+         for (uint32_t i = 0; i < nsamp; i++)
+            sum = nir_iadd(b, sum, nir_iand_imm(b, nir_ushr_imm(b, s[i], shifts[c]), 0xfu));
+         out = nir_ior(b, out, nir_ishl_imm(b, nir_ushr_imm(b, sum, samp_shift), shifts[c]));
+      }
+      return out;
+   }
+
+   case TU_RESOLVE_5551:
+   case TU_RESOLVE_1555: {
+      static const uint32_t shifts_5551[4] = { 0, 1, 6, 11 };
+      static const uint32_t masks_5551[4]  = { 0x1u, 0x1fu, 0x1fu, 0x1fu };
+      static const uint32_t shifts_1555[4] = { 0, 5, 10, 15 };
+      static const uint32_t masks_1555[4]  = { 0x1fu, 0x1fu, 0x1fu, 0x1u };
+      const uint32_t *shifts = (mode == TU_RESOLVE_5551) ? shifts_5551 : shifts_1555;
+      const uint32_t *masks = (mode == TU_RESOLVE_5551) ? masks_5551 : masks_1555;
+      nir_def *out = nir_imm_int(b, 0);
+      for (uint32_t c = 0; c < 4; c++) {
+         nir_def *sum = nir_imm_int(b, round_bias);
+         for (uint32_t i = 0; i < nsamp; i++)
+            sum = nir_iadd(b, sum, nir_iand_imm(b, nir_ushr_imm(b, s[i], shifts[c]), masks[c]));
+         out = nir_ior(b, out, nir_ishl_imm(b, nir_ushr_imm(b, sum, samp_shift), shifts[c]));
+      }
+      return out;
+   }
+
+   case TU_RESOLVE_R11G11B10F: {
+      nir_def *sum = nir_imm_vec3(b, 0.0f, 0.0f, 0.0f);
+      for (uint32_t i = 0; i < nsamp; i++)
+         sum = nir_fadd(b, sum, nir_format_unpack_11f11f10f(b, s[i]));
+      nir_def *avg = nir_fmul_imm(b, sum, inv_n);
+      return nir_format_pack_11f11f10f(b, avg);
+   }
+
    case TU_RESOLVE_A2RGB10: {
       static const uint32_t shifts[4] = { 0, 10, 20, 30 };
       static const uint32_t masks[4]  = { 0x3ffu, 0x3ffu, 0x3ffu, 0x3u };
@@ -808,11 +874,14 @@ tu_a5xx_ensure_msaa_resolve_cs(struct tu_device *device,
    uint32_t nsamp = (v_idx == 0) ? 2u : 4u;
    uint32_t samp_shift = (v_idx == 0) ? 1u : 2u;
 
-   bool is_cpp1 = (mode == TU_RESOLVE_UNORM8_1 || mode == TU_RESOLVE_SNORM8_1 || mode == TU_RESOLVE_SAMPLE0_8);
+   bool is_cpp1 = (mode == TU_RESOLVE_UNORM8_1 || mode == TU_RESOLVE_SNORM8_1 ||
+                   mode == TU_RESOLVE_SRGB8_1 || mode == TU_RESOLVE_SAMPLE0_8);
    bool is_cpp2 = (mode == TU_RESOLVE_UNORM8_2 || mode == TU_RESOLVE_SNORM8_2 ||
+                   mode == TU_RESOLVE_SRGB8_2 ||
                    mode == TU_RESOLVE_UNORM16_1 || mode == TU_RESOLVE_SNORM16_1 ||
                    mode == TU_RESOLVE_F16_1 || mode == TU_RESOLVE_SAMPLE0_16 ||
-                   mode == TU_RESOLVE_RGB565);
+                   mode == TU_RESOLVE_RGB565 || mode == TU_RESOLVE_4444 ||
+                   mode == TU_RESOLVE_5551 || mode == TU_RESOLVE_1555);
    uint32_t px_per_wg = is_cpp1 ? 4u : (is_cpp2 ? 2u : 1u);
    uint32_t elem_bytes = is_cpp1 ? 1u : (is_cpp2 ? 2u : 4u);
    uint32_t elem_mask = is_cpp1 ? 0xffu : (is_cpp2 ? 0xffffu : 0xffffffffu);
