@@ -43,12 +43,14 @@ tu_a5xx_get_device_extensions(const struct tu_physical_device *device,
       .KHR_format_feature_flags2 = true,
       .KHR_get_memory_requirements2 = true,
       .KHR_image_format_list = true,
+      .KHR_imageless_framebuffer = true,
       .KHR_maintenance1 = true,
       .KHR_maintenance2 = true,
       .KHR_maintenance3 = true,
       .KHR_maintenance4 = true,
       .KHR_relaxed_block_layout = true,
       .KHR_sampler_mirror_clamp_to_edge = true,
+      .KHR_separate_depth_stencil_layouts = true,
       .KHR_shader_float_controls = true,
       .KHR_shader_integer_dot_product = true,
       .KHR_shader_non_semantic_info = true,
@@ -82,7 +84,6 @@ tu_a5xx_get_device_extensions(const struct tu_physical_device *device,
       .EXT_subgroup_size_control = true,
       .EXT_texel_buffer_alignment = true,
       .EXT_transform_feedback = true,
-      .EXT_ycbcr_2plane_444_formats = true,
    };
 }
 
@@ -101,6 +102,7 @@ tu_a5xx_get_features(struct tu_physical_device *pdevice,
    features->sampleRateShading = true;
    features->logicOp = true;
    features->multiDrawIndirect = true;
+   features->alphaToOne = true;
    features->depthClamp = true;
    features->depthBiasClamp = true;
    features->fillModeNonSolid = true;
@@ -139,7 +141,8 @@ tu_a5xx_get_features(struct tu_physical_device *pdevice,
    features->vulkanMemoryModelDeviceScope = true;
    features->vulkanMemoryModelAvailabilityVisibilityChains = true;
    features->shaderSubgroupExtendedTypes = true;
-   features->separateDepthStencilLayouts = false;
+   features->imagelessFramebuffer = true;
+   features->separateDepthStencilLayouts = true;
 
    /* Vulkan 1.3 */
    features->robustImageAccess = true;
@@ -148,11 +151,13 @@ tu_a5xx_get_features(struct tu_physical_device *pdevice,
    features->shaderDemoteToHelperInvocation = true;
    features->shaderTerminateInvocation = true;
    features->subgroupSizeControl = true;
+   features->computeFullSubgroups = true;
    features->synchronization2 = true;
    features->dynamicRendering = true;
    features->shaderZeroInitializeWorkgroupMemory = true;
    features->shaderIntegerDotProduct = true;
    features->maintenance4 = true;
+   features->texelBufferAlignment = true;
 
    /* Zink requirements/nice-to-haves */
    features->extendedDynamicState = true;
@@ -447,6 +452,7 @@ tu_a5xx_cmd_buffer_finish(struct tu_cmd_buffer *cmd)
       free(st->dyn_rp);
    }
    free(st->dyn_fb);
+   free(st->imageless_fb);
    free(st);
    cmd->a5xx_state = NULL;
 }
@@ -4266,9 +4272,12 @@ tu_a5xx_CreateFramebuffer(VkDevice _device,
    fb->height = pCreateInfo->height;
    fb->layers = pCreateInfo->layers ? pCreateInfo->layers : 1u;
    fb->attachment_count = pCreateInfo->attachmentCount;
-   for (uint32_t i = 0; i < fb->attachment_count; i++) {
-      VK_FROM_HANDLE(tu_a5xx_image_view, iv, pCreateInfo->pAttachments[i]);
-      fb->attachments[i] = iv;
+   if (!(pCreateInfo->flags & VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT) &&
+       pCreateInfo->pAttachments) {
+      for (uint32_t i = 0; i < fb->attachment_count; i++) {
+         VK_FROM_HANDLE(tu_a5xx_image_view, iv, pCreateInfo->pAttachments[i]);
+         fb->attachments[i] = iv;
+      }
    }
    *pFramebuffer = tu_a5xx_framebuffer_to_handle(fb);
    return VK_SUCCESS;
@@ -6375,8 +6384,9 @@ tu_a5xx_depth_ensure_tiled(struct tu_cmd_buffer *cmd,
             unsigned bndw = tu_a5xx_hw_emit_blit_2d(
                tmp, hbb, nsp, img->cpp, 0u /* LINEAR */, 0u /* LINEAR */,
                img->iova + soff, old_mip_pitch[l], old_mip_slice_size[l], lw, lh,
+               0, 0,
                stg + soff, old_mip_pitch[l], old_mip_slice_size[l],
-               0, 0, 0, 0, lw, lh);
+               0, 0, lw, lh);
             tu_a5xx_emit_dwords(&cmd->cs, tmp, bndw);
             fndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
             tu_a5xx_emit_dwords(&cmd->cs, tmp, fndw);
@@ -6391,8 +6401,9 @@ tu_a5xx_depth_ensure_tiled(struct tu_cmd_buffer *cmd,
             unsigned bndw = tu_a5xx_hw_emit_blit_2d(
                tmp, hbb, nsp, img->cpp, 0u /* LINEAR */, 3u /* TILE5_3 */,
                stg + soff, old_mip_pitch[l], old_mip_slice_size[l], lw, lh,
+               0, 0,
                img->iova + doff, img->mip_pitch[l], img->mip_slice_size[l],
-               0, 0, 0, 0, lw, lh);
+               0, 0, lw, lh);
             tu_a5xx_emit_dwords(&cmd->cs, tmp, bndw);
             fndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
             tu_a5xx_emit_dwords(&cmd->cs, tmp, fndw);
@@ -6413,8 +6424,9 @@ tu_a5xx_depth_ensure_tiled(struct tu_cmd_buffer *cmd,
                unsigned bndw = tu_a5xx_hw_emit_blit_2d(
                   tmp, hbb, nsp, 1u, 0u, 0u,
                   img->stencil_iova + soff, old_st_mip_pitch[l], ssz, lw, lh,
+                  0, 0,
                   sstg + soff, old_st_mip_pitch[l], ssz,
-                  0, 0, 0, 0, lw, lh);
+                  0, 0, lw, lh);
                tu_a5xx_emit_dwords(&cmd->cs, tmp, bndw);
                unsigned fndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
                tu_a5xx_emit_dwords(&cmd->cs, tmp, fndw);
@@ -6431,8 +6443,9 @@ tu_a5xx_depth_ensure_tiled(struct tu_cmd_buffer *cmd,
                unsigned bndw = tu_a5xx_hw_emit_blit_2d(
                   tmp, hbb, nsp, 1u, 0u, 3u,
                   sstg + soff, old_st_mip_pitch[l], ssz, lw, lh,
+                  0, 0,
                   img->stencil_iova + doff, img->stencil_mip_pitch[l], dsz,
-                  0, 0, 0, 0, lw, lh);
+                  0, 0, lw, lh);
                tu_a5xx_emit_dwords(&cmd->cs, tmp, bndw);
                unsigned fndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
                tu_a5xx_emit_dwords(&cmd->cs, tmp, fndw);
@@ -6456,6 +6469,28 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(tu_a5xx_framebuffer, fb, pRenderPassBegin->framebuffer);
    VK_FROM_HANDLE(tu_a5xx_render_pass, rp, pRenderPassBegin->renderPass);
    struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   if (st->imageless_fb) {
+      free(st->imageless_fb);
+      st->imageless_fb = NULL;
+   }
+   const VkRenderPassAttachmentBeginInfo *abi =
+      vk_find_struct_const(pRenderPassBegin->pNext, RENDER_PASS_ATTACHMENT_BEGIN_INFO);
+   if (fb && abi && abi->attachmentCount > 0 && abi->pAttachments) {
+      struct tu_a5xx_framebuffer *ifb = (struct tu_a5xx_framebuffer *)calloc(
+         1, sizeof(*ifb) + abi->attachmentCount * sizeof(ifb->attachments[0]));
+      if (ifb) {
+         ifb->width = fb->width;
+         ifb->height = fb->height;
+         ifb->layers = fb->layers;
+         ifb->attachment_count = abi->attachmentCount;
+         for (uint32_t a = 0; a < abi->attachmentCount; a++) {
+            VK_FROM_HANDLE(tu_a5xx_image_view, iv, abi->pAttachments[a]);
+            ifb->attachments[a] = iv;
+         }
+         st->imageless_fb = ifb;
+         fb = ifb;
+      }
+   }
    st->fb = fb;
    st->rp = rp;
    st->rp_area = pRenderPassBegin->renderArea;
