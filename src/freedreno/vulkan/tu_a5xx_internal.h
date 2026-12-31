@@ -468,11 +468,10 @@ struct tu_a5xx_cmd_state {
    bool alpha_to_coverage;
    bool has_dyn_alpha_to_one;
    bool alpha_to_one;
-   bool has_dyn_blend_enable;
-   bool blend_enable;
-   bool has_dyn_blend_eq;
-   uint32_t blend_src_c, blend_dst_c, blend_op_c;
-   uint32_t blend_src_a, blend_dst_a, blend_op_a;
+   uint8_t dyn_blend_enable_mask;
+   uint8_t dyn_blend_enable_val;
+   uint8_t dyn_blend_eq_mask;
+   struct tu_a5xx_mrt_blend dyn_mrt_blends[8];
    bool has_dyn_color_write_mask;
    uint32_t color_write_mask;
    uint32_t mrt_write_masks;

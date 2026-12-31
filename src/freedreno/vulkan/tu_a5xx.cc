@@ -8265,12 +8265,20 @@ tu_a5xx_CmdSetColorBlendEnableEXT(VkCommandBuffer commandBuffer,
                                   uint32_t attachmentCount,
                                   const VkBool32 *pColorBlendEnables)
 {
-   if (firstAttachment == 0 && attachmentCount > 0 && pColorBlendEnables) {
-      struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
-      st->has_dyn_blend_enable = true;
-      st->blend_enable = !!pColorBlendEnables[0];
-      st->gfx_dirty = true;
+   if (!pColorBlendEnables || attachmentCount == 0)
+      return;
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   for (uint32_t i = 0; i < attachmentCount; i++) {
+      uint32_t a = firstAttachment + i;
+      if (a >= 8u)
+         break;
+      st->dyn_blend_enable_mask |= (uint8_t)(1u << a);
+      if (pColorBlendEnables[i])
+         st->dyn_blend_enable_val |= (uint8_t)(1u << a);
+      else
+         st->dyn_blend_enable_val &= (uint8_t)~(1u << a);
    }
+   st->gfx_dirty = true;
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -8279,17 +8287,22 @@ tu_a5xx_CmdSetColorBlendEquationEXT(VkCommandBuffer commandBuffer,
                                     uint32_t attachmentCount,
                                     const VkColorBlendEquationEXT *pColorBlendEquations)
 {
-   if (firstAttachment == 0 && attachmentCount > 0 && pColorBlendEquations) {
-      struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
-      st->has_dyn_blend_eq = true;
-      st->blend_src_c = (uint32_t)pColorBlendEquations[0].srcColorBlendFactor;
-      st->blend_dst_c = (uint32_t)pColorBlendEquations[0].dstColorBlendFactor;
-      st->blend_op_c = (uint32_t)pColorBlendEquations[0].colorBlendOp;
-      st->blend_src_a = (uint32_t)pColorBlendEquations[0].srcAlphaBlendFactor;
-      st->blend_dst_a = (uint32_t)pColorBlendEquations[0].dstAlphaBlendFactor;
-      st->blend_op_a = (uint32_t)pColorBlendEquations[0].alphaBlendOp;
-      st->gfx_dirty = true;
+   if (!pColorBlendEquations || attachmentCount == 0)
+      return;
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
+   for (uint32_t i = 0; i < attachmentCount; i++) {
+      uint32_t a = firstAttachment + i;
+      if (a >= 8u)
+         break;
+      st->dyn_blend_eq_mask |= (uint8_t)(1u << a);
+      st->dyn_mrt_blends[a].src_c = (uint32_t)pColorBlendEquations[i].srcColorBlendFactor;
+      st->dyn_mrt_blends[a].dst_c = (uint32_t)pColorBlendEquations[i].dstColorBlendFactor;
+      st->dyn_mrt_blends[a].op_c  = (uint32_t)pColorBlendEquations[i].colorBlendOp;
+      st->dyn_mrt_blends[a].src_a = (uint32_t)pColorBlendEquations[i].srcAlphaBlendFactor;
+      st->dyn_mrt_blends[a].dst_a = (uint32_t)pColorBlendEquations[i].dstAlphaBlendFactor;
+      st->dyn_mrt_blends[a].op_a  = (uint32_t)pColorBlendEquations[i].alphaBlendOp;
    }
+   st->gfx_dirty = true;
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -8614,39 +8627,6 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
       }
       bool logic_op_en = ((dm & TU_A5XX_DYN_LOGIC_OP_ENABLE) && st->has_dyn_logic_op_enable)
          ? st->logic_op_enable : pipe->logic_op_enable;
-      bool use_dyn_be = (dm & TU_A5XX_DYN_COLOR_BLEND_ENABLE) && st->has_dyn_blend_enable;
-      bool use_dyn_beq = (dm & TU_A5XX_DYN_COLOR_BLEND_EQUATION) && st->has_dyn_blend_eq;
-      bool blend_en = use_dyn_be ? st->blend_enable : pipe->blend_enable;
-      uint32_t bsrc_c = use_dyn_beq ? st->blend_src_c : pipe->blend_src_c;
-      uint32_t bdst_c = use_dyn_beq ? st->blend_dst_c : pipe->blend_dst_c;
-      uint32_t bop_c  = use_dyn_beq ? st->blend_op_c  : pipe->blend_op_c;
-      uint32_t bsrc_a = use_dyn_beq ? st->blend_src_a : pipe->blend_src_a;
-      uint32_t bdst_a = use_dyn_beq ? st->blend_dst_a : pipe->blend_dst_a;
-      uint32_t bop_a  = use_dyn_beq ? st->blend_op_a  : pipe->blend_op_a;
-      auto is_dual_f = [](uint32_t f) { return f >= 15u && f <= 18u; };
-      bool dual_src = blend_en && !logic_op_en &&
-         (is_dual_f(bsrc_c) || is_dual_f(bdst_c) || is_dual_f(bsrc_a) || is_dual_f(bdst_a));
-      struct tu_a5xx_mrt_blend mrt_blends[8];
-      uint32_t mrt_blend_cnt = pipe->mrt_blend_count;
-      if (mrt_blend_cnt > 0) {
-         memcpy(mrt_blends, pipe->mrt_blends, mrt_blend_cnt * sizeof(mrt_blends[0]));
-         if (use_dyn_be)
-            mrt_blends[0].enable = st->blend_enable;
-         if (logic_op_en) {
-            for (uint32_t i = 0; i < mrt_blend_cnt; i++)
-               mrt_blends[i].enable = false;
-         }
-         if (use_dyn_beq) {
-            mrt_blends[0].src_c = st->blend_src_c;
-            mrt_blends[0].dst_c = st->blend_dst_c;
-            mrt_blends[0].op_c = st->blend_op_c;
-            mrt_blends[0].src_a = st->blend_src_a;
-            mrt_blends[0].dst_a = st->blend_dst_a;
-            mrt_blends[0].op_a = st->blend_op_a;
-         }
-      }
-      bool a2c = ((dm & TU_A5XX_DYN_ALPHA_TO_COVERAGE) && st->has_dyn_alpha_to_coverage)
-         ? st->alpha_to_coverage : pipe->alpha_to_coverage;
       uint32_t active_mrt_count = 0;
       if (!rast_discard) {
          uint32_t m = st->mrt_valid_mask;
@@ -8657,6 +8637,39 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
             m &= ~(1u << idx);
          }
       }
+      struct tu_a5xx_mrt_blend mrt_blends[8];
+      memset(mrt_blends, 0, sizeof(mrt_blends));
+      uint32_t mrt_blend_cnt = MAX2(pipe->mrt_blend_count, active_mrt_count);
+      if (mrt_blend_cnt > 8u)
+         mrt_blend_cnt = 8u;
+      for (uint32_t i = 0; i < mrt_blend_cnt; i++) {
+         if (i < pipe->mrt_blend_count)
+            mrt_blends[i] = pipe->mrt_blends[i];
+         if ((dm & TU_A5XX_DYN_COLOR_BLEND_ENABLE) && (st->dyn_blend_enable_mask & (1u << i)))
+            mrt_blends[i].enable = (st->dyn_blend_enable_val & (1u << i)) != 0;
+         if ((dm & TU_A5XX_DYN_COLOR_BLEND_EQUATION) && (st->dyn_blend_eq_mask & (1u << i))) {
+            mrt_blends[i].src_c = st->dyn_mrt_blends[i].src_c;
+            mrt_blends[i].dst_c = st->dyn_mrt_blends[i].dst_c;
+            mrt_blends[i].op_c  = st->dyn_mrt_blends[i].op_c;
+            mrt_blends[i].src_a = st->dyn_mrt_blends[i].src_a;
+            mrt_blends[i].dst_a = st->dyn_mrt_blends[i].dst_a;
+            mrt_blends[i].op_a  = st->dyn_mrt_blends[i].op_a;
+         }
+         if (logic_op_en)
+            mrt_blends[i].enable = false;
+      }
+      bool blend_en = mrt_blend_cnt > 0 ? mrt_blends[0].enable : pipe->blend_enable;
+      uint32_t bsrc_c = mrt_blend_cnt > 0 ? mrt_blends[0].src_c : pipe->blend_src_c;
+      uint32_t bdst_c = mrt_blend_cnt > 0 ? mrt_blends[0].dst_c : pipe->blend_dst_c;
+      uint32_t bop_c  = mrt_blend_cnt > 0 ? mrt_blends[0].op_c  : pipe->blend_op_c;
+      uint32_t bsrc_a = mrt_blend_cnt > 0 ? mrt_blends[0].src_a : pipe->blend_src_a;
+      uint32_t bdst_a = mrt_blend_cnt > 0 ? mrt_blends[0].dst_a : pipe->blend_dst_a;
+      uint32_t bop_a  = mrt_blend_cnt > 0 ? mrt_blends[0].op_a  : pipe->blend_op_a;
+      auto is_dual_f = [](uint32_t f) { return f >= 15u && f <= 18u; };
+      bool dual_src = blend_en && !logic_op_en &&
+         (is_dual_f(bsrc_c) || is_dual_f(bdst_c) || is_dual_f(bsrc_a) || is_dual_f(bdst_a));
+      bool a2c = ((dm & TU_A5XX_DYN_ALPHA_TO_COVERAGE) && st->has_dyn_alpha_to_coverage)
+         ? st->alpha_to_coverage : pipe->alpha_to_coverage;
       ndw = tu_a5xx_hw_emit_blend_mrt(
          tmp, blend_en && !logic_op_en,
          bsrc_c, bdst_c, bop_c, bsrc_a, bdst_a, bop_a,
