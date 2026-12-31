@@ -114,6 +114,8 @@ struct tu_a5xx_layout_snap {
 struct tu_a5xx_descriptor_set_layout {
    struct vk_object_base base;
    uint32_t refcnt;
+   bool has_alloc;
+   VkAllocationCallbacks alloc;
    uint32_t binding_count;
    struct {
       uint32_t binding;

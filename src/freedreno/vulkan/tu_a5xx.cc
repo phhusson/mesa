@@ -1881,8 +1881,10 @@ tu_a5xx_dsl_unref(struct tu_device *device,
    if (!layout)
       return;
    if (--layout->refcnt == 0) {
+      VkAllocationCallbacks alloc = layout->alloc;
+      bool has_alloc = layout->has_alloc;
       vk_object_base_finish(&layout->base);
-      vk_free(&device->vk.alloc, layout);
+      vk_free2(&device->vk.alloc, has_alloc ? &alloc : NULL, layout);
    }
 }
 
@@ -1893,17 +1895,20 @@ tu_a5xx_CreateDescriptorSetLayout(VkDevice _device,
                                   VkDescriptorSetLayout *pSetLayout)
 {
    VK_FROM_HANDLE(tu_device, device, _device);
-   (void)pAllocator;
    struct tu_a5xx_descriptor_set_layout *layout =
-      (struct tu_a5xx_descriptor_set_layout *)vk_zalloc(
-         &device->vk.alloc, sizeof(*layout), 8,
-         VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
+      (struct tu_a5xx_descriptor_set_layout *)vk_zalloc2(
+         &device->vk.alloc, pAllocator, sizeof(*layout), 8,
+         VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
    if (!layout)
       return VK_ERROR_OUT_OF_HOST_MEMORY;
 
    vk_object_base_init(&device->vk, &layout->base,
                        VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT);
    layout->refcnt = 1;
+   if (pAllocator) {
+      layout->has_alloc = true;
+      layout->alloc = *pAllocator;
+   }
 
    if (pCreateInfo->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT)
       layout->has_uab = true;
