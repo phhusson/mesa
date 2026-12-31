@@ -69,6 +69,7 @@ struct tu_a5xx_descriptor_set_layout {
    uint32_t total_tex;
    uint32_t total_samp;
    bool has_immutable_samplers;
+   uint32_t input_att_tex_mask;
    struct tu_a5xx_sampler *immutable_samplers[TU_A5XX_MAX_TEXTURES];
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_descriptor_set_layout, base,
@@ -234,11 +235,13 @@ struct tu_a5xx_render_pass {
    VkFormat *formats;
    VkAttachmentLoadOp *load_ops;
    VkAttachmentLoadOp *stencil_load_ops;
+   uint32_t *att_view_masks;
    uint32_t subpass_count;
    bool has_input_att;
    bool has_self_dep;
    bool dyn_no_depth;
    bool dyn_no_stencil;
+   uint32_t all_view_mask;
    struct {
       uint32_t color_count;
       int32_t color_att[8];
@@ -247,6 +250,7 @@ struct tu_a5xx_render_pass {
       int32_t depth_resolve_att;
       VkResolveModeFlagBits depth_resolve_mode;
       VkResolveModeFlagBits stencil_resolve_mode;
+      uint32_t view_mask;
    } *subpasses;
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_render_pass, base,
@@ -410,6 +414,7 @@ struct tu_a5xx_cmd_state {
    struct tu_a5xx_render_pass *rp;
    VkRect2D rp_area;
    uint32_t cur_subpass;
+   uint32_t cur_view_index;
    uint32_t mrt_count;
    uint32_t mrt_valid_mask;
    bool mrt0_no_logic_op;
@@ -528,6 +533,12 @@ struct tu_a5xx_cmd_state {
    struct tu_a5xx_render_pass *dyn_rp;
    struct tu_a5xx_framebuffer *dyn_fb;
    struct tu_a5xx_framebuffer *imageless_fb;
+   /* Secondary CB multiview deferral (when framebuffer is not known at record time) */
+   uint32_t inherited_view_mask;
+   bool force_single_view;
+   uint32_t *mv_view_patch_pos;
+   uint32_t mv_view_patch_count;
+   uint32_t mv_view_patch_cap;
 };
 
 

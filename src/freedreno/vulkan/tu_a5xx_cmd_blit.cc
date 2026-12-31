@@ -3270,6 +3270,10 @@ tu_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
          }
       }
    }
+   uint32_t mv_mask = st->force_single_view
+      ? (1u << st->cur_view_index)
+      : ((st->rp && st->cur_subpass < st->rp->subpass_count)
+         ? st->rp->subpasses[st->cur_subpass].view_mask : 0u);
    uint32_t tmp[32];
    /* Flush any prior color/depth CCU writes before direct linear clear */
    unsigned fndw = tu_a5xx_hw_emit_sysmem_fini(
@@ -3324,15 +3328,27 @@ tu_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
                if (ry + rh > (int32_t)lh) rh = (int32_t)lh - ry;
                if (rw <= 0 || rh <= 0)
                   continue;
-               uint32_t layers = pRects[r].layerCount ? pRects[r].layerCount : 1u;
-               for (uint32_t l = 0; l < layers; l++) {
-                  uint32_t al = civ->base_array_layer + pRects[r].baseArrayLayer + l;
-                  if (al >= acimg->array_layers)
-                     break;
-                  acimg->iova = base_iova + (uint64_t)(pRects[r].baseArrayLayer + l) * lstride;
-                  tu_a5xx_clear_image_fmt_rect(cmd, &cmd->cs, acimg,
-                     (uint32_t)rx, (uint32_t)ry, (uint32_t)rw, (uint32_t)rh,
-                     &pAttachments[a].clearValue.color);
+               if (mv_mask) {
+                  u_foreach_bit(vl, mv_mask) {
+                     uint32_t al = civ->base_array_layer + vl;
+                     if (al >= acimg->array_layers)
+                        break;
+                     acimg->iova = base_iova + (uint64_t)vl * lstride;
+                     tu_a5xx_clear_image_fmt_rect(cmd, &cmd->cs, acimg,
+                        (uint32_t)rx, (uint32_t)ry, (uint32_t)rw, (uint32_t)rh,
+                        &pAttachments[a].clearValue.color);
+                  }
+               } else {
+                  uint32_t layers = pRects[r].layerCount ? pRects[r].layerCount : 1u;
+                  for (uint32_t l = 0; l < layers; l++) {
+                     uint32_t al = civ->base_array_layer + pRects[r].baseArrayLayer + l;
+                     if (al >= acimg->array_layers)
+                        break;
+                     acimg->iova = base_iova + (uint64_t)(pRects[r].baseArrayLayer + l) * lstride;
+                     tu_a5xx_clear_image_fmt_rect(cmd, &cmd->cs, acimg,
+                        (uint32_t)rx, (uint32_t)ry, (uint32_t)rw, (uint32_t)rh,
+                        &pAttachments[a].clearValue.color);
+                  }
                }
             }
             acimg->iova = saved_iova;
@@ -3372,7 +3388,7 @@ tu_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
                if (ry + rh > (int32_t)dh) rh = (int32_t)dh - ry;
                if (rw <= 0 || rh <= 0)
                   continue;
-               uint32_t layers = pRects[r].layerCount ? pRects[r].layerCount : 1u;
+               uint32_t layers = mv_mask ? 32u : (pRects[r].layerCount ? pRects[r].layerCount : 1u);
                bool full_st = (rx == 0 && ry == 0 &&
                                (uint32_t)rw == dw && (uint32_t)rh == dh);
                uint32_t st_tile = dimg->depth_linear ? 0u /* TILE5_LINEAR */ : 3u /* TILE5_3 */;
@@ -3401,7 +3417,9 @@ tu_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
                   }
                }
                for (uint32_t l = 0; l < layers; l++) {
-                  uint32_t al = dbase_layer + pRects[r].baseArrayLayer + l;
+                  if (mv_mask && !(mv_mask & (1u << l)))
+                     continue;
+                  uint32_t al = dbase_layer + (mv_mask ? l : (pRects[r].baseArrayLayer + l));
                   if (al >= dimg->array_layers)
                      break;
                   uint64_t sbase = dimg->stencil_iova + dimg->stencil_mip_offset[dlvl] +
@@ -3495,9 +3513,11 @@ tu_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
             if (ry + rh > (int32_t)dh) rh = (int32_t)dh - ry;
             if (rw <= 0 || rh <= 0)
                continue;
-            uint32_t layers = pRects[r].layerCount ? pRects[r].layerCount : 1u;
+            uint32_t layers = mv_mask ? 32u : (pRects[r].layerCount ? pRects[r].layerCount : 1u);
             for (uint32_t l = 0; l < layers; l++) {
-               uint32_t al = dbase_layer + pRects[r].baseArrayLayer + l;
+               if (mv_mask && !(mv_mask & (1u << l)))
+                  continue;
+               uint32_t al = dbase_layer + (mv_mask ? l : (pRects[r].baseArrayLayer + l));
                if (al >= dimg->array_layers)
                   break;
                uint64_t liova = saved_iova + dimg->mip_offset[dlvl] +

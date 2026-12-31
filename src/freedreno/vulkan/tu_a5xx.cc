@@ -48,6 +48,7 @@ tu_a5xx_get_device_extensions(const struct tu_physical_device *device,
       .KHR_maintenance2 = true,
       .KHR_maintenance3 = true,
       .KHR_maintenance4 = true,
+      .KHR_multiview = true,
       .KHR_relaxed_block_layout = true,
       .KHR_sampler_mirror_clamp_to_edge = true,
       .KHR_separate_depth_stencil_layouts = true,
@@ -128,6 +129,7 @@ tu_a5xx_get_features(struct tu_physical_device *pdevice,
 
    /* Vulkan 1.1 core */
    features->storageBuffer16BitAccess = false;
+   features->multiview = true;
    features->shaderDrawParameters = true;
    features->hostQueryReset = true;
 
@@ -460,6 +462,7 @@ tu_a5xx_cmd_buffer_finish(struct tu_cmd_buffer *cmd)
    }
    free(st->dyn_fb);
    free(st->imageless_fb);
+   free(st->mv_view_patch_pos);
    free(st);
    cmd->a5xx_state = NULL;
 }
@@ -494,6 +497,7 @@ tu_a5xx_BeginCommandBuffer(VkCommandBuffer commandBuffer,
          st->cur_subpass = inh->subpass;
          if (rp && st->cur_subpass < rp->subpass_count) {
             const auto *sp = &rp->subpasses[st->cur_subpass];
+            st->inherited_view_mask = sp->view_mask;
             st->mrt_count = sp->color_count;
             st->mrt_valid_mask = 0;
             for (uint32_t c = 0; c < sp->color_count && c < 8u; c++) {
@@ -519,6 +523,7 @@ tu_a5xx_BeginCommandBuffer(VkCommandBuffer commandBuffer,
             vk_find_struct_const(inh->pNext,
                                  COMMAND_BUFFER_INHERITANCE_RENDERING_INFO);
          if (ri) {
+            st->inherited_view_mask = ri->viewMask;
             uint32_t cc = MIN2(ri->colorAttachmentCount, 8u);
             st->mrt_count = cc;
             st->mrt_valid_mask = 0;
@@ -573,7 +578,8 @@ tu_a5xx_bind_subpass_mrts(struct tu_cmd_buffer *cmd,
                           struct tu_a5xx_cmd_state *st,
                           struct tu_a5xx_render_pass *rp,
                           struct tu_a5xx_framebuffer *fb,
-                          uint32_t subpass);
+                          uint32_t subpass,
+                          uint32_t layer_off = 0u);
 
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdExecuteCommands(VkCommandBuffer commandBuffer,
@@ -590,45 +596,78 @@ tu_a5xx_CmdExecuteCommands(VkCommandBuffer commandBuffer,
          continue;
       struct tu_a5xx_cmd_state *sec_st =
          tu_a5xx_get_cmd_state(pCommandBuffers[i], false);
-      uint32_t cur_dw = 0;
-      uint32_t next_clr = 0;
-      auto flush_clears = [&]() {
-         bool did_clear = false;
-         while (sec_st && next_clr < sec_st->deferred_clear_count &&
-                sec_st->deferred_clears[next_clr].cs_dw_pos <= cur_dw) {
-            tu_a5xx_CmdClearAttachments(
-               commandBuffer,
-               sec_st->deferred_clears[next_clr].att_count,
-               sec_st->deferred_clears[next_clr].atts,
-               sec_st->deferred_clears[next_clr].rect_count,
-               sec_st->deferred_clears[next_clr].rects);
-            next_clr++;
-            did_clear = true;
+      uint32_t mv_mask = (st && st->rp && st->fb &&
+                          st->cur_subpass < st->rp->subpass_count)
+         ? st->rp->subpasses[st->cur_subpass].view_mask : 0u;
+      bool replay_mv = (mv_mask != 0u && (!sec_st || !sec_st->fb));
+      uint32_t iter_mask = replay_mv ? mv_mask : 1u;
+      u_foreach_bit(view_idx, iter_mask) {
+         if (replay_mv) {
+            st->cur_view_index = view_idx;
+            st->force_single_view = true;
+            tu_a5xx_bind_subpass_mrts(cmd, st, st->rp, st->fb, st->cur_subpass, view_idx);
          }
-         if (did_clear && st && st->rp && st->fb)
-            tu_a5xx_bind_subpass_mrts(cmd, st, st->rp, st->fb, st->cur_subpass);
-      };
-      for (uint32_t e = 0; e < sec->cs.entry_count; e++) {
-         const struct tu_cs_entry *ent = &sec->cs.entries[e];
-         const uint32_t *dw =
-            (const uint32_t *)((const uint8_t *)ent->bo->map + ent->offset);
-         uint32_t rem = ent->size / 4u;
-         uint32_t off = 0;
-         while (rem > 0) {
-            flush_clears();
-            uint32_t chunk = rem;
-            if (sec_st && next_clr < sec_st->deferred_clear_count &&
-                sec_st->deferred_clears[next_clr].cs_dw_pos > cur_dw &&
-                sec_st->deferred_clears[next_clr].cs_dw_pos - cur_dw < chunk) {
-               chunk = sec_st->deferred_clears[next_clr].cs_dw_pos - cur_dw;
+         uint32_t cur_dw = 0;
+         uint32_t next_clr = 0;
+         uint32_t next_patch = 0;
+         auto flush_clears = [&]() {
+            bool did_clear = false;
+            while (sec_st && next_clr < sec_st->deferred_clear_count &&
+                   sec_st->deferred_clears[next_clr].cs_dw_pos <= cur_dw) {
+               tu_a5xx_CmdClearAttachments(
+                  commandBuffer,
+                  sec_st->deferred_clears[next_clr].att_count,
+                  sec_st->deferred_clears[next_clr].atts,
+                  sec_st->deferred_clears[next_clr].rect_count,
+                  sec_st->deferred_clears[next_clr].rects);
+               next_clr++;
+               did_clear = true;
             }
-            tu_a5xx_emit_dwords(&cmd->cs, dw + off, chunk);
-            off += chunk;
-            cur_dw += chunk;
-            rem -= chunk;
+            if (did_clear && st && st->rp && st->fb)
+               tu_a5xx_bind_subpass_mrts(cmd, st, st->rp, st->fb, st->cur_subpass,
+                                         replay_mv ? view_idx : 0u);
+         };
+         for (uint32_t e = 0; e < sec->cs.entry_count; e++) {
+            const struct tu_cs_entry *ent = &sec->cs.entries[e];
+            const uint32_t *dw =
+               (const uint32_t *)((const uint8_t *)ent->bo->map + ent->offset);
+            uint32_t rem = ent->size / 4u;
+            uint32_t off = 0;
+            while (rem > 0) {
+               flush_clears();
+               if (replay_mv && sec_st && next_patch < sec_st->mv_view_patch_count &&
+                   sec_st->mv_view_patch_pos[next_patch] == cur_dw) {
+                  uint32_t v = view_idx;
+                  tu_a5xx_emit_dwords(&cmd->cs, &v, 1u);
+                  off++;
+                  cur_dw++;
+                  rem--;
+                  next_patch++;
+                  continue;
+               }
+               uint32_t chunk = rem;
+               if (sec_st && next_clr < sec_st->deferred_clear_count &&
+                   sec_st->deferred_clears[next_clr].cs_dw_pos > cur_dw &&
+                   sec_st->deferred_clears[next_clr].cs_dw_pos - cur_dw < chunk) {
+                  chunk = sec_st->deferred_clears[next_clr].cs_dw_pos - cur_dw;
+               }
+               if (replay_mv && sec_st && next_patch < sec_st->mv_view_patch_count &&
+                   sec_st->mv_view_patch_pos[next_patch] > cur_dw &&
+                   sec_st->mv_view_patch_pos[next_patch] - cur_dw < chunk) {
+                  chunk = sec_st->mv_view_patch_pos[next_patch] - cur_dw;
+               }
+               tu_a5xx_emit_dwords(&cmd->cs, dw + off, chunk);
+               off += chunk;
+               cur_dw += chunk;
+               rem -= chunk;
+            }
          }
+         flush_clears();
       }
-      flush_clears();
+      if (replay_mv) {
+         st->cur_view_index = 0;
+         st->force_single_view = false;
+      }
    }
    if (st) {
       st->gfx_dirty = true;
@@ -658,7 +697,9 @@ tu_a5xx_EndCommandBuffer(VkCommandBuffer commandBuffer)
    tu_cs_end(&cmd->draw_cs);
    tu_cs_end(&cmd->draw_epilogue_cs);
    if (!(cmd->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY &&
-         st && st->deferred_clear_count > 0))
+         st && (st->deferred_clear_count > 0 ||
+                st->mv_view_patch_count > 0 ||
+                st->inherited_view_mask != 0)))
       tu_a5xx_clear_cmd_state(commandBuffer);
    return vk_command_buffer_end(&cmd->vk);
 }
@@ -818,6 +859,30 @@ tu_a5xx_CmdBeginQuery(VkCommandBuffer commandBuffer,
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 }
 
+static void
+tu_a5xx_handle_multiview_queries(struct tu_cmd_buffer *cmd,
+                                 struct tu_a5xx_cmd_state *st,
+                                 struct tu_query_pool *pool,
+                                 uint32_t query)
+{
+   if (!st || !pool || !pool->bo)
+      return;
+   uint32_t vmask = (st->rp && st->cur_subpass < st->rp->subpass_count)
+      ? st->rp->subpasses[st->cur_subpass].view_mask
+      : st->inherited_view_mask;
+   if (!vmask)
+      return;
+   uint32_t views = util_bitcount(vmask);
+   uint32_t tmp[8];
+   for (uint32_t i = 1; i < views; i++) {
+      uint64_t avail_iova = tu_a5xx_query_avail_iova(pool, query + i);
+      unsigned ndw = tu_a5xx_hw_emit_mem_write(tmp, avail_iova, 1u, 1u);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_mem_write(tmp, avail_iova + 4u, 0u, 1u);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   }
+}
+
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdEndQuery(VkCommandBuffer commandBuffer,
                     VkQueryPool queryPool, uint32_t query)
@@ -833,6 +898,8 @@ tu_a5xx_CmdEndQuery(VkCommandBuffer commandBuffer,
       tu_a5xx_query_result_iova(pool, query),
       tu_a5xx_query_avail_iova(pool, query));
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
+   tu_a5xx_handle_multiview_queries(cmd, st, pool, query);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL
@@ -1071,6 +1138,8 @@ tu_a5xx_CmdWriteTimestamp(VkCommandBuffer commandBuffer,
       tu_a5xx_query_avail_iova(pool, query),
       cmd->device->global_bo->iova);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
+   tu_a5xx_handle_multiview_queries(cmd, st, pool, query);
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -1565,6 +1634,10 @@ tu_a5xx_CreateDescriptorSetLayout(VkDevice _device,
       } else if (b->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
                  b->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER ||
                  b->descriptorType == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT) {
+         if (b->descriptorType == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT) {
+            for (uint32_t k = 0; k < b->descriptorCount && (tex_off + k) < TU_A5XX_MAX_TEXTURES; k++)
+               layout->input_att_tex_mask |= (1u << (tex_off + k));
+         }
          tex_off += b->descriptorCount;
       } else if (b->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER) {
          if (b->pImmutableSamplers) {
@@ -2704,8 +2777,7 @@ tu_a5xx_lower_image_derefs_shader(nir_shader *nir,
 static bool
 tu_a5xx_lower_layer_id_cb(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 {
-   if (intr->intrinsic != nir_intrinsic_load_layer_id &&
-       intr->intrinsic != nir_intrinsic_load_view_index)
+   if (intr->intrinsic != nir_intrinsic_load_layer_id)
       return false;
    b->cursor = nir_before_instr(&intr->instr);
    nir_def_rewrite_uses(&intr->def, nir_imm_int(b, 0));
@@ -2843,6 +2915,8 @@ tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
          if (lvl + cnt > img->mip_levels)
             cnt = img->mip_levels - lvl;
          uint32_t base_layer = iv->base_array_layer;
+         if (st->cur_view_index && ds->layout && (ds->layout->input_att_tex_mask & (1u << b)))
+            base_layer += st->cur_view_index;
          uint32_t layer_cnt = iv->layer_count ? iv->layer_count : img->array_layers;
          uint32_t tex_type = 1; /* A5XX_TEX_2D */
          uint32_t tex_depth = (img->height == 0u && img->depth == 0u) ? 0u : layer_cnt;
@@ -4244,10 +4318,13 @@ tu_a5xx_CreateRenderPass(VkDevice _device,
          rp->attachment_count * sizeof(VkAttachmentLoadOp), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
       rp->stencil_load_ops = (VkAttachmentLoadOp *)vk_zalloc2(&device->vk.alloc, pAllocator,
          rp->attachment_count * sizeof(VkAttachmentLoadOp), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
-      if (!rp->formats || !rp->load_ops || !rp->stencil_load_ops) {
+      rp->att_view_masks = (uint32_t *)vk_zalloc2(&device->vk.alloc, pAllocator,
+         rp->attachment_count * sizeof(uint32_t), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+      if (!rp->formats || !rp->load_ops || !rp->stencil_load_ops || !rp->att_view_masks) {
          vk_free2(&device->vk.alloc, pAllocator, rp->formats);
          vk_free2(&device->vk.alloc, pAllocator, rp->load_ops);
          vk_free2(&device->vk.alloc, pAllocator, rp->stencil_load_ops);
+         vk_free2(&device->vk.alloc, pAllocator, rp->att_view_masks);
          vk_object_base_finish(&rp->base);
          vk_free2(&device->vk.alloc, pAllocator, rp);
          return VK_ERROR_OUT_OF_HOST_MEMORY;
@@ -4260,6 +4337,7 @@ tu_a5xx_CreateRenderPass(VkDevice _device,
          vk_free2(&device->vk.alloc, pAllocator, rp->formats);
          vk_free2(&device->vk.alloc, pAllocator, rp->load_ops);
          vk_free2(&device->vk.alloc, pAllocator, rp->stencil_load_ops);
+         vk_free2(&device->vk.alloc, pAllocator, rp->att_view_masks);
          vk_object_base_finish(&rp->base);
          vk_free2(&device->vk.alloc, pAllocator, rp);
          return VK_ERROR_OUT_OF_HOST_MEMORY;
@@ -4277,41 +4355,56 @@ tu_a5xx_CreateRenderPass(VkDevice _device,
                                 rp->attachment_count * sizeof(bool), 8,
                                 VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
    }
+   const VkRenderPassMultiviewCreateInfo *mv_info =
+      vk_find_struct_const(pCreateInfo->pNext, RENDER_PASS_MULTIVIEW_CREATE_INFO);
    for (uint32_t s = 0; s < rp->subpass_count; s++) {
       const VkSubpassDescription *sp = &pCreateInfo->pSubpasses[s];
+      uint32_t vmask = (mv_info && s < mv_info->subpassCount && mv_info->pViewMasks)
+         ? mv_info->pViewMasks[s] : 0u;
+      rp->subpasses[s].view_mask = vmask;
+      rp->all_view_mask |= vmask;
       uint32_t cc = MIN2(sp->colorAttachmentCount, 8u);
       rp->subpasses[s].color_count = cc;
       for (uint32_t c = 0; c < cc; c++) {
          uint32_t a = sp->pColorAttachments[c].attachment;
          rp->subpasses[s].color_att[c] =
             (a != VK_ATTACHMENT_UNUSED && a < rp->attachment_count) ? (int32_t)a : -1;
-         if (a != VK_ATTACHMENT_UNUSED && a < rp->attachment_count && used)
-            used[a] = true;
+         if (a != VK_ATTACHMENT_UNUSED && a < rp->attachment_count) {
+            if (used) used[a] = true;
+            rp->att_view_masks[a] |= vmask;
+         }
          uint32_t ra = sp->pResolveAttachments ? sp->pResolveAttachments[c].attachment : VK_ATTACHMENT_UNUSED;
          rp->subpasses[s].resolve_att[c] =
             (ra != VK_ATTACHMENT_UNUSED && ra < rp->attachment_count) ? (int32_t)ra : -1;
-         if (ra != VK_ATTACHMENT_UNUSED && ra < rp->attachment_count && used)
-            used[ra] = true;
+         if (ra != VK_ATTACHMENT_UNUSED && ra < rp->attachment_count) {
+            if (used) used[ra] = true;
+            rp->att_view_masks[ra] |= vmask;
+         }
       }
       if (sp->inputAttachmentCount > 0) {
          rp->has_input_att = true;
          for (uint32_t k = 0; k < sp->inputAttachmentCount; k++) {
             uint32_t ia = sp->pInputAttachments[k].attachment;
-            if (ia != VK_ATTACHMENT_UNUSED && ia < rp->attachment_count && used)
-               used[ia] = true;
+            if (ia != VK_ATTACHMENT_UNUSED && ia < rp->attachment_count) {
+               if (used) used[ia] = true;
+               rp->att_view_masks[ia] |= vmask;
+            }
          }
       }
       for (uint32_t k = 0; k < sp->preserveAttachmentCount; k++) {
          uint32_t pa = sp->pPreserveAttachments[k];
-         if (pa != VK_ATTACHMENT_UNUSED && pa < rp->attachment_count && used)
-            used[pa] = true;
+         if (pa != VK_ATTACHMENT_UNUSED && pa < rp->attachment_count) {
+            if (used) used[pa] = true;
+            rp->att_view_masks[pa] |= vmask;
+         }
       }
       if (sp->pDepthStencilAttachment &&
           sp->pDepthStencilAttachment->attachment != VK_ATTACHMENT_UNUSED &&
           sp->pDepthStencilAttachment->attachment < rp->attachment_count) {
-         rp->subpasses[s].depth_att = (int32_t)sp->pDepthStencilAttachment->attachment;
-         if (used)
-            used[sp->pDepthStencilAttachment->attachment] = true;
+         uint32_t da = sp->pDepthStencilAttachment->attachment;
+         rp->subpasses[s].depth_att = (int32_t)da;
+         if (used) used[da] = true;
+         rp->att_view_masks[da] |= vmask;
       } else {
          rp->subpasses[s].depth_att = -1;
       }
@@ -4346,6 +4439,7 @@ tu_a5xx_DestroyRenderPass(VkDevice _device, VkRenderPass _rp,
    vk_free2(&device->vk.alloc, pAllocator, rp->formats);
    vk_free2(&device->vk.alloc, pAllocator, rp->load_ops);
    vk_free2(&device->vk.alloc, pAllocator, rp->stencil_load_ops);
+   vk_free2(&device->vk.alloc, pAllocator, rp->att_view_masks);
    vk_free2(&device->vk.alloc, pAllocator, rp->subpasses);
    vk_object_base_finish(&rp->base);
    vk_free2(&device->vk.alloc, pAllocator, rp);
@@ -4828,6 +4922,7 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          struct ir3_shader *sh =
             ir3_shader_from_nir(device->compiler, nir, &shader_opts);
          struct ir3_shader_key key = {};
+         key.sw_multiview = 1;
          if (st->stage == VK_SHADER_STAGE_FRAGMENT_BIT && !rast_discard &&
              ci->pMultisampleState &&
              ci->pMultisampleState->rasterizationSamples > VK_SAMPLE_COUNT_1_BIT) {
@@ -6252,7 +6347,8 @@ tu_a5xx_bind_subpass_mrts(struct tu_cmd_buffer *cmd,
                           struct tu_a5xx_cmd_state *st,
                           struct tu_a5xx_render_pass *rp,
                           struct tu_a5xx_framebuffer *fb,
-                          uint32_t subpass)
+                          uint32_t subpass,
+                          uint32_t layer_off)
 {
    uint32_t tmp[64];
    unsigned ndw;
@@ -6292,11 +6388,12 @@ tu_a5xx_bind_subpass_mrts(struct tu_cmd_buffer *cmd,
          uint32_t rb_fmt = 0, swap = 0;
          VkFormat m0_fmt = mrt_ivs[0]->format;
          tu_a5xx_hw_vk_to_rb_fmt((uint32_t)m0_fmt, &rb_fmt, &swap);
+         uint32_t m0_ap = tu_a5xx_iv_array_pitch(mrt_ivs[0]);
          ndw = tu_a5xx_hw_emit_color_rt0(tmp, rb_fmt, swap,
                                          tu_a5xx_vk_fmt_is_srgb(m0_fmt),
-                                         tu_a5xx_iv_iova(mrt_ivs[0]),
+                                         tu_a5xx_iv_iova(mrt_ivs[0]) + (uint64_t)layer_off * m0_ap,
                                          tu_a5xx_iv_pitch(mrt_ivs[0]),
-                                         tu_a5xx_iv_array_pitch(mrt_ivs[0]));
+                                         m0_ap);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       } else {
          ndw = tu_a5xx_hw_emit_color_rt0(tmp, 0xff, 0, false, 0, 0, 0);
@@ -6307,11 +6404,12 @@ tu_a5xx_bind_subpass_mrts(struct tu_cmd_buffer *cmd,
             uint32_t mfmt = 0, mswap = 0;
             VkFormat mm_fmt = mrt_ivs[m]->format;
             tu_a5xx_hw_vk_to_rb_fmt((uint32_t)mm_fmt, &mfmt, &mswap);
+            uint32_t mm_ap = tu_a5xx_iv_array_pitch(mrt_ivs[m]);
             ndw = tu_a5xx_hw_emit_mrt_slot(tmp, m, mfmt, mswap,
                                            tu_a5xx_vk_fmt_is_srgb(mm_fmt),
-                                           tu_a5xx_iv_iova(mrt_ivs[m]),
+                                           tu_a5xx_iv_iova(mrt_ivs[m]) + (uint64_t)layer_off * mm_ap,
                                            tu_a5xx_iv_pitch(mrt_ivs[m]),
-                                           tu_a5xx_iv_array_pitch(mrt_ivs[m]));
+                                           mm_ap);
             tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
          } else {
             ndw = tu_a5xx_hw_emit_mrt_slot(tmp, m, 0xff, 0, false, 0, 0, 0);
@@ -6348,7 +6446,7 @@ tu_a5xx_bind_subpass_mrts(struct tu_cmd_buffer *cmd,
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    if (dimg) {
       uint32_t dlvl = (div && div->base_mip_level < dimg->mip_levels) ? div->base_mip_level : 0u;
-      uint32_t dlayer = div ? div->base_array_layer : 0u;
+      uint32_t dlayer = (div ? div->base_array_layer : 0u) + layer_off;
       uint32_t dfmt = tu_a5xx_hw_vk_to_depth_fmt((uint32_t)dimg->format);
       uint32_t dsize = dimg->is_3d
          ? (dimg->mip_slice_size[dlvl] ? dimg->mip_slice_size[dlvl] : dimg->size)
@@ -6697,7 +6795,7 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
                         pRenderPassBegin->renderArea.extent.width == fb->width &&
                         pRenderPassBegin->renderArea.extent.height == fb->height);
    bool gmem_ok = allow_gmem && gmem_full_ra && fb->layers <= 1u &&
-      (!rp || (rp->subpass_count <= 1u && !rp->has_input_att && !rp->has_self_dep)) &&
+      (!rp || (rp->subpass_count <= 1u && !rp->has_input_att && !rp->has_self_dep && !rp->all_view_mask)) &&
       fb->width >= 256u && fb->height >= 256u &&
       color_count == 1u && cimg && cimg->cpp == 4u && cimg->samples == 1u &&
       (cfmt == VK_FORMAT_R8G8B8A8_UNORM ||
@@ -6919,6 +7017,8 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
          uint32_t a_pitch = tu_a5xx_iv_pitch(aiv);
          uint32_t a_lvl = aiv->base_mip_level < aimg->mip_levels ? aiv->base_mip_level : 0u;
          uint32_t a_stride = aimg->is_3d ? aimg->mip_slice_size[a_lvl] : aimg->layer_size;
+         uint32_t clr_mask = (rp->att_view_masks && rp->att_view_masks[a])
+            ? rp->att_view_masks[a] : rp->all_view_mask;
          if (!full_ra || a_snorm || aimg->cpp != 4u ||
              vk_format_is_int(afmt) ||
              afmt == VK_FORMAT_R32_SFLOAT ||
@@ -6941,7 +7041,10 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
             aimg->format = afmt;
             aimg->is_snorm = a_snorm;
             aimg->is_bgra = tu_a5xx_vk_fmt_is_bgra(afmt);
-            for (uint32_t fl = 0; fl < fb->layers; fl++) {
+            uint32_t fl_cnt = clr_mask ? 32u : fb->layers;
+            for (uint32_t fl = 0; fl < fl_cnt; fl++) {
+               if (clr_mask && !(clr_mask & (1u << fl)))
+                  continue;
                aimg->iova = a_iova + (uint64_t)fl * a_stride;
                tu_a5xx_clear_image_fmt_rect(cmd, &cmd->cs, aimg, ra_x, ra_y, ra_w, ra_h,
                                             &pRenderPassBegin->pClearValues[a].color);
@@ -6961,7 +7064,10 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
                : tu_a5xx_pack_clear_rgba(&pRenderPassBegin->pClearValues[a].color);
             uint32_t rb_fmt_clr = 0, swap_clr = 0;
             tu_a5xx_hw_vk_to_rb_fmt((uint32_t)afmt, &rb_fmt_clr, &swap_clr);
-            for (uint32_t fl = 0; fl < fb->layers; fl++) {
+            uint32_t fl_cnt = clr_mask ? 32u : fb->layers;
+            for (uint32_t fl = 0; fl < fl_cnt; fl++) {
+               if (clr_mask && !(clr_mask & (1u << fl)))
+                  continue;
                uint64_t liova = a_iova + (uint64_t)fl * a_stride;
                if (color_count == 0 || (int)a != color_idxs[0] || fl > 0) {
                   ndw = tu_a5xx_hw_emit_color_rt0(tmp, rb_fmt_clr, swap_clr,
@@ -7028,6 +7134,9 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
             : ((adimg->format == VK_FORMAT_D32_SFLOAT_S8_UINT) ? adimg->stencil_offset : adimg->size);
          uint32_t d_base_layer = adiv->base_array_layer;
          uint32_t fb_layers = fb->layers ? fb->layers : 1u;
+         uint32_t d_clr_mask = (rp->att_view_masks && rp->att_view_masks[a])
+            ? rp->att_view_masks[a] : rp->all_view_mask;
+         uint32_t d_fl_cnt = d_clr_mask ? 32u : fb_layers;
          const VkClearDepthStencilValue *ds = &pRenderPassBegin->pClearValues[a].depthStencil;
          if ((clr_d || (clr_s && adimg->format == VK_FORMAT_D24_UNORM_S8_UINT)) &&
              adimg->format != VK_FORMAT_S8_UINT) {
@@ -7045,7 +7154,9 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
             adimg->width = d_w;
             adimg->height = d_h;
             adimg->size = d_size;
-            for (uint32_t fl = 0; fl < fb_layers; fl++) {
+            for (uint32_t fl = 0; fl < d_fl_cnt; fl++) {
+               if (d_clr_mask && !(d_clr_mask & (1u << fl)))
+                  continue;
                uint32_t al = d_base_layer + fl;
                if (al >= adimg->array_layers)
                   break;
@@ -7125,7 +7236,9 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
                   tu_a5xx_emit_dwords(&cmd->cs, ctmp, cindw);
                }
             }
-            for (uint32_t fl = 0; fl < fb_layers; fl++) {
+            for (uint32_t fl = 0; fl < d_fl_cnt; fl++) {
+               if (d_clr_mask && !(d_clr_mask & (1u << fl)))
+                  continue;
                uint32_t al = d_base_layer + fl;
                if (al >= adimg->array_layers)
                   break;
@@ -7289,7 +7402,17 @@ tu_a5xx_resolve_subpass(struct tu_cmd_buffer *cmd,
       dst->is_bgra = tu_a5xx_vk_fmt_is_bgra(dst_iv->format);
       src->is_snorm = vk_format_is_snorm(src_iv->format);
       dst->is_snorm = vk_format_is_snorm(dst_iv->format);
-      tu_a5xx_emit_msaa_resolve_region(cmd, src, dst, &rg);
+      if (sp->view_mask) {
+         u_foreach_bit(v, sp->view_mask) {
+            rg.srcSubresource.baseArrayLayer = src_iv->base_array_layer + v;
+            rg.srcSubresource.layerCount = 1u;
+            rg.dstSubresource.baseArrayLayer = dst_iv->base_array_layer + v;
+            rg.dstSubresource.layerCount = 1u;
+            tu_a5xx_emit_msaa_resolve_region(cmd, src, dst, &rg);
+         }
+      } else {
+         tu_a5xx_emit_msaa_resolve_region(cmd, src, dst, &rg);
+      }
       src->format = saved_src_fmt;
       dst->format = saved_dst_fmt;
       src->is_bgra = saved_src_bgra;
@@ -7303,13 +7426,30 @@ tu_a5xx_resolve_subpass(struct tu_cmd_buffer *cmd,
        (uint32_t)sp->depth_resolve_att < st->fb->attachment_count &&
        (sp->depth_resolve_mode != VK_RESOLVE_MODE_NONE ||
         sp->stencil_resolve_mode != VK_RESOLVE_MODE_NONE)) {
-      uint32_t layers = st->fb->layers ? st->fb->layers : 1u;
-      if (tu_a5xx_emit_ds_resolve_region(
-             cmd, st->fb->attachments[sp->depth_att],
-             st->fb->attachments[sp->depth_resolve_att],
-             &st->rp_area, layers,
-             sp->depth_resolve_mode, sp->stencil_resolve_mode))
-         any = true;
+      if (sp->view_mask) {
+         const struct tu_a5xx_image_view *s0 = st->fb->attachments[sp->depth_att];
+         const struct tu_a5xx_image_view *d0 = st->fb->attachments[sp->depth_resolve_att];
+         if (s0 && d0) {
+            u_foreach_bit(v, sp->view_mask) {
+               struct tu_a5xx_image_view sv = *s0;
+               struct tu_a5xx_image_view dv = *d0;
+               sv.base_array_layer += v;
+               dv.base_array_layer += v;
+               if (tu_a5xx_emit_ds_resolve_region(
+                      cmd, &sv, &dv, &st->rp_area, 1u,
+                      sp->depth_resolve_mode, sp->stencil_resolve_mode))
+                  any = true;
+            }
+         }
+      } else {
+         uint32_t layers = st->fb->layers ? st->fb->layers : 1u;
+         if (tu_a5xx_emit_ds_resolve_region(
+                cmd, st->fb->attachments[sp->depth_att],
+                st->fb->attachments[sp->depth_resolve_att],
+                &st->rp_area, layers,
+                sp->depth_resolve_mode, sp->stencil_resolve_mode))
+            any = true;
+      }
    }
    if (any) {
       uint32_t tmp[16];
@@ -7418,10 +7558,13 @@ tu_a5xx_CreateRenderPass2(VkDevice _device,
          rp->attachment_count * sizeof(VkAttachmentLoadOp), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
       rp->stencil_load_ops = (VkAttachmentLoadOp *)vk_zalloc2(&device->vk.alloc, pAllocator,
          rp->attachment_count * sizeof(VkAttachmentLoadOp), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
-      if (!rp->formats || !rp->load_ops || !rp->stencil_load_ops) {
+      rp->att_view_masks = (uint32_t *)vk_zalloc2(&device->vk.alloc, pAllocator,
+         rp->attachment_count * sizeof(uint32_t), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+      if (!rp->formats || !rp->load_ops || !rp->stencil_load_ops || !rp->att_view_masks) {
          vk_free2(&device->vk.alloc, pAllocator, rp->formats);
          vk_free2(&device->vk.alloc, pAllocator, rp->load_ops);
          vk_free2(&device->vk.alloc, pAllocator, rp->stencil_load_ops);
+         vk_free2(&device->vk.alloc, pAllocator, rp->att_view_masks);
          vk_object_base_finish(&rp->base);
          vk_free2(&device->vk.alloc, pAllocator, rp);
          return VK_ERROR_OUT_OF_HOST_MEMORY;
@@ -7434,6 +7577,7 @@ tu_a5xx_CreateRenderPass2(VkDevice _device,
          vk_free2(&device->vk.alloc, pAllocator, rp->formats);
          vk_free2(&device->vk.alloc, pAllocator, rp->load_ops);
          vk_free2(&device->vk.alloc, pAllocator, rp->stencil_load_ops);
+         vk_free2(&device->vk.alloc, pAllocator, rp->att_view_masks);
          vk_object_base_finish(&rp->base);
          vk_free2(&device->vk.alloc, pAllocator, rp);
          return VK_ERROR_OUT_OF_HOST_MEMORY;
@@ -7452,39 +7596,51 @@ tu_a5xx_CreateRenderPass2(VkDevice _device,
                            VK_SYSTEM_ALLOCATION_SCOPE_COMMAND);
    for (uint32_t s = 0; s < rp->subpass_count; s++) {
       const VkSubpassDescription2 *sp = &pCreateInfo->pSubpasses[s];
+      uint32_t vmask = sp->viewMask;
+      rp->subpasses[s].view_mask = vmask;
+      rp->all_view_mask |= vmask;
       uint32_t cc = MIN2(sp->colorAttachmentCount, 8u);
       rp->subpasses[s].color_count = cc;
       for (uint32_t c = 0; c < cc; c++) {
          uint32_t a = sp->pColorAttachments[c].attachment;
          rp->subpasses[s].color_att[c] =
             (a != VK_ATTACHMENT_UNUSED && a < rp->attachment_count) ? (int32_t)a : -1;
-         if (a != VK_ATTACHMENT_UNUSED && a < rp->attachment_count && used)
-            used[a] = true;
+         if (a != VK_ATTACHMENT_UNUSED && a < rp->attachment_count) {
+            if (used) used[a] = true;
+            rp->att_view_masks[a] |= vmask;
+         }
          uint32_t ra = sp->pResolveAttachments ? sp->pResolveAttachments[c].attachment : VK_ATTACHMENT_UNUSED;
          rp->subpasses[s].resolve_att[c] =
             (ra != VK_ATTACHMENT_UNUSED && ra < rp->attachment_count) ? (int32_t)ra : -1;
-         if (ra != VK_ATTACHMENT_UNUSED && ra < rp->attachment_count && used)
-            used[ra] = true;
+         if (ra != VK_ATTACHMENT_UNUSED && ra < rp->attachment_count) {
+            if (used) used[ra] = true;
+            rp->att_view_masks[ra] |= vmask;
+         }
       }
       if (sp->inputAttachmentCount > 0) {
          rp->has_input_att = true;
          for (uint32_t k = 0; k < sp->inputAttachmentCount; k++) {
             uint32_t ia = sp->pInputAttachments[k].attachment;
-            if (ia != VK_ATTACHMENT_UNUSED && ia < rp->attachment_count && used)
-               used[ia] = true;
+            if (ia != VK_ATTACHMENT_UNUSED && ia < rp->attachment_count) {
+               if (used) used[ia] = true;
+               rp->att_view_masks[ia] |= vmask;
+            }
          }
       }
       for (uint32_t k = 0; k < sp->preserveAttachmentCount; k++) {
          uint32_t pa = sp->pPreserveAttachments[k];
-         if (pa != VK_ATTACHMENT_UNUSED && pa < rp->attachment_count && used)
-            used[pa] = true;
+         if (pa != VK_ATTACHMENT_UNUSED && pa < rp->attachment_count) {
+            if (used) used[pa] = true;
+            rp->att_view_masks[pa] |= vmask;
+         }
       }
       if (sp->pDepthStencilAttachment &&
           sp->pDepthStencilAttachment->attachment != VK_ATTACHMENT_UNUSED &&
           sp->pDepthStencilAttachment->attachment < rp->attachment_count) {
-         rp->subpasses[s].depth_att = (int32_t)sp->pDepthStencilAttachment->attachment;
-         if (used)
-            used[sp->pDepthStencilAttachment->attachment] = true;
+         uint32_t da = sp->pDepthStencilAttachment->attachment;
+         rp->subpasses[s].depth_att = (int32_t)da;
+         if (used) used[da] = true;
+         rp->att_view_masks[da] |= vmask;
       } else {
          rp->subpasses[s].depth_att = -1;
       }
@@ -7496,11 +7652,12 @@ tu_a5xx_CreateRenderPass2(VkDevice _device,
       if (dsr && dsr->pDepthStencilResolveAttachment &&
           dsr->pDepthStencilResolveAttachment->attachment != VK_ATTACHMENT_UNUSED &&
           dsr->pDepthStencilResolveAttachment->attachment < rp->attachment_count) {
-         rp->subpasses[s].depth_resolve_att = (int32_t)dsr->pDepthStencilResolveAttachment->attachment;
+         uint32_t dra = dsr->pDepthStencilResolveAttachment->attachment;
+         rp->subpasses[s].depth_resolve_att = (int32_t)dra;
          rp->subpasses[s].depth_resolve_mode = dsr->depthResolveMode;
          rp->subpasses[s].stencil_resolve_mode = dsr->stencilResolveMode;
-         if (used)
-            used[dsr->pDepthStencilResolveAttachment->attachment] = true;
+         if (used) used[dra] = true;
+         rp->att_view_masks[dra] |= vmask;
       }
    }
    if (used) {
@@ -7528,6 +7685,7 @@ tu_a5xx_free_dyn_rendering(struct tu_a5xx_cmd_state *st)
       free(st->dyn_rp->formats);
       free(st->dyn_rp->load_ops);
       free(st->dyn_rp->stencil_load_ops);
+      free(st->dyn_rp->att_view_masks);
       free(st->dyn_rp->subpasses);
       free(st->dyn_rp);
       st->dyn_rp = NULL;
@@ -7558,6 +7716,9 @@ tu_a5xx_CmdBeginRendering(VkCommandBuffer commandBuffer,
    uint32_t max_atts = ccount * 2u + (has_ds ? 2u : 0u);
    if (max_atts == 0) {
       VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+      st->rp = NULL;
+      st->fb = NULL;
+      st->inherited_view_mask = pRenderingInfo->viewMask;
       st->mrt_count = 0;
       st->mrt_valid_mask = 0;
       st->has_depth = false;
@@ -7598,10 +7759,17 @@ tu_a5xx_CmdBeginRendering(VkCommandBuffer commandBuffer,
    rp->formats = (VkFormat *)calloc(max_atts, sizeof(VkFormat));
    rp->load_ops = (VkAttachmentLoadOp *)calloc(max_atts, sizeof(VkAttachmentLoadOp));
    rp->stencil_load_ops = (VkAttachmentLoadOp *)calloc(max_atts, sizeof(VkAttachmentLoadOp));
+   rp->att_view_masks = (uint32_t *)calloc(max_atts, sizeof(uint32_t));
    rp->subpasses = (decltype(rp->subpasses))calloc(1, sizeof(*rp->subpasses));
    rp->subpass_count = 1;
    rp->dyn_no_depth = !has_depth;
    rp->dyn_no_stencil = !has_stencil;
+   rp->all_view_mask = pRenderingInfo->viewMask;
+   rp->subpasses[0].view_mask = pRenderingInfo->viewMask;
+   if (rp->att_view_masks) {
+      for (uint32_t i = 0; i < max_atts; i++)
+         rp->att_view_masks[i] = pRenderingInfo->viewMask;
+   }
    rp->subpasses[0].color_count = ccount;
    rp->subpasses[0].depth_att = -1;
    rp->subpasses[0].depth_resolve_att = -1;
@@ -7978,6 +8146,7 @@ tu_a5xx_CmdEndRenderPass(VkCommandBuffer commandBuffer)
    if (st) {
       st->rp = NULL;
       st->fb = NULL;
+      st->inherited_view_mask = 0;
    }
 }
 
@@ -8659,11 +8828,39 @@ tu_a5xx_emit_vfd_if_needed(struct tu_cs *cs,
    tu_a5xx_emit_dwords(cs, vfd_buf, vndw);
 }
 
+static inline uint32_t
+tu_a5xx_cs_cur_dw(const struct tu_cs *cs)
+{
+   uint32_t dw_pos = 0;
+   for (uint32_t e = 0; e < cs->entry_count; e++)
+      dw_pos += cs->entries[e].size / 4u;
+   if (cs->cur && cs->start && cs->cur > cs->start)
+      dw_pos += (uint32_t)(cs->cur - cs->start);
+   return dw_pos;
+}
+
+static void
+tu_a5xx_record_mv_patch(struct tu_a5xx_cmd_state *st, uint32_t dw_pos)
+{
+   if (!st)
+      return;
+   if (st->mv_view_patch_count >= st->mv_view_patch_cap) {
+      uint32_t ncap = st->mv_view_patch_cap ? st->mv_view_patch_cap * 2u : 16u;
+      uint32_t *arr = (uint32_t *)realloc(st->mv_view_patch_pos, ncap * sizeof(uint32_t));
+      if (!arr)
+         return;
+      st->mv_view_patch_pos = arr;
+      st->mv_view_patch_cap = ncap;
+   }
+   st->mv_view_patch_pos[st->mv_view_patch_count++] = dw_pos;
+}
+
 static void
 tu_a5xx_emit_vs_driver_params(struct tu_cs *cs,
                               const struct ir3_shader_variant *v,
                               uint32_t vtxid_base, uint32_t instid_base,
-                              bool is_indexed)
+                              bool is_indexed, uint32_t view_index = 0u,
+                              struct tu_a5xx_cmd_state *patch_st = NULL)
 {
    if (!v)
       return;
@@ -8674,14 +8871,45 @@ tu_a5xx_emit_vs_driver_params(struct tu_cs *cs,
    dp.vtxid_base = vtxid_base;
    dp.instid_base = instid_base;
    dp.is_indexed_draw = is_indexed ? ~0u : 0u;
+   dp.view_index = view_index;
    uint32_t dp_dwords = ALIGN_POT(const_state->num_driver_params, 4u);
    uint32_t dp_off =
       const_state->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4 * 4;
    uint32_t dp_vals[64] = {};
    memcpy(dp_vals, &dp, MIN2(sizeof(dp), (size_t)dp_dwords * 4u));
-   uint32_t dp_buf[3 + 64];
+   uint32_t dp_buf[4 + 64];
    unsigned dndw = tu_a5xx_hw_emit_gfx_consts(
       dp_buf, false, dp_off, dp_dwords, dp_vals);
+   if (patch_st && dp_dwords > IR3_DP_VS(view_index))
+      tu_a5xx_record_mv_patch(patch_st, tu_a5xx_cs_cur_dw(cs) + 4u + IR3_DP_VS(view_index));
+   tu_a5xx_emit_dwords(cs, dp_buf, dndw);
+}
+
+static void
+tu_a5xx_emit_fs_driver_params(struct tu_cs *cs,
+                              const struct ir3_shader_variant *v,
+                              uint32_t view_index = 0u,
+                              struct tu_a5xx_cmd_state *patch_st = NULL)
+{
+   if (!v)
+      return;
+   const struct ir3_const_state *const_state = ir3_const_state(v);
+   if (const_state->num_driver_params == 0)
+      return;
+   struct ir3_driver_params_fs dp = {};
+   dp.subgroup_size = v->info.subgroup_size ? v->info.subgroup_size : 64u;
+   dp.frag_invocation_count = 1u;
+   dp.view_index = view_index;
+   uint32_t dp_dwords = ALIGN_POT(const_state->num_driver_params, 4u);
+   uint32_t dp_off =
+      const_state->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4 * 4;
+   uint32_t dp_vals[64] = {};
+   memcpy(dp_vals, &dp, MIN2(sizeof(dp), (size_t)dp_dwords * 4u));
+   uint32_t dp_buf[4 + 64];
+   unsigned dndw = tu_a5xx_hw_emit_gfx_consts(
+      dp_buf, true, dp_off, dp_dwords, dp_vals);
+   if (patch_st && dp_dwords > IR3_DP_FS(view_index))
+      tu_a5xx_record_mv_patch(patch_st, tu_a5xx_cs_cur_dw(cs) + 4u + IR3_DP_FS(view_index));
    tu_a5xx_emit_dwords(cs, dp_buf, dndw);
 }
 
@@ -9180,25 +9408,42 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
    struct tu_a5xx_pipeline *pipe = st->gfx_pipeline;
    uint32_t tmp[256];
 
-   tu_a5xx_emit_draw_state(cmd, st, pipe);
-   tu_a5xx_emit_vs_driver_params(&cmd->cs, pipe->vs_variant,
-                                 firstVertex, firstInstance, false);
+   uint32_t vmask = (st->rp && st->cur_subpass < st->rp->subpass_count)
+      ? st->rp->subpasses[st->cur_subpass].view_mask
+      : st->inherited_view_mask;
+   bool sec_defer_mv = (cmd->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY &&
+                        !st->fb && vmask != 0u);
+   uint32_t iter_mask = (vmask && !sec_defer_mv) ? vmask : 1u;
+   u_foreach_bit(view_idx, iter_mask) {
+      uint32_t cur_v = (vmask && !sec_defer_mv) ? view_idx : 0u;
+      if (vmask && !sec_defer_mv && st->rp && st->fb) {
+         st->cur_view_index = cur_v;
+         tu_a5xx_bind_subpass_mrts(cmd, st, st->rp, st->fb, st->cur_subpass, cur_v);
+      }
+      tu_a5xx_emit_draw_state(cmd, st, pipe);
+      tu_a5xx_emit_vs_driver_params(&cmd->cs, pipe->vs_variant,
+                                    firstVertex, firstInstance, false,
+                                    cur_v, sec_defer_mv ? st : NULL);
+      tu_a5xx_emit_fs_driver_params(&cmd->cs, pipe->fs_variant,
+                                    cur_v, sec_defer_mv ? st : NULL);
 
-   uint32_t topo = ((pipe->dyn_mask & TU_A5XX_DYN_PRIMITIVE_TOPOLOGY) && st->has_dyn_topology)
-      ? st->topology : pipe->topology;
-   unsigned ndw = tu_a5xx_hw_emit_draw(tmp, topo,
-                                       vertexCount, instanceCount, firstVertex, firstInstance);
-   if (pipe->gfx_hw_prog.has_tess) {
-      st->gmem_has_gs = true;
-      uint32_t ptype = (pipe->gfx_hw_prog.tess_mode == IR3_TESS_QUADS) ? 0u :
-                       (pipe->gfx_hw_prog.tess_mode == IR3_TESS_TRIANGLES) ? 1u : 2u;
-      tu_a5xx_hw_set_draw_tess_enable(tmp, ndw, pipe->gfx_hw_prog.has_gs,
-                                      ptype, pipe->gfx_hw_prog.tess_patch_control_points);
-   } else if (pipe->gfx_hw_prog.has_gs) {
-      st->gmem_has_gs = true;
-      tu_a5xx_hw_set_draw_gs_enable(tmp, ndw);
+      uint32_t topo = ((pipe->dyn_mask & TU_A5XX_DYN_PRIMITIVE_TOPOLOGY) && st->has_dyn_topology)
+         ? st->topology : pipe->topology;
+      unsigned ndw = tu_a5xx_hw_emit_draw(tmp, topo,
+                                          vertexCount, instanceCount, firstVertex, firstInstance);
+      if (pipe->gfx_hw_prog.has_tess) {
+         st->gmem_has_gs = true;
+         uint32_t ptype = (pipe->gfx_hw_prog.tess_mode == IR3_TESS_QUADS) ? 0u :
+                          (pipe->gfx_hw_prog.tess_mode == IR3_TESS_TRIANGLES) ? 1u : 2u;
+         tu_a5xx_hw_set_draw_tess_enable(tmp, ndw, pipe->gfx_hw_prog.has_gs,
+                                         ptype, pipe->gfx_hw_prog.tess_patch_control_points);
+      } else if (pipe->gfx_hw_prog.has_gs) {
+         st->gmem_has_gs = true;
+         tu_a5xx_hw_set_draw_gs_enable(tmp, ndw);
+      }
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    }
-   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   st->cur_view_index = 0;
 }
 
 
@@ -9220,27 +9465,44 @@ tu_a5xx_CmdDrawIndirectByteCountEXT(VkCommandBuffer commandBuffer,
    struct tu_a5xx_pipeline *pipe = st->gfx_pipeline;
    uint32_t tmp[256];
 
-   tu_a5xx_emit_draw_state(cmd, st, pipe);
-   tu_a5xx_emit_vs_driver_params(&cmd->cs, pipe->vs_variant,
-                                 0, firstInstance, false);
+   uint32_t vmask = (st->rp && st->cur_subpass < st->rp->subpass_count)
+      ? st->rp->subpasses[st->cur_subpass].view_mask
+      : st->inherited_view_mask;
+   bool sec_defer_mv = (cmd->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY &&
+                        !st->fb && vmask != 0u);
+   uint32_t iter_mask = (vmask && !sec_defer_mv) ? vmask : 1u;
+   u_foreach_bit(view_idx, iter_mask) {
+      uint32_t cur_v = (vmask && !sec_defer_mv) ? view_idx : 0u;
+      if (vmask && !sec_defer_mv && st->rp && st->fb) {
+         st->cur_view_index = cur_v;
+         tu_a5xx_bind_subpass_mrts(cmd, st, st->rp, st->fb, st->cur_subpass, cur_v);
+      }
+      tu_a5xx_emit_draw_state(cmd, st, pipe);
+      tu_a5xx_emit_vs_driver_params(&cmd->cs, pipe->vs_variant,
+                                    0, firstInstance, false,
+                                    cur_v, sec_defer_mv ? st : NULL);
+      tu_a5xx_emit_fs_driver_params(&cmd->cs, pipe->fs_variant,
+                                    cur_v, sec_defer_mv ? st : NULL);
 
-   uint32_t topo = ((pipe->dyn_mask & TU_A5XX_DYN_PRIMITIVE_TOPOLOGY) && st->has_dyn_topology)
-      ? st->topology : pipe->topology;
-   unsigned ndw = tu_a5xx_hw_emit_draw_auto(tmp, topo, instanceCount,
-                                            firstInstance,
-                                            cbuf->vk.device_address + counterBufferOffset,
-                                            counterOffset, vertexStride);
-   if (pipe->gfx_hw_prog.has_tess) {
-      st->gmem_has_gs = true;
-      uint32_t ptype = (pipe->gfx_hw_prog.tess_mode == IR3_TESS_QUADS) ? 0u :
-                       (pipe->gfx_hw_prog.tess_mode == IR3_TESS_TRIANGLES) ? 1u : 2u;
-      tu_a5xx_hw_set_draw_tess_enable(tmp, ndw, pipe->gfx_hw_prog.has_gs,
-                                      ptype, pipe->gfx_hw_prog.tess_patch_control_points);
-   } else if (pipe->gfx_hw_prog.has_gs) {
-      st->gmem_has_gs = true;
-      tu_a5xx_hw_set_draw_gs_enable(tmp, ndw);
+      uint32_t topo = ((pipe->dyn_mask & TU_A5XX_DYN_PRIMITIVE_TOPOLOGY) && st->has_dyn_topology)
+         ? st->topology : pipe->topology;
+      unsigned ndw = tu_a5xx_hw_emit_draw_auto(tmp, topo, instanceCount,
+                                               firstInstance,
+                                               cbuf->vk.device_address + counterBufferOffset,
+                                               counterOffset, vertexStride);
+      if (pipe->gfx_hw_prog.has_tess) {
+         st->gmem_has_gs = true;
+         uint32_t ptype = (pipe->gfx_hw_prog.tess_mode == IR3_TESS_QUADS) ? 0u :
+                          (pipe->gfx_hw_prog.tess_mode == IR3_TESS_TRIANGLES) ? 1u : 2u;
+         tu_a5xx_hw_set_draw_tess_enable(tmp, ndw, pipe->gfx_hw_prog.has_gs,
+                                         ptype, pipe->gfx_hw_prog.tess_patch_control_points);
+      } else if (pipe->gfx_hw_prog.has_gs) {
+         st->gmem_has_gs = true;
+         tu_a5xx_hw_set_draw_gs_enable(tmp, ndw);
+      }
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    }
-   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   st->cur_view_index = 0;
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -9526,10 +9788,6 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
    struct tu_a5xx_pipeline *pipe = st->gfx_pipeline;
    uint32_t tmp[256];
 
-   tu_a5xx_emit_draw_state(cmd, st, pipe);
-   tu_a5xx_emit_vs_driver_params(&cmd->cs, pipe->vs_variant,
-                                 (uint32_t)vertexOffset, firstInstance, true);
-
    bool is_u16 = (st->idx_type == VK_INDEX_TYPE_UINT16);
    uint32_t elem_sz = is_u16 ? 2u : 4u;
    uint64_t idx_iova = st->idx_buf_iova + (uint64_t)firstIndex * elem_sz;
@@ -9540,21 +9798,43 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
       ? st->primitive_restart_enable : pipe->gfx_hw_prog.primitive_restart;
    uint32_t topo = ((pipe->dyn_mask & TU_A5XX_DYN_PRIMITIVE_TOPOLOGY) && st->has_dyn_topology)
       ? st->topology : pipe->topology;
-   unsigned ndw = tu_a5xx_hw_emit_draw_indexed(
-      tmp, topo,
-      indexCount, instanceCount, vertexOffset, firstInstance,
-      idx_iova, max_indices, is_u16, prim_restart);
-   if (pipe->gfx_hw_prog.has_tess) {
-      st->gmem_has_gs = true;
-      uint32_t ptype = (pipe->gfx_hw_prog.tess_mode == IR3_TESS_QUADS) ? 0u :
-                       (pipe->gfx_hw_prog.tess_mode == IR3_TESS_TRIANGLES) ? 1u : 2u;
-      tu_a5xx_hw_set_draw_tess_enable(tmp, ndw, pipe->gfx_hw_prog.has_gs,
-                                      ptype, pipe->gfx_hw_prog.tess_patch_control_points);
-   } else if (pipe->gfx_hw_prog.has_gs) {
-      st->gmem_has_gs = true;
-      tu_a5xx_hw_set_draw_gs_enable(tmp, ndw);
+
+   uint32_t vmask = (st->rp && st->cur_subpass < st->rp->subpass_count)
+      ? st->rp->subpasses[st->cur_subpass].view_mask
+      : st->inherited_view_mask;
+   bool sec_defer_mv = (cmd->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY &&
+                        !st->fb && vmask != 0u);
+   uint32_t iter_mask = (vmask && !sec_defer_mv) ? vmask : 1u;
+   u_foreach_bit(view_idx, iter_mask) {
+      uint32_t cur_v = (vmask && !sec_defer_mv) ? view_idx : 0u;
+      if (vmask && !sec_defer_mv && st->rp && st->fb) {
+         st->cur_view_index = cur_v;
+         tu_a5xx_bind_subpass_mrts(cmd, st, st->rp, st->fb, st->cur_subpass, cur_v);
+      }
+      tu_a5xx_emit_draw_state(cmd, st, pipe);
+      tu_a5xx_emit_vs_driver_params(&cmd->cs, pipe->vs_variant,
+                                    (uint32_t)vertexOffset, firstInstance, true,
+                                    cur_v, sec_defer_mv ? st : NULL);
+      tu_a5xx_emit_fs_driver_params(&cmd->cs, pipe->fs_variant,
+                                    cur_v, sec_defer_mv ? st : NULL);
+
+      unsigned ndw = tu_a5xx_hw_emit_draw_indexed(
+         tmp, topo,
+         indexCount, instanceCount, vertexOffset, firstInstance,
+         idx_iova, max_indices, is_u16, prim_restart);
+      if (pipe->gfx_hw_prog.has_tess) {
+         st->gmem_has_gs = true;
+         uint32_t ptype = (pipe->gfx_hw_prog.tess_mode == IR3_TESS_QUADS) ? 0u :
+                          (pipe->gfx_hw_prog.tess_mode == IR3_TESS_TRIANGLES) ? 1u : 2u;
+         tu_a5xx_hw_set_draw_tess_enable(tmp, ndw, pipe->gfx_hw_prog.has_gs,
+                                         ptype, pipe->gfx_hw_prog.tess_patch_control_points);
+      } else if (pipe->gfx_hw_prog.has_gs) {
+         st->gmem_has_gs = true;
+         tu_a5xx_hw_set_draw_gs_enable(tmp, ndw);
+      }
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    }
-   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   st->cur_view_index = 0;
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -9572,48 +9852,72 @@ tu_a5xx_CmdDrawIndirect(VkCommandBuffer commandBuffer,
    struct tu_a5xx_pipeline *pipe = st->gfx_pipeline;
    uint32_t tmp[256];
 
-   tu_a5xx_emit_draw_state(cmd, st, pipe);
+   uint32_t vmask = (st->rp && st->cur_subpass < st->rp->subpass_count)
+      ? st->rp->subpasses[st->cur_subpass].view_mask
+      : st->inherited_view_mask;
+   bool sec_defer_mv = (cmd->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY &&
+                        !st->fb && vmask != 0u);
+   uint32_t iter_mask = (vmask && !sec_defer_mv) ? vmask : 1u;
+   u_foreach_bit(view_idx, iter_mask) {
+      uint32_t cur_v = (vmask && !sec_defer_mv) ? view_idx : 0u;
+      if (vmask && !sec_defer_mv && st->rp && st->fb) {
+         st->cur_view_index = cur_v;
+         tu_a5xx_bind_subpass_mrts(cmd, st, st->rp, st->fb, st->cur_subpass, cur_v);
+      }
+      tu_a5xx_emit_draw_state(cmd, st, pipe);
+      tu_a5xx_emit_fs_driver_params(&cmd->cs, pipe->fs_variant,
+                                    cur_v, sec_defer_mv ? st : NULL);
 
-   for (uint32_t i = 0; i < drawCount; i++) {
-      uint64_t iova = buf->vk.device_address + offset + (uint64_t)i * stride;
-      if (pipe->vs_variant && ir3_const_state(pipe->vs_variant)->num_driver_params > 0) {
-         const struct ir3_const_state *cs_info = ir3_const_state(pipe->vs_variant);
-         uint32_t dp_off =
-            cs_info->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4 * 4;
-         uint64_t scratch = cmd->device->global_bo->iova + 2048 +
-                            (uint64_t)(st->indirect_seq++ & 15u) * 128u;
-         uint32_t cp_buf[8];
-         unsigned cndw = tu_a5xx_hw_emit_mem_write(cp_buf, scratch + 0, i, 1);
-         tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
-         cndw = tu_a5xx_hw_emit_mem_to_mem(cp_buf, scratch + 4, iova + 8);
-         tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
-         cndw = tu_a5xx_hw_emit_mem_to_mem(cp_buf, scratch + 8, iova + 12);
-         tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
-         cndw = tu_a5xx_hw_emit_mem_write(cp_buf, scratch + 12, 0, 1);
-         tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
-         cndw = tu_a5xx_hw_emit_cache_flush_ts(
-            cp_buf, cmd->device->global_bo->iova, 0);
-         tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
-         uint32_t dp_buf[8];
-         unsigned dndw = tu_a5xx_hw_emit_const_bo(
-            dp_buf, 0, dp_off / 4, 1, scratch);
-         tu_a5xx_emit_dwords(&cmd->cs, dp_buf, dndw);
+      for (uint32_t i = 0; i < drawCount; i++) {
+         uint64_t iova = buf->vk.device_address + offset + (uint64_t)i * stride;
+         if (pipe->vs_variant && ir3_const_state(pipe->vs_variant)->num_driver_params > 0) {
+            const struct ir3_const_state *cs_info = ir3_const_state(pipe->vs_variant);
+            uint32_t dp_off =
+               cs_info->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4 * 4;
+            uint64_t scratch = cmd->device->global_bo->iova + 2048 +
+                               (uint64_t)(st->indirect_seq++ & 15u) * 128u;
+            uint32_t cp_buf[8];
+            unsigned cndw = tu_a5xx_hw_emit_mem_write(cp_buf, scratch + 0, i, 1);
+            tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
+            cndw = tu_a5xx_hw_emit_mem_to_mem(cp_buf, scratch + 4, iova + 8);
+            tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
+            cndw = tu_a5xx_hw_emit_mem_to_mem(cp_buf, scratch + 8, iova + 12);
+            tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
+            cndw = tu_a5xx_hw_emit_mem_write(cp_buf, scratch + 12, 0, 1);
+            tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
+            cndw = tu_a5xx_hw_emit_cache_flush_ts(
+               cp_buf, cmd->device->global_bo->iova, 0);
+            tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
+            uint32_t dp_buf[8];
+            unsigned dndw = tu_a5xx_hw_emit_const_bo(
+               dp_buf, 0, dp_off / 4, 1, scratch);
+            tu_a5xx_emit_dwords(&cmd->cs, dp_buf, dndw);
+            if (cs_info->num_driver_params > 4u) {
+               uint32_t dp2[4] = { 0u, cur_v, 0u, 0u };
+               uint32_t dp2_buf[4 + 4];
+               unsigned d2ndw = tu_a5xx_hw_emit_gfx_consts(dp2_buf, false, dp_off + 4u, 4u, dp2);
+               if (sec_defer_mv)
+                  tu_a5xx_record_mv_patch(st, tu_a5xx_cs_cur_dw(&cmd->cs) + 4u + 1u);
+               tu_a5xx_emit_dwords(&cmd->cs, dp2_buf, d2ndw);
+            }
+         }
+         uint32_t topo = ((pipe->dyn_mask & TU_A5XX_DYN_PRIMITIVE_TOPOLOGY) && st->has_dyn_topology)
+            ? st->topology : pipe->topology;
+         unsigned ndw = tu_a5xx_hw_emit_draw_indirect(tmp, topo, iova);
+         if (pipe->gfx_hw_prog.has_tess) {
+            st->gmem_has_gs = true;
+            uint32_t ptype = (pipe->gfx_hw_prog.tess_mode == IR3_TESS_QUADS) ? 0u :
+                             (pipe->gfx_hw_prog.tess_mode == IR3_TESS_TRIANGLES) ? 1u : 2u;
+            tu_a5xx_hw_set_draw_tess_enable(tmp, ndw, pipe->gfx_hw_prog.has_gs,
+                                            ptype, pipe->gfx_hw_prog.tess_patch_control_points);
+         } else if (pipe->gfx_hw_prog.has_gs) {
+            st->gmem_has_gs = true;
+            tu_a5xx_hw_set_draw_gs_enable(tmp, ndw);
+         }
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       }
-      uint32_t topo = ((pipe->dyn_mask & TU_A5XX_DYN_PRIMITIVE_TOPOLOGY) && st->has_dyn_topology)
-         ? st->topology : pipe->topology;
-      unsigned ndw = tu_a5xx_hw_emit_draw_indirect(tmp, topo, iova);
-      if (pipe->gfx_hw_prog.has_tess) {
-         st->gmem_has_gs = true;
-         uint32_t ptype = (pipe->gfx_hw_prog.tess_mode == IR3_TESS_QUADS) ? 0u :
-                          (pipe->gfx_hw_prog.tess_mode == IR3_TESS_TRIANGLES) ? 1u : 2u;
-         tu_a5xx_hw_set_draw_tess_enable(tmp, ndw, pipe->gfx_hw_prog.has_gs,
-                                         ptype, pipe->gfx_hw_prog.tess_patch_control_points);
-      } else if (pipe->gfx_hw_prog.has_gs) {
-         st->gmem_has_gs = true;
-         tu_a5xx_hw_set_draw_gs_enable(tmp, ndw);
-      }
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    }
+   st->cur_view_index = 0;
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -9631,55 +9935,80 @@ tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
    struct tu_a5xx_pipeline *pipe = st->gfx_pipeline;
    uint32_t tmp[256];
 
-   tu_a5xx_emit_draw_state(cmd, st, pipe);
-
    bool is_u16 = (st->idx_type == VK_INDEX_TYPE_UINT16);
    uint32_t elem_sz = is_u16 ? 2u : 4u;
    uint32_t max_indices = (uint32_t)(st->idx_buf_size / elem_sz);
-   for (uint32_t i = 0; i < drawCount; i++) {
-      uint64_t iova = buf->vk.device_address + offset + (uint64_t)i * stride;
-      if (pipe->vs_variant && ir3_const_state(pipe->vs_variant)->num_driver_params > 0) {
-         const struct ir3_const_state *cs_info = ir3_const_state(pipe->vs_variant);
-         uint32_t dp_off =
-            cs_info->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4 * 4;
-         uint64_t scratch = cmd->device->global_bo->iova + 2048 +
-                            (uint64_t)(st->indirect_seq++ & 15u) * 128u;
-         uint32_t cp_buf[8];
-         unsigned cndw = tu_a5xx_hw_emit_mem_write(cp_buf, scratch + 0, i, 1);
-         tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
-         cndw = tu_a5xx_hw_emit_mem_to_mem(cp_buf, scratch + 4, iova + 12);
-         tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
-         cndw = tu_a5xx_hw_emit_mem_to_mem(cp_buf, scratch + 8, iova + 16);
-         tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
-         cndw = tu_a5xx_hw_emit_mem_write(cp_buf, scratch + 12, 0, 1);
-         tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
-         cndw = tu_a5xx_hw_emit_cache_flush_ts(
-            cp_buf, cmd->device->global_bo->iova, 0);
-         tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
-         uint32_t dp_buf[8];
-         unsigned dndw = tu_a5xx_hw_emit_const_bo(
-            dp_buf, 0, dp_off / 4, 1, scratch);
-         tu_a5xx_emit_dwords(&cmd->cs, dp_buf, dndw);
+
+   uint32_t vmask = (st->rp && st->cur_subpass < st->rp->subpass_count)
+      ? st->rp->subpasses[st->cur_subpass].view_mask
+      : st->inherited_view_mask;
+   bool sec_defer_mv = (cmd->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY &&
+                        !st->fb && vmask != 0u);
+   uint32_t iter_mask = (vmask && !sec_defer_mv) ? vmask : 1u;
+   u_foreach_bit(view_idx, iter_mask) {
+      uint32_t cur_v = (vmask && !sec_defer_mv) ? view_idx : 0u;
+      if (vmask && !sec_defer_mv && st->rp && st->fb) {
+         st->cur_view_index = cur_v;
+         tu_a5xx_bind_subpass_mrts(cmd, st, st->rp, st->fb, st->cur_subpass, cur_v);
       }
-      bool prim_restart = ((pipe->dyn_mask & TU_A5XX_DYN_PRIMITIVE_RESTART) && st->has_dyn_primitive_restart)
-         ? st->primitive_restart_enable : pipe->gfx_hw_prog.primitive_restart;
-      uint32_t topo = ((pipe->dyn_mask & TU_A5XX_DYN_PRIMITIVE_TOPOLOGY) && st->has_dyn_topology)
-         ? st->topology : pipe->topology;
-      unsigned ndw = tu_a5xx_hw_emit_draw_indexed_indirect(
-         tmp, topo,
-         st->idx_buf_iova, max_indices, is_u16, prim_restart, iova);
-      if (pipe->gfx_hw_prog.has_tess) {
-         st->gmem_has_gs = true;
-         uint32_t ptype = (pipe->gfx_hw_prog.tess_mode == IR3_TESS_QUADS) ? 0u :
-                          (pipe->gfx_hw_prog.tess_mode == IR3_TESS_TRIANGLES) ? 1u : 2u;
-         tu_a5xx_hw_set_draw_tess_enable(tmp, ndw, pipe->gfx_hw_prog.has_gs,
-                                         ptype, pipe->gfx_hw_prog.tess_patch_control_points);
-      } else if (pipe->gfx_hw_prog.has_gs) {
-         st->gmem_has_gs = true;
-         tu_a5xx_hw_set_draw_gs_enable(tmp, ndw);
+      tu_a5xx_emit_draw_state(cmd, st, pipe);
+      tu_a5xx_emit_fs_driver_params(&cmd->cs, pipe->fs_variant,
+                                    cur_v, sec_defer_mv ? st : NULL);
+
+      for (uint32_t i = 0; i < drawCount; i++) {
+         uint64_t iova = buf->vk.device_address + offset + (uint64_t)i * stride;
+         if (pipe->vs_variant && ir3_const_state(pipe->vs_variant)->num_driver_params > 0) {
+            const struct ir3_const_state *cs_info = ir3_const_state(pipe->vs_variant);
+            uint32_t dp_off =
+               cs_info->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4 * 4;
+            uint64_t scratch = cmd->device->global_bo->iova + 2048 +
+                               (uint64_t)(st->indirect_seq++ & 15u) * 128u;
+            uint32_t cp_buf[8];
+            unsigned cndw = tu_a5xx_hw_emit_mem_write(cp_buf, scratch + 0, i, 1);
+            tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
+            cndw = tu_a5xx_hw_emit_mem_to_mem(cp_buf, scratch + 4, iova + 12);
+            tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
+            cndw = tu_a5xx_hw_emit_mem_to_mem(cp_buf, scratch + 8, iova + 16);
+            tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
+            cndw = tu_a5xx_hw_emit_mem_write(cp_buf, scratch + 12, 0, 1);
+            tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
+            cndw = tu_a5xx_hw_emit_cache_flush_ts(
+               cp_buf, cmd->device->global_bo->iova, 0);
+            tu_a5xx_emit_dwords(&cmd->cs, cp_buf, cndw);
+            uint32_t dp_buf[8];
+            unsigned dndw = tu_a5xx_hw_emit_const_bo(
+               dp_buf, 0, dp_off / 4, 1, scratch);
+            tu_a5xx_emit_dwords(&cmd->cs, dp_buf, dndw);
+            if (cs_info->num_driver_params > 4u) {
+               uint32_t dp2[4] = { ~0u, cur_v, 0u, 0u };
+               uint32_t dp2_buf[4 + 4];
+               unsigned d2ndw = tu_a5xx_hw_emit_gfx_consts(dp2_buf, false, dp_off + 4u, 4u, dp2);
+               if (sec_defer_mv)
+                  tu_a5xx_record_mv_patch(st, tu_a5xx_cs_cur_dw(&cmd->cs) + 4u + 1u);
+               tu_a5xx_emit_dwords(&cmd->cs, dp2_buf, d2ndw);
+            }
+         }
+         bool prim_restart = ((pipe->dyn_mask & TU_A5XX_DYN_PRIMITIVE_RESTART) && st->has_dyn_primitive_restart)
+            ? st->primitive_restart_enable : pipe->gfx_hw_prog.primitive_restart;
+         uint32_t topo = ((pipe->dyn_mask & TU_A5XX_DYN_PRIMITIVE_TOPOLOGY) && st->has_dyn_topology)
+            ? st->topology : pipe->topology;
+         unsigned ndw = tu_a5xx_hw_emit_draw_indexed_indirect(
+            tmp, topo,
+            st->idx_buf_iova, max_indices, is_u16, prim_restart, iova);
+         if (pipe->gfx_hw_prog.has_tess) {
+            st->gmem_has_gs = true;
+            uint32_t ptype = (pipe->gfx_hw_prog.tess_mode == IR3_TESS_QUADS) ? 0u :
+                             (pipe->gfx_hw_prog.tess_mode == IR3_TESS_TRIANGLES) ? 1u : 2u;
+            tu_a5xx_hw_set_draw_tess_enable(tmp, ndw, pipe->gfx_hw_prog.has_gs,
+                                            ptype, pipe->gfx_hw_prog.tess_patch_control_points);
+         } else if (pipe->gfx_hw_prog.has_gs) {
+            st->gmem_has_gs = true;
+            tu_a5xx_hw_set_draw_gs_enable(tmp, ndw);
+         }
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       }
-      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    }
+   st->cur_view_index = 0;
 }
 
 static uint64_t
@@ -9711,7 +10040,9 @@ tu_a5xx_emit_indirect_draw_one(struct tu_cmd_buffer *cmd,
                                bool is_u16,
                                uint64_t count_iova,
                                uint32_t draw_idx,
-                               uint64_t cond_iova)
+                               uint64_t cond_iova,
+                               uint32_t view_idx = 0u,
+                               struct tu_a5xx_cmd_state *patch_st = NULL)
 {
    uint32_t seq = st->indirect_seq++;
    uint64_t draw_iova = iova;
@@ -9741,12 +10072,18 @@ tu_a5xx_emit_indirect_draw_one(struct tu_cmd_buffer *cmd,
          cs_info->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4 * 4;
       uint64_t scratch = cmd->device->global_bo->iova + 2048 +
                          (uint64_t)(seq & 15u) * 128u;
-      bndw += tu_a5xx_hw_emit_mem_write(body + bndw, scratch + 0, 0, 1);
+      bndw += tu_a5xx_hw_emit_mem_write(body + bndw, scratch + 0, draw_idx, 1);
       bndw += tu_a5xx_hw_emit_mem_to_mem(body + bndw, scratch + 4, draw_iova + (indexed ? 12u : 8u));
       bndw += tu_a5xx_hw_emit_mem_to_mem(body + bndw, scratch + 8, draw_iova + (indexed ? 16u : 12u));
       bndw += tu_a5xx_hw_emit_mem_write(body + bndw, scratch + 12, 0, 1);
       bndw += tu_a5xx_hw_emit_cache_flush_ts(body + bndw, cmd->device->global_bo->iova, 0);
       bndw += tu_a5xx_hw_emit_const_bo(body + bndw, 0, dp_off / 4, 1, scratch);
+      if (cs_info->num_driver_params > 4u) {
+         uint32_t dp2[4] = { indexed ? ~0u : 0u, view_idx, 0u, 0u };
+         if (patch_st)
+            tu_a5xx_record_mv_patch(patch_st, tu_a5xx_cs_cur_dw(&cmd->cs) + bndw + 4u + 1u);
+         bndw += tu_a5xx_hw_emit_gfx_consts(body + bndw, false, dp_off + 4u, 4u, dp2);
+      }
    }
    uint32_t topo = ((pipe->dyn_mask & TU_A5XX_DYN_PRIMITIVE_TOPOLOGY) && st->has_dyn_topology)
       ? st->topology : pipe->topology;
@@ -9784,12 +10121,29 @@ tu_a5xx_CmdDrawIndirectCount(VkCommandBuffer commandBuffer,
       return;
    struct tu_a5xx_pipeline *pipe = st->gfx_pipeline;
    uint64_t count_iova = cbuf->vk.device_address + countBufferOffset;
-   tu_a5xx_emit_draw_state(cmd, st, pipe);
-   for (uint32_t i = 0; i < maxDrawCount; i++) {
-      uint64_t iova = buf->vk.device_address + offset + (uint64_t)i * stride;
-      tu_a5xx_emit_indirect_draw_one(cmd, st, pipe, iova, false, 0, false,
-                                     count_iova, i, cond_iova);
+   uint32_t vmask = (st->rp && st->cur_subpass < st->rp->subpass_count)
+      ? st->rp->subpasses[st->cur_subpass].view_mask
+      : st->inherited_view_mask;
+   bool sec_defer_mv = (cmd->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY &&
+                        !st->fb && vmask != 0u);
+   uint32_t iter_mask = (vmask && !sec_defer_mv) ? vmask : 1u;
+   u_foreach_bit(view_idx, iter_mask) {
+      uint32_t cur_v = (vmask && !sec_defer_mv) ? view_idx : 0u;
+      if (vmask && !sec_defer_mv && st->rp && st->fb) {
+         st->cur_view_index = cur_v;
+         tu_a5xx_bind_subpass_mrts(cmd, st, st->rp, st->fb, st->cur_subpass, cur_v);
+      }
+      tu_a5xx_emit_draw_state(cmd, st, pipe);
+      tu_a5xx_emit_fs_driver_params(&cmd->cs, pipe->fs_variant,
+                                    cur_v, sec_defer_mv ? st : NULL);
+      for (uint32_t i = 0; i < maxDrawCount; i++) {
+         uint64_t iova = buf->vk.device_address + offset + (uint64_t)i * stride;
+         tu_a5xx_emit_indirect_draw_one(cmd, st, pipe, iova, false, 0, false,
+                                        count_iova, i, cond_iova,
+                                        cur_v, sec_defer_mv ? st : NULL);
+      }
    }
+   st->cur_view_index = 0;
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -9815,12 +10169,29 @@ tu_a5xx_CmdDrawIndexedIndirectCount(VkCommandBuffer commandBuffer,
    bool is_u16 = (st->idx_type == VK_INDEX_TYPE_UINT16);
    uint32_t elem_sz = is_u16 ? 2u : 4u;
    uint32_t max_indices = (uint32_t)(st->idx_buf_size / elem_sz);
-   tu_a5xx_emit_draw_state(cmd, st, pipe);
-   for (uint32_t i = 0; i < maxDrawCount; i++) {
-      uint64_t iova = buf->vk.device_address + offset + (uint64_t)i * stride;
-      tu_a5xx_emit_indirect_draw_one(cmd, st, pipe, iova, true, max_indices, is_u16,
-                                     count_iova, i, cond_iova);
+   uint32_t vmask = (st->rp && st->cur_subpass < st->rp->subpass_count)
+      ? st->rp->subpasses[st->cur_subpass].view_mask
+      : st->inherited_view_mask;
+   bool sec_defer_mv = (cmd->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY &&
+                        !st->fb && vmask != 0u);
+   uint32_t iter_mask = (vmask && !sec_defer_mv) ? vmask : 1u;
+   u_foreach_bit(view_idx, iter_mask) {
+      uint32_t cur_v = (vmask && !sec_defer_mv) ? view_idx : 0u;
+      if (vmask && !sec_defer_mv && st->rp && st->fb) {
+         st->cur_view_index = cur_v;
+         tu_a5xx_bind_subpass_mrts(cmd, st, st->rp, st->fb, st->cur_subpass, cur_v);
+      }
+      tu_a5xx_emit_draw_state(cmd, st, pipe);
+      tu_a5xx_emit_fs_driver_params(&cmd->cs, pipe->fs_variant,
+                                    cur_v, sec_defer_mv ? st : NULL);
+      for (uint32_t i = 0; i < maxDrawCount; i++) {
+         uint64_t iova = buf->vk.device_address + offset + (uint64_t)i * stride;
+         tu_a5xx_emit_indirect_draw_one(cmd, st, pipe, iova, true, max_indices, is_u16,
+                                        count_iova, i, cond_iova,
+                                        cur_v, sec_defer_mv ? st : NULL);
+      }
    }
+   st->cur_view_index = 0;
 }
 
 /* -------------------------------------------------------------------------

@@ -1909,11 +1909,15 @@ ir3_get_driver_param_info(const nir_shader *shader,
        * Placed at dword 5 (view_index) to avoid being overwritten by
        * CP_DRAW_INDIRECT_MULTI which zeroes dwords 0-3 at DST_OFF.
        */
-      if (key && key->sw_multiview &&
-          (shader->info.stage == MESA_SHADER_VERTEX ||
-           shader->info.stage == MESA_SHADER_TESS_EVAL)) {
-         param_info->offset = IR3_DP_VS(view_index);
-         break;
+      if (key && key->sw_multiview) {
+         if (shader->info.stage == MESA_SHADER_VERTEX ||
+             shader->info.stage == MESA_SHADER_TESS_EVAL) {
+            param_info->offset = IR3_DP_VS(view_index);
+            break;
+         } else if (shader->info.stage == MESA_SHADER_FRAGMENT) {
+            param_info->offset = IR3_DP_FS(view_index);
+            break;
+         }
       }
       return false;
    default:
