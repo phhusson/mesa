@@ -852,10 +852,14 @@ tu_a5xx_hw_emit_color_rt0(uint32_t *out, uint32_t rb_fmt,
    uint32_t *p = out;
    if (rb_fmt == RB5_NONE) {
       emit_pkt4(&p, REG_A5XX_RB_MRT_BUF_INFO(0), 5);
-      *p++ = A5XX_RB_MRT_BUF_INFO_COLOR_FORMAT(RB5_NONE);
+      *p++ = A5XX_RB_MRT_BUF_INFO_COLOR_FORMAT(RB5_R8G8B8A8_UNORM) |
+             A5XX_RB_MRT_BUF_INFO_COLOR_TILE_MODE(TILE5_LINEAR) |
+             A5XX_RB_MRT_BUF_INFO_COLOR_SWAP(WZYX);
       *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0;
       emit_pkt4(&p, REG_A5XX_SP_FS_MRT_REG(0), 1);
-      *p++ = A5XX_SP_FS_MRT_REG_COLOR_FORMAT(RB5_NONE);
+      *p++ = A5XX_SP_FS_MRT_REG_COLOR_FORMAT(RB5_R8G8B8A8_UNORM);
+      emit_pkt4(&p, REG_A5XX_RB_MRT_CONTROL(0), 1);
+      *p++ = 0;
       emit_pkt4(&p, REG_A5XX_RB_FS_OUTPUT_CNTL, 1);
       *p++ = A5XX_RB_FS_OUTPUT_CNTL_MRT(0);
       emit_pkt4(&p, REG_A5XX_RB_RENDER_COMPONENTS, 1);
@@ -888,10 +892,12 @@ tu_a5xx_hw_emit_mrt_slot(uint32_t *out, uint32_t idx, uint32_t rb_fmt,
    uint32_t *p = out;
    if (rb_fmt == RB5_NONE) {
       emit_pkt4(&p, REG_A5XX_RB_MRT_BUF_INFO(idx), 5);
-      *p++ = A5XX_RB_MRT_BUF_INFO_COLOR_FORMAT(RB5_NONE);
+      *p++ = A5XX_RB_MRT_BUF_INFO_COLOR_FORMAT(RB5_R8G8B8A8_UNORM) |
+             A5XX_RB_MRT_BUF_INFO_COLOR_TILE_MODE(TILE5_LINEAR) |
+             A5XX_RB_MRT_BUF_INFO_COLOR_SWAP(WZYX);
       *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0;
       emit_pkt4(&p, REG_A5XX_SP_FS_MRT_REG(idx), 1);
-      *p++ = A5XX_SP_FS_MRT_REG_COLOR_FORMAT(RB5_NONE);
+      *p++ = A5XX_SP_FS_MRT_REG_COLOR_FORMAT(RB5_R8G8B8A8_UNORM);
       emit_pkt4(&p, REG_A5XX_RB_MRT_FLAG_BUFFER(idx), 4);
       *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0;
       emit_pkt4(&p, REG_A5XX_RB_MRT_CONTROL(idx), 1);

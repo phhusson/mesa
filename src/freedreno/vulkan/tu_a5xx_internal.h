@@ -237,6 +237,9 @@ struct tu_a5xx_render_pass {
       int32_t color_att[8];
       int32_t resolve_att[8];
       int32_t depth_att;
+      int32_t depth_resolve_att;
+      VkResolveModeFlagBits depth_resolve_mode;
+      VkResolveModeFlagBits stencil_resolve_mode;
    } *subpasses;
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_render_pass, base,
@@ -530,6 +533,7 @@ struct tu_a5xx_device_state {
    struct tu_a5xx_cs_cache_entry s8_merge_cs;
    struct tu_a5xx_cs_cache_entry s8_cs;
    struct tu_a5xx_cs_cache_entry msaa_resolve_cs[TU_RESOLVE_MODE_COUNT][2];
+   struct tu_a5xx_cs_cache_entry ds_resolve_cs[3];
 
    struct tu_suballoc_bo dummy_fs_bo;
    bool dummy_fs_ready;
@@ -722,5 +726,13 @@ tu_a5xx_CmdClearDepthStencilImage(VkCommandBuffer commandBuffer,
                                   const VkClearDepthStencilValue *pDepthStencil,
                                   uint32_t rangeCount,
                                   const VkImageSubresourceRange *pRanges);
+
+bool tu_a5xx_emit_ds_resolve_region(struct tu_cmd_buffer *cmd,
+                                    const struct tu_a5xx_image_view *src_iv,
+                                    const struct tu_a5xx_image_view *dst_iv,
+                                    const VkRect2D *area,
+                                    uint32_t layers,
+                                    VkResolveModeFlagBits depth_mode,
+                                    VkResolveModeFlagBits stencil_mode);
 
 #endif /* TU_A5XX_INTERNAL_H */
