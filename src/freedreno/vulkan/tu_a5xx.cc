@@ -306,6 +306,11 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
    props->maxTessellationControlTotalOutputComponents = 4096;
    props->maxTessellationEvaluationInputComponents = 64;
    props->maxTessellationEvaluationOutputComponents = 64;
+   props->maxGeometryShaderInvocations = 32;
+   props->maxGeometryInputComponents = 64;
+   props->maxGeometryOutputComponents = 64;
+   props->maxGeometryOutputVertices = 256;
+   props->maxGeometryTotalOutputComponents = 1024;
    props->maxViewports = 1;
    props->maxViewportDimensions[0] = MAX_VIEWPORT_SIZE;
    props->maxViewportDimensions[1] = MAX_VIEWPORT_SIZE;
