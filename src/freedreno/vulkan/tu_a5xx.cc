@@ -109,6 +109,7 @@ tu_a5xx_get_features(struct tu_physical_device *pdevice,
    features->samplerAnisotropy = true;
    features->textureCompressionETC2 = true;
    features->textureCompressionASTC_LDR = true;
+   features->textureCompressionBC = true;
    features->occlusionQueryPrecise = false;
    features->vertexPipelineStoresAndAtomics = true;
    features->fragmentStoresAndAtomics = true;
@@ -234,15 +235,15 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
    props->maxPerStageDescriptorStorageImages = 8;
    props->maxPerStageDescriptorInputAttachments = 8;
    props->maxPerStageResources = 128;
-   props->maxDescriptorSetSamplers = 64;
-   props->maxDescriptorSetUniformBuffers = 64;
+   props->maxDescriptorSetSamplers = 96;
+   props->maxDescriptorSetUniformBuffers = 72;
    props->maxDescriptorSetUniformBuffersDynamic = 8;
    props->maxDescriptorSetStorageBuffers = 64;
    props->maxDescriptorSetStorageBuffersDynamic = 4;
-   props->maxDescriptorSetSampledImages = 64;
+   props->maxDescriptorSetSampledImages = 96;
    props->maxDescriptorSetStorageImages = 32;
    props->maxDescriptorSetInputAttachments = 8;
-   props->maxUpdateAfterBindDescriptorsInAllPools = 0;
+   props->maxUpdateAfterBindDescriptorsInAllPools = 500000;
    props->shaderUniformBufferArrayNonUniformIndexingNative = false;
    props->shaderSampledImageArrayNonUniformIndexingNative = false;
    props->shaderStorageBufferArrayNonUniformIndexingNative = false;
@@ -250,20 +251,20 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
    props->shaderInputAttachmentArrayNonUniformIndexingNative = false;
    props->robustBufferAccessUpdateAfterBind = false;
    props->quadDivergentImplicitLod = false;
-   props->maxPerStageDescriptorUpdateAfterBindSamplers = 16;
+   props->maxPerStageDescriptorUpdateAfterBindSamplers = 500000;
    props->maxPerStageDescriptorUpdateAfterBindUniformBuffers = 16;
-   props->maxPerStageDescriptorUpdateAfterBindStorageBuffers = TU_A5XX_MAX_SSBOS;
-   props->maxPerStageDescriptorUpdateAfterBindSampledImages = 16;
-   props->maxPerStageDescriptorUpdateAfterBindStorageImages = 8;
+   props->maxPerStageDescriptorUpdateAfterBindStorageBuffers = 500000;
+   props->maxPerStageDescriptorUpdateAfterBindSampledImages = 500000;
+   props->maxPerStageDescriptorUpdateAfterBindStorageImages = 500000;
    props->maxPerStageDescriptorUpdateAfterBindInputAttachments = 8;
-   props->maxPerStageUpdateAfterBindResources = 128;
-   props->maxDescriptorSetUpdateAfterBindSamplers = 64;
-   props->maxDescriptorSetUpdateAfterBindUniformBuffers = 64;
+   props->maxPerStageUpdateAfterBindResources = 500000;
+   props->maxDescriptorSetUpdateAfterBindSamplers = 500000;
+   props->maxDescriptorSetUpdateAfterBindUniformBuffers = 72;
    props->maxDescriptorSetUpdateAfterBindUniformBuffersDynamic = 8;
-   props->maxDescriptorSetUpdateAfterBindStorageBuffers = 64;
+   props->maxDescriptorSetUpdateAfterBindStorageBuffers = 500000;
    props->maxDescriptorSetUpdateAfterBindStorageBuffersDynamic = 4;
-   props->maxDescriptorSetUpdateAfterBindSampledImages = 64;
-   props->maxDescriptorSetUpdateAfterBindStorageImages = 32;
+   props->maxDescriptorSetUpdateAfterBindSampledImages = 500000;
+   props->maxDescriptorSetUpdateAfterBindStorageImages = 500000;
    props->maxDescriptorSetUpdateAfterBindInputAttachments = 8;
    props->maxVertexInputAttributes = 16;
    props->maxVertexInputBindings = 16;
@@ -367,6 +368,8 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
    props->subgroupSize = 32;
    props->subgroupSupportedStages = VK_SHADER_STAGE_COMPUTE_BIT;
    props->subgroupSupportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT;
+   props->maxMultiviewViewCount = 6;
+   props->maxMultiviewInstanceIndex = INT32_MAX;
 
    /* Vulkan 1.2 */
    props->driverID = VK_DRIVER_ID_MESA_TURNIP;
@@ -402,6 +405,9 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
    props->maxMemoryAllocationSize = 1ull << 30; /* 1 GiB */
    props->maxPerSetDescriptors = 1024;
    props->maxBufferSize = 1ull << 30;
+   props->maxInlineUniformTotalSize = 256;
+   props->robustStorageBufferAccessSizeAlignment = 4;
+   props->robustUniformBufferAccessSizeAlignment = 4;
 
    /* Driver info */
    props->driverID = VK_DRIVER_ID_MESA_TURNIP;
