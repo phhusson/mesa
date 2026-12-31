@@ -4638,9 +4638,11 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
             }
          }
       }
-      gp->pos_loc = l.max_loc;
-      if (gp->pos_regid != (63u << 2))
+      gp->pos_loc = 0xffu;
+      if (gp->pos_regid != (63u << 2)) {
+         gp->pos_loc = l.max_loc;
          ir3_link_add(&l, VARYING_SLOT_POS, gp->pos_regid, 0xf, l.max_loc);
+      }
       uint32_t psize_regid = vs ? ir3_find_output_regid(vs, VARYING_SLOT_PSIZ) : (63u << 2);
       gp->psize_loc = 0xffu;
       gp->writes_psize = vs ? vs->writes_psize : false;
@@ -4718,6 +4720,14 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          for (unsigned k = 0; k < 4; k++)
             gp->so_stride[k] = strmout->stride[k];
       }
+      /* A5xx hangs if the last geometry stage emits 0 VPC outputs
+       * (SP_PRIMITIVE_CNTL.VSOUT == 0 / STRIDE_IN_VPC == 0). Add a dummy
+       * 1-component output, matching A5xHwVertexShader::ProcessVsOutputSymbols. */
+      if (!hsv && !gsv && l.cnt == 0) {
+         ir3_link_add(&l, 0, 0, 0x1, l.max_loc);
+         if ((int32_t)gp->vs.max_reg < 0)
+            gp->vs.max_reg = 0;
+      }
       gp->vs_out_cnt = MIN2(l.cnt, 32u);
       gp->max_loc = l.max_loc;
       for (unsigned k = 0; k < gp->vs_out_cnt; k++) {
@@ -4793,9 +4803,11 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
             }
          }
          uint32_t ds_pos_regid = ir3_find_output_regid(dsv, VARYING_SLOT_POS);
-         gp->ds_pos_loc = l.max_loc;
-         if (ds_pos_regid != (63u << 2))
+         gp->ds_pos_loc = 0xffu;
+         if (ds_pos_regid != (63u << 2)) {
+            gp->ds_pos_loc = l.max_loc;
             ir3_link_add(&l, VARYING_SLOT_POS, ds_pos_regid, 0xf, l.max_loc);
+         }
          uint32_t ds_psize_regid = ir3_find_output_regid(dsv, VARYING_SLOT_PSIZ);
          gp->ds_psize_loc = 0xffu;
          gp->ds_writes_psize = dsv->writes_psize;
@@ -4857,6 +4869,11 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
                               (strmout->stride[3] > 0 ? (1u << 9) : 0u);
             for (unsigned k = 0; k < 4; k++)
                gp->so_stride[k] = strmout->stride[k];
+         }
+         if (!gsv && l.cnt == 0) {
+            ir3_link_add(&l, 0, 0, 0x1, l.max_loc);
+            if ((int32_t)gp->ds.max_reg < 0)
+               gp->ds.max_reg = 0;
          }
          gp->ds_out_cnt = MIN2(l.cnt, 32u);
          gp->ds_max_loc = l.max_loc;
@@ -5009,6 +5026,11 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
                               (strmout->stride[3] > 0 ? (1u << 9) : 0u);
             for (unsigned k = 0; k < 4; k++)
                gp->so_stride[k] = strmout->stride[k];
+         }
+         if (l.cnt == 0) {
+            ir3_link_add(&l, 0, 0, 0x1, l.max_loc);
+            if ((int32_t)gp->gs.max_reg < 0)
+               gp->gs.max_reg = 0;
          }
          gp->gs_out_cnt = MIN2(l.cnt, 32u);
          gp->gs_max_loc = l.max_loc;
