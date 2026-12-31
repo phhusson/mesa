@@ -308,6 +308,7 @@ struct tu_a5xx_pipeline {
    bool front_cw;
    float line_width;
    bool dyn_line_width;
+   bool dyn_depth_bias;
    bool depth_bias_enable;
    float depth_bias_constant;
    float depth_bias_clamp;

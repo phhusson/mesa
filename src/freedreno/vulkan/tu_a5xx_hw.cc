@@ -3928,6 +3928,8 @@ tu_a5xx_hw_emit_gmem_fini(uint32_t *out, uint32_t num_sp_cores, uint64_t ts_addr
 
    emit_pkt7(&p, CP_EVENT_WRITE, 1);
    *p++ = PC_CCU_INVALIDATE_COLOR;
+   emit_pkt7(&p, CP_EVENT_WRITE, 1);
+   *p++ = PC_CCU_INVALIDATE_DEPTH;
    emit_pkt4(&p, REG_A5XX_RB_CCU_CNTL, 1);
    *p++ = A5XX_RB_CCU_CNTL_COLOR_OFFSET(32u * num_sp_cores);
    return (unsigned)(p - out);

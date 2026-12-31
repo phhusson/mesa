@@ -1619,185 +1619,36 @@ tu_a5xx_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
                              uint32_t regionCount,
                              const VkBufferImageCopy *pRegions)
 {
-   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
-   VK_FROM_HANDLE(tu_buffer, src, srcBuffer);
-   VK_FROM_HANDLE(tu_a5xx_image, dst, dstImage);
-   uint32_t tmp[8];
-   if (dst->is_depth && !dst->depth_linear) {
-      dst->depth_linear = true;
-      if (dst->mip_levels > 1u && dst->samples <= 1u) {
-         uint32_t cpp_shift = dst->cpp ? (uint32_t)(ffs(dst->cpp) - 1) : 0u;
-         uint32_t pa_bytes = 64u << cpp_shift;
-         dst->pitch_align = cpp_shift;
-         uint32_t pitch0 = ALIGN_POT(dst->width * dst->cpp, pa_bytes);
-         uint64_t running = 0;
-         for (uint32_t l = 0; l < dst->mip_levels; l++) {
-            uint32_t lp = ALIGN_POT(MAX2(1u, pitch0 >> l), pa_bytes);
-            uint32_t lh = MAX2(1u, dst->height >> l);
-            if (l == dst->mip_levels - 1u)
-               lh = ALIGN_POT(lh, 32u);
-            dst->mip_offset[l] = running;
-            dst->mip_pitch[l] = lp;
-            dst->mip_slice_size[l] = lh * lp;
-            running += lh * lp;
-         }
-         dst->pitch = dst->mip_pitch[0];
-         dst->layer_size = ALIGN_POT(running, 4096u);
-         if (dst->format == VK_FORMAT_D32_SFLOAT_S8_UINT) {
-            uint32_t sp_bytes = 64u;
-            uint32_t spitch0 = ALIGN_POT(dst->width, sp_bytes);
-            uint32_t srun = 0;
-            dst->stencil_pitch_align = 0;
-            for (uint32_t l = 0; l < dst->mip_levels; l++) {
-               uint32_t lp = ALIGN_POT(MAX2(1u, spitch0 >> l), sp_bytes);
-               uint32_t lh = MAX2(1u, dst->height >> l);
-               if (l == dst->mip_levels - 1u)
-                  lh = ALIGN_POT(lh, 32u);
-               dst->stencil_mip_offset[l] = srun;
-               dst->stencil_mip_pitch[l] = lp;
-               srun += lh * lp;
-            }
-            dst->stencil_pitch = dst->stencil_mip_pitch[0];
-            dst->stencil_layer_size = ALIGN_POT(srun, 4096u);
-         } else if (dst->format == VK_FORMAT_S8_UINT) {
-            dst->stencil_pitch_align = dst->pitch_align;
-            dst->stencil_pitch = dst->pitch;
-            dst->stencil_layer_size = dst->layer_size;
-            for (uint32_t l = 0; l < dst->mip_levels; l++) {
-               dst->stencil_mip_offset[l] = dst->mip_offset[l];
-               dst->stencil_mip_pitch[l] = dst->mip_pitch[l];
-            }
-         }
-      }
-   }
-
+   if (regionCount == 0)
+      return;
+   VkBufferImageCopy2 stack_rgs[8];
+   VkBufferImageCopy2 *rgs = regionCount <= 8u
+      ? stack_rgs
+      : (VkBufferImageCopy2 *)malloc(regionCount * sizeof(*rgs));
+   if (!rgs)
+      return;
    for (uint32_t r = 0; r < regionCount; r++) {
-      const VkBufferImageCopy *rg = &pRegions[r];
-      uint32_t lvl = rg->imageSubresource.mipLevel;
-      if (lvl >= dst->mip_levels)
-         continue;
-      bool copy_stencil = (dst->format == VK_FORMAT_D32_SFLOAT_S8_UINT &&
-                           rg->imageSubresource.aspectMask == VK_IMAGE_ASPECT_STENCIL_BIT);
-      if (dst->format == VK_FORMAT_D24_UNORM_S8_UINT &&
-          rg->imageSubresource.aspectMask == VK_IMAGE_ASPECT_STENCIL_BIT) {
-         uint32_t row_len = rg->bufferRowLength ? rg->bufferRowLength : rg->imageExtent.width;
-         uint32_t img_h = rg->bufferImageHeight ? rg->bufferImageHeight : rg->imageExtent.height;
-         uint32_t src_slice = row_len * img_h;
-         uint32_t max_layers = (dst->array_layers > rg->imageSubresource.baseArrayLayer)
-            ? dst->array_layers - rg->imageSubresource.baseArrayLayer : 0u;
-         uint32_t layers = rg->imageSubresource.layerCount == VK_REMAINING_ARRAY_LAYERS
-            ? max_layers
-            : MIN2(rg->imageSubresource.layerCount ? rg->imageSubresource.layerCount : 1u, max_layers);
-         for (uint32_t layer = 0; layer < layers; layer++) {
-            tu_a5xx_copy_buf_to_d24s8_stencil(
-               cmd, src->vk.device_address + rg->bufferOffset + (uint64_t)layer * src_slice,
-               row_len, dst, lvl, rg->imageSubresource.baseArrayLayer + layer,
-               rg->imageOffset.x, rg->imageOffset.y,
-               rg->imageExtent.width, rg->imageExtent.height);
-         }
-         continue;
-      }
-      uint32_t dcpp = copy_stencil ? 1u : dst->cpp;
-      uint32_t dpitch = copy_stencil ? dst->stencil_mip_pitch[lvl] : dst->mip_pitch[lvl];
-      uint32_t row_len = rg->bufferRowLength ? rg->bufferRowLength : rg->imageExtent.width;
-      uint32_t img_h = rg->bufferImageHeight ? rg->bufferImageHeight : rg->imageExtent.height;
-      uint32_t row_len_blks = DIV_ROUND_UP(row_len, dst->block_w);
-      uint32_t img_h_blks = DIV_ROUND_UP(img_h, dst->block_h);
-      uint32_t src_pitch = row_len_blks * dcpp;
-      uint32_t src_slice = src_pitch * img_h_blks;
-      uint32_t row_bytes = DIV_ROUND_UP(rg->imageExtent.width, dst->block_w) * dcpp;
-      uint32_t y_cnt = DIV_ROUND_UP(rg->imageExtent.height, dst->block_h);
-      uint32_t y_off = rg->imageOffset.y / dst->block_h;
-      uint32_t x_off = rg->imageOffset.x / dst->block_w;
-      uint32_t max_layers = (dst->array_layers > rg->imageSubresource.baseArrayLayer)
-         ? dst->array_layers - rg->imageSubresource.baseArrayLayer : 0u;
-      uint32_t layers = rg->imageSubresource.layerCount == VK_REMAINING_ARRAY_LAYERS
-         ? max_layers
-         : MIN2(rg->imageSubresource.layerCount ? rg->imageSubresource.layerCount : 1u, max_layers);
-      uint32_t depths = rg->imageExtent.depth ? rg->imageExtent.depth : 1u;
-      for (uint32_t layer = 0; layer < layers; layer++) {
-         uint32_t al = rg->imageSubresource.baseArrayLayer + layer;
-         if (al >= dst->array_layers)
-            continue;
-         for (uint32_t z = 0; z < depths; z++) {
-            uint64_t da_base = copy_stencil
-               ? (dst->stencil_iova + dst->stencil_mip_offset[lvl] +
-                  (uint64_t)al * dst->stencil_layer_size)
-               : (dst->iova + dst->mip_offset[lvl] +
-                  (dst->is_3d ? (uint64_t)(rg->imageOffset.z + z) * dst->mip_slice_size[lvl]
-                              : (uint64_t)al * dst->layer_size));
-            uint64_t sa_base = src->vk.device_address + rg->bufferOffset +
-                               (uint64_t)(dst->is_3d ? z : layer) * src_slice;
-            uint32_t w = rg->imageExtent.width;
-            if ((!dst->is_depth || copy_stencil) && dst->block_w == 1 && dst->block_h == 1 &&
-                (dcpp == 1 || dcpp == 2 || dcpp == 4) &&
-                w > 0 && y_cnt > 0 &&
-                (sa_base & 63u) == 0 && (da_base & 63u) == 0 &&
-                (src_pitch & 63u) == 0 && (dpitch & 63u) == 0) {
-               uint32_t btmp[128];
-               unsigned bndw = tu_a5xx_hw_emit_blit_2d(
-                  btmp, cmd->device->physical_device->info->highest_bank_bit, cmd->device->physical_device->info->num_sp_cores,
-                  dcpp, 0u /* TILE5_LINEAR */, 0u /* TILE5_LINEAR */,
-                  sa_base, src_pitch, src_pitch * y_cnt,
-                  w, y_cnt, 0, 0,
-                  da_base, dpitch, copy_stencil ? dst->stencil_size : dst->size,
-                  x_off, y_off, w, y_cnt);
-               tu_a5xx_emit_dwords(&cmd->cs, btmp, bndw);
-               unsigned fndw = tu_a5xx_hw_emit_sysmem_fini(btmp, cmd->device->global_bo->iova);
-               tu_a5xx_emit_dwords(&cmd->cs, btmp, fndw);
-               continue;
-            }
-            if (row_bytes >= 256u && y_cnt > 0u &&
-                (sa_base & 3u) == 0u && (da_base & 3u) == 0u &&
-                (src_pitch & 3u) == 0u && (dpitch & 3u) == 0u &&
-                (row_bytes & 3u) == 0u &&
-                tu_a5xx_ensure_memcpy_cs(cmd->device)) {
-               uint32_t row_dw = row_bytes / 4u;
-               uint32_t ctmp[64];
-               unsigned cndw = tu_a5xx_hw_emit_sysmem_fini(ctmp, cmd->device->global_bo->iova);
-               tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
-               cndw = tu_a5xx_hw_emit_cs_program(ctmp, &tu_a5xx_dev_state(cmd->device)->memcpy_cs.prog);
-               tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
-               if (tu_a5xx_dev_state(cmd->device)->memcpy_cs.imm_sz_dw > 0) {
-                  uint32_t const_buf[3 + 64];
-                  unsigned indw = tu_a5xx_hw_emit_cs_consts(
-                     const_buf, tu_a5xx_dev_state(cmd->device)->memcpy_cs.imm_base_reg,
-                     tu_a5xx_dev_state(cmd->device)->memcpy_cs.imm_sz_dw, tu_a5xx_dev_state(cmd->device)->memcpy_cs.imm_values);
-                  tu_a5xx_emit_dwords(&cmd->cs, const_buf, indw);
-               }
-               uint32_t pc[4] = { row_dw, 0, 0, 0 };
-               cndw = tu_a5xx_hw_emit_cs_consts(ctmp, tu_a5xx_dev_state(cmd->device)->memcpy_cs.pc_reg, 4, pc);
-               tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
-               uint32_t groups = DIV_ROUND_UP(row_dw, 64u);
-               uint32_t ssizes[2] = { row_bytes, row_bytes };
-               for (uint32_t y = 0; y < y_cnt; y++) {
-                  uint64_t saddrs[2] = {
-                     sa_base + (uint64_t)y * src_pitch,
-                     da_base + (uint64_t)(y_off + y) * dpitch + (uint64_t)x_off * dcpp,
-                  };
-                  cndw = tu_a5xx_hw_emit_cs_ssbos(ctmp, 2, saddrs, ssizes);
-                  tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
-                  cndw = tu_a5xx_hw_emit_cs_dispatch(ctmp, tu_a5xx_dev_state(cmd->device)->memcpy_cs.prog.local_size, groups, 1, 1);
-                  tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
-               }
-               cndw = tu_a5xx_hw_emit_cache_flush_ts(ctmp, cmd->device->global_bo->iova, 0);
-               tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
-               continue;
-            }
-            for (uint32_t y = 0; y < y_cnt; y++) {
-               uint64_t soff = rg->bufferOffset +
-                               (uint64_t)(dst->is_3d ? z : layer) * src_slice +
-                               (uint64_t)y * src_pitch;
-               uint64_t da = da_base +
-                             (uint64_t)(y_off + y) * dpitch +
-                             (uint64_t)x_off * dcpp;
-               tu_a5xx_emit_copy_row(cmd, src, soff, da, row_bytes);
-            }
-         }
-      }
+      rgs[r] = (VkBufferImageCopy2){
+         .sType = VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2,
+         .bufferOffset = pRegions[r].bufferOffset,
+         .bufferRowLength = pRegions[r].bufferRowLength,
+         .bufferImageHeight = pRegions[r].bufferImageHeight,
+         .imageSubresource = pRegions[r].imageSubresource,
+         .imageOffset = pRegions[r].imageOffset,
+         .imageExtent = pRegions[r].imageExtent,
+      };
    }
-   unsigned ndw = tu_a5xx_hw_emit_wfi(tmp);
-   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   VkCopyBufferToImageInfo2 info = {
+      .sType = VK_STRUCTURE_TYPE_COPY_BUFFER_TO_IMAGE_INFO_2,
+      .srcBuffer = srcBuffer,
+      .dstImage = dstImage,
+      .dstImageLayout = dstImageLayout,
+      .regionCount = regionCount,
+      .pRegions = rgs,
+   };
+   tu_a5xx_CmdCopyBufferToImage2(commandBuffer, &info);
+   if (rgs != stack_rgs)
+      free(rgs);
 }
 
 
@@ -2273,9 +2124,37 @@ tu_a5xx_copy_buf_to_d24s8_stencil(struct tu_cmd_buffer *cmd,
    if (!tu_a5xx_ensure_s8_merge_cs(cmd->device))
       return;
 
-   uint32_t tmp[64];
+   uint32_t tmp[128];
    unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+
+   uint64_t dst_base = dst->iova + dst->mip_offset[lvl] +
+                       (uint64_t)layer * dst->layer_size;
+   uint32_t dst_pitch = dst->mip_pitch[lvl];
+   uint32_t mw = MAX2(1u, dst->width >> lvl);
+   uint32_t mh = MAX2(1u, dst->height >> lvl);
+   uint32_t dst_slice_sz = dst->mip_slice_size[lvl] ? dst->mip_slice_size[lvl] : dst->size;
+
+   uint64_t work_base = dst_base;
+   uint32_t work_pitch = dst_pitch;
+   uint32_t st_size = 0;
+   bool tiled = !dst->depth_linear;
+   if (tiled) {
+      work_pitch = ALIGN_POT(mw * 4u, 64u);
+      st_size = work_pitch * mh;
+      work_base = tu_a5xx_get_staging_iova(cmd->device, st_size);
+      if (!work_base)
+         return;
+      ndw = tu_a5xx_hw_emit_blit_2d(
+         tmp, cmd->device->physical_device->info->highest_bank_bit,
+         cmd->device->physical_device->info->num_sp_cores,
+         4u, 3u /* TILE5_3 */, 0u /* TILE5_LINEAR */,
+         dst_base, dst_pitch, dst_slice_sz, mw, mh, 0, 0,
+         work_base, work_pitch, st_size, 0, 0, mw, mh);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   }
 
    ndw = tu_a5xx_hw_emit_cs_program(tmp, &tu_a5xx_dev_state(cmd->device)->s8_merge_cs.prog);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
@@ -2287,14 +2166,11 @@ tu_a5xx_copy_buf_to_d24s8_stencil(struct tu_cmd_buffer *cmd,
       tu_a5xx_emit_dwords(&cmd->cs, const_buf, cndw);
    }
 
-   uint64_t dst_base = dst->iova + dst->mip_offset[lvl] +
-                       (uint64_t)layer * dst->layer_size;
-   uint32_t dst_pitch = dst->mip_pitch[lvl];
    uint32_t num_dw = w / 4u;
    for (uint32_t y = 0; y < h; y++) {
       uint64_t saddrs[2] = {
          src_iova + (uint64_t)y * src_pitch,
-         dst_base + (uint64_t)(dy + y) * dst_pitch + (uint64_t)dx * 4u,
+         work_base + (uint64_t)(dy + y) * work_pitch + (uint64_t)dx * 4u,
       };
       uint32_t ssizes[2] = { w, w * 4u };
       ndw = tu_a5xx_hw_emit_cs_ssbos(tmp, 2, saddrs, ssizes);
@@ -2305,8 +2181,141 @@ tu_a5xx_copy_buf_to_d24s8_stencil(struct tu_cmd_buffer *cmd,
    }
    ndw = tu_a5xx_hw_emit_cache_flush_ts(tmp, cmd->device->global_bo->iova, 0);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+
+   if (tiled) {
+      ndw = tu_a5xx_hw_emit_blit_2d(
+         tmp, cmd->device->physical_device->info->highest_bank_bit,
+         cmd->device->physical_device->info->num_sp_cores,
+         4u, 0u /* TILE5_LINEAR */, 3u /* TILE5_3 */,
+         work_base, work_pitch, st_size, mw, mh, 0, 0,
+         dst_base, dst_pitch, dst_slice_sz, 0, 0, mw, mh);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   }
    ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   struct tu_a5xx_cmd_state *st =
+      tu_a5xx_get_cmd_state(tu_cmd_buffer_to_handle(cmd), false);
+   if (st) {
+      st->cs_dirty = true;
+      st->gfx_dirty = true;
+   }
+}
+
+static void
+tu_a5xx_copy_buf_to_d24s8_depth(struct tu_cmd_buffer *cmd,
+                                struct tu_buffer *src_buf,
+                                uint64_t src_off, uint32_t src_pitch,
+                                const struct tu_a5xx_image *dst,
+                                uint32_t lvl, uint32_t layer,
+                                int32_t dx, int32_t dy, uint32_t w, uint32_t h)
+{
+   if (w == 0 || h == 0)
+      return;
+   if (!tu_a5xx_ensure_d24s8_mask_cs(cmd->device))
+      return;
+
+   uint32_t tmp[128];
+   unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+
+   uint64_t dst_base = dst->iova + dst->mip_offset[lvl] +
+                       (uint64_t)layer * dst->layer_size;
+   uint32_t dst_pitch = dst->mip_pitch[lvl];
+   uint32_t mw = MAX2(1u, dst->width >> lvl);
+   uint32_t mh = MAX2(1u, dst->height >> lvl);
+   uint32_t dst_slice_sz = dst->mip_slice_size[lvl] ? dst->mip_slice_size[lvl] : dst->size;
+
+   uint64_t work_base = dst_base;
+   uint32_t work_pitch = dst_pitch;
+   uint32_t st_size = 0;
+   bool tiled = !dst->depth_linear;
+   if (tiled) {
+      work_pitch = ALIGN_POT(mw * 4u, 64u);
+      st_size = work_pitch * mh;
+      work_base = tu_a5xx_get_staging_iova(cmd->device, st_size);
+      if (!work_base)
+         return;
+      ndw = tu_a5xx_hw_emit_blit_2d(
+         tmp, cmd->device->physical_device->info->highest_bank_bit,
+         cmd->device->physical_device->info->num_sp_cores,
+         4u, 3u /* TILE5_3 */, 0u /* TILE5_LINEAR */,
+         dst_base, dst_pitch, dst_slice_sz, mw, mh, 0, 0,
+         work_base, work_pitch, st_size, 0, 0, mw, mh);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   }
+
+   uint64_t src_iova = src_buf->vk.device_address + src_off;
+   uint32_t s_pitch = src_pitch;
+   if ((src_iova & 3u) != 0 || (s_pitch & 3u) != 0) {
+      uint32_t row_bytes = w * 4u;
+      uint32_t aligned_pitch = ALIGN_POT(row_bytes, 64u);
+      uint64_t src_stg = tu_a5xx_get_staging_iova(cmd->device, aligned_pitch * h);
+      if (!src_stg)
+         return;
+      for (uint32_t y = 0; y < h; y++) {
+         tu_a5xx_emit_copy_row(cmd, src_buf, src_off + (uint64_t)y * src_pitch,
+                               src_stg + (uint64_t)y * aligned_pitch, row_bytes);
+      }
+      ndw = tu_a5xx_hw_emit_wfi(tmp);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_cache_flush_ts(tmp, cmd->device->global_bo->iova, 0);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      src_iova = src_stg;
+      s_pitch = aligned_pitch;
+   }
+
+   ndw = tu_a5xx_hw_emit_cs_program(tmp, &tu_a5xx_dev_state(cmd->device)->d24s8_mask_cs.prog);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   uint32_t pc[4] = { 0x00ffffffu, 0, 0, 0 };
+   ndw = tu_a5xx_hw_emit_cs_consts(tmp, tu_a5xx_dev_state(cmd->device)->d24s8_mask_cs.pc_reg, 4, pc);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   if (tu_a5xx_dev_state(cmd->device)->d24s8_mask_cs.imm_sz_dw > 0) {
+      uint32_t const_buf[3 + 64];
+      unsigned cndw = tu_a5xx_hw_emit_cs_consts(
+         const_buf, tu_a5xx_dev_state(cmd->device)->d24s8_mask_cs.imm_base_reg,
+         tu_a5xx_dev_state(cmd->device)->d24s8_mask_cs.imm_sz_dw,
+         tu_a5xx_dev_state(cmd->device)->d24s8_mask_cs.imm_values);
+      tu_a5xx_emit_dwords(&cmd->cs, const_buf, cndw);
+   }
+
+   for (uint32_t y = 0; y < h; y++) {
+      uint64_t saddrs[2] = {
+         src_iova + (uint64_t)y * s_pitch,
+         work_base + (uint64_t)(dy + y) * work_pitch + (uint64_t)dx * 4u,
+      };
+      uint32_t ssizes[2] = { w * 4u, w * 4u };
+      ndw = tu_a5xx_hw_emit_cs_ssbos(tmp, 2, saddrs, ssizes);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_cs_dispatch(tmp, tu_a5xx_dev_state(cmd->device)->d24s8_mask_cs.prog.local_size,
+                                        w, 1, 1);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   }
+   ndw = tu_a5xx_hw_emit_cache_flush_ts(tmp, cmd->device->global_bo->iova, 0);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+
+   if (tiled) {
+      ndw = tu_a5xx_hw_emit_blit_2d(
+         tmp, cmd->device->physical_device->info->highest_bank_bit,
+         cmd->device->physical_device->info->num_sp_cores,
+         4u, 0u /* TILE5_LINEAR */, 3u /* TILE5_3 */,
+         work_base, work_pitch, st_size, mw, mh, 0, 0,
+         dst_base, dst_pitch, dst_slice_sz, 0, 0, mw, mh);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   }
+   ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   struct tu_a5xx_cmd_state *st =
+      tu_a5xx_get_cmd_state(tu_cmd_buffer_to_handle(cmd), false);
+   if (st) {
+      st->cs_dirty = true;
+      st->gfx_dirty = true;
+   }
 }
 
 
@@ -2836,7 +2845,10 @@ tu_a5xx_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(tu_buffer, src, pInfo->srcBuffer);
    VK_FROM_HANDLE(tu_a5xx_image, dst, pInfo->dstImage);
    uint32_t tmp[8];
-   if (dst->is_depth && !dst->depth_linear) {
+   bool keep_depth_tiled = dst->is_depth && !dst->depth_linear &&
+                           dst->samples <= 1u &&
+                           (dst->cpp == 1u || dst->cpp == 2u || dst->cpp == 4u);
+   if (dst->is_depth && !dst->depth_linear && !keep_depth_tiled) {
       dst->depth_linear = true;
       if (dst->mip_levels > 1u && dst->samples <= 1u) {
          uint32_t cpp_shift = dst->cpp ? (uint32_t)(ffs(dst->cpp) - 1) : 0u;
@@ -2909,6 +2921,26 @@ tu_a5xx_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
          }
          continue;
       }
+      if (dst->format == VK_FORMAT_D24_UNORM_S8_UINT &&
+          rg->imageSubresource.aspectMask == VK_IMAGE_ASPECT_DEPTH_BIT) {
+         uint32_t row_len = rg->bufferRowLength ? rg->bufferRowLength : rg->imageExtent.width;
+         uint32_t img_h = rg->bufferImageHeight ? rg->bufferImageHeight : rg->imageExtent.height;
+         uint32_t src_pitch_d = row_len * 4u;
+         uint32_t src_slice = src_pitch_d * img_h;
+         uint32_t max_layers = (dst->array_layers > rg->imageSubresource.baseArrayLayer)
+            ? dst->array_layers - rg->imageSubresource.baseArrayLayer : 0u;
+         uint32_t layers = rg->imageSubresource.layerCount == VK_REMAINING_ARRAY_LAYERS
+            ? max_layers
+            : MIN2(rg->imageSubresource.layerCount ? rg->imageSubresource.layerCount : 1u, max_layers);
+         for (uint32_t layer = 0; layer < layers; layer++) {
+            tu_a5xx_copy_buf_to_d24s8_depth(
+               cmd, src, rg->bufferOffset + (uint64_t)layer * src_slice,
+               src_pitch_d, dst, lvl, rg->imageSubresource.baseArrayLayer + layer,
+               rg->imageOffset.x, rg->imageOffset.y,
+               rg->imageExtent.width, rg->imageExtent.height);
+         }
+         continue;
+      }
       uint32_t dcpp = copy_stencil ? 1u : dst->cpp;
       uint32_t dpitch = copy_stencil ? dst->stencil_mip_pitch[lvl] : dst->mip_pitch[lvl];
       uint32_t row_len = rg->bufferRowLength ? rg->bufferRowLength : rg->imageExtent.width;
@@ -2941,6 +2973,54 @@ tu_a5xx_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
             uint64_t sa_base = src->vk.device_address + rg->bufferOffset +
                                (uint64_t)(dst->is_3d ? z : layer) * src_slice;
             uint32_t w = rg->imageExtent.width;
+            if (keep_depth_tiled && dst->block_w == 1 && dst->block_h == 1 &&
+                w > 0 && y_cnt > 0 && (da_base & 63u) == 0 && (dpitch & 63u) == 0) {
+               uint32_t dst_slice_sz = copy_stencil
+                  ? (dst->stencil_layer_size ? dst->stencil_layer_size : dst->stencil_size)
+                  : (dst->mip_slice_size[lvl] ? dst->mip_slice_size[lvl] : dst->size);
+               uint32_t btmp[128];
+               if ((sa_base & 63u) == 0 && (src_pitch & 63u) == 0) {
+                  unsigned bndw = tu_a5xx_hw_emit_blit_2d(
+                     btmp, cmd->device->physical_device->info->highest_bank_bit,
+                     cmd->device->physical_device->info->num_sp_cores,
+                     dcpp, 0u /* TILE5_LINEAR */, 3u /* TILE5_3 */,
+                     sa_base, src_pitch, src_pitch * y_cnt,
+                     w, y_cnt, 0, 0,
+                     da_base, dpitch, dst_slice_sz,
+                     x_off, y_off, w, y_cnt);
+                  tu_a5xx_emit_dwords(&cmd->cs, btmp, bndw);
+               } else {
+                  uint32_t st_pitch = ALIGN_POT(row_bytes, 64u);
+                  uint32_t st_size = st_pitch * y_cnt;
+                  uint64_t stg = tu_a5xx_get_staging_iova(cmd->device, st_size);
+                  if (stg) {
+                     for (uint32_t y = 0; y < y_cnt; y++) {
+                        uint64_t soff = rg->bufferOffset +
+                                        (uint64_t)(dst->is_3d ? z : layer) * src_slice +
+                                        (uint64_t)y * src_pitch;
+                        tu_a5xx_emit_copy_row(cmd, src, soff, stg + (uint64_t)y * st_pitch, row_bytes);
+                     }
+                     unsigned wndw = tu_a5xx_hw_emit_wfi(btmp);
+                     tu_a5xx_emit_dwords(&cmd->cs, btmp, wndw);
+                     wndw = tu_a5xx_hw_emit_cache_flush_ts(btmp, cmd->device->global_bo->iova, 0);
+                     tu_a5xx_emit_dwords(&cmd->cs, btmp, wndw);
+                     unsigned bndw = tu_a5xx_hw_emit_blit_2d(
+                        btmp, cmd->device->physical_device->info->highest_bank_bit,
+                        cmd->device->physical_device->info->num_sp_cores,
+                        dcpp, 0u /* TILE5_LINEAR */, 3u /* TILE5_3 */,
+                        stg, st_pitch, st_size,
+                        w, y_cnt, 0, 0,
+                        da_base, dpitch, dst_slice_sz,
+                        x_off, y_off, w, y_cnt);
+                     tu_a5xx_emit_dwords(&cmd->cs, btmp, bndw);
+                  }
+               }
+               unsigned fndw = tu_a5xx_hw_emit_sysmem_fini(btmp, cmd->device->global_bo->iova);
+               tu_a5xx_emit_dwords(&cmd->cs, btmp, fndw);
+               fndw = tu_a5xx_hw_emit_ccu_invalidate(btmp);
+               tu_a5xx_emit_dwords(&cmd->cs, btmp, fndw);
+               continue;
+            }
             if ((!dst->is_depth || copy_stencil) && dst->block_w == 1 && dst->block_h == 1 &&
                 (dcpp == 1 || dcpp == 2 || dcpp == 4) &&
                 w > 0 && y_cnt > 0 &&
