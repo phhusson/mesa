@@ -316,6 +316,7 @@ struct tu_a5xx_pipeline {
    bool alpha_to_coverage;
    bool alpha_to_one;
    uint32_t sample_mask;
+   uint32_t samples;
    bool force_late_z;
    bool fs_writes_pos;
    uint32_t fs_posz_regid;

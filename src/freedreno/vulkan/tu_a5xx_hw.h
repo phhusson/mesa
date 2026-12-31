@@ -101,6 +101,7 @@ struct tu_a5xx_gfx_prog {
    bool gs_writes_psize;
    bool gs_writes_layer;
    bool gs_reads_primid;
+   uint32_t fs_primid_loc; /* VPC loc for FS gl_PrimitiveID without GS, 0xff if unused */
    uint32_t gs_layer_loc;
    uint32_t gs_out_cnt;
    uint32_t gs_out_regid[32];

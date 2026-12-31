@@ -3776,9 +3776,12 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          }
       }
       pipe->sample_mask = 0xffffu;
+      pipe->samples = 1u;
       if (!rast_discard && ci->pMultisampleState) {
          pipe->alpha_to_coverage = ci->pMultisampleState->alphaToCoverageEnable;
          pipe->alpha_to_one = ci->pMultisampleState->alphaToOneEnable;
+         pipe->samples = ci->pMultisampleState->rasterizationSamples
+                            ? (uint32_t)ci->pMultisampleState->rasterizationSamples : 1u;
          if (ci->pMultisampleState->pSampleMask)
             pipe->sample_mask = ci->pMultisampleState->pSampleMask[0] & 0xffffu;
       }
@@ -3944,6 +3947,12 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          NIR_PASS(_, nir, nir_lower_global_vars_to_local);
          NIR_PASS(_, nir, nir_lower_vars_to_ssa);
          NIR_PASS(_, nir, nir_lower_frexp);
+         if (nir->info.stage == MESA_SHADER_FRAGMENT) {
+            const nir_lower_sysvals_to_varyings_options sysval_options = {
+               .primitive_id = true,
+            };
+            NIR_PASS(_, nir, nir_lower_sysvals_to_varyings, &sysval_options);
+         }
          NIR_PASS(_, nir, nir_lower_system_values);
          const nir_lower_non_uniform_access_options non_unif_opts = {
             .types = (enum nir_lower_non_uniform_access_type)(
@@ -4130,6 +4139,12 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
       gp->primid_regid = (gs_reads_primid && vs)
          ? ir3_find_sysval_regid(vs, SYSTEM_VALUE_PRIMITIVE_ID) : (63u << 2);
       gp->gs_reads_primid = gs_reads_primid;
+      gp->fs_primid_loc = 0xffu;
+      if (!gsv && fs) {
+         int pi = ir3_find_input(fs, VARYING_SLOT_PRIMITIVE_ID);
+         if (pi >= 0 && fs->inputs[pi].inloc < fs->total_in)
+            gp->fs_primid_loc = fs->inputs[pi].inloc;
+      }
       gp->pos_regid = vs ? ir3_find_output_regid(vs, VARYING_SLOT_POS) : (63u << 2);
       gp->face_regid = fs ? ir3_find_sysval_regid(fs, SYSTEM_VALUE_FRONT_FACE) : (63u << 2);
       gp->samp_id_regid = fs ? ir3_find_sysval_regid(fs, SYSTEM_VALUE_SAMPLE_ID) : (63u << 2);
@@ -7442,6 +7457,10 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
                                            pipe->fs_writes_smask, pipe->fs_smask_regid,
                                            dual_src);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      if (st->mrt_count == 0 && pipe->samples > 1u) {
+         ndw = tu_a5xx_hw_emit_msaa(tmp, pipe->samples);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      }
       tu_a5xx_emit_pipe_vp_sc(&cmd->cs, st, pipe);
       ndw = tu_a5xx_hw_emit_depth_clip(tmp, dclamp, dclip);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);

@@ -229,6 +229,7 @@ tu_a5xx_ensure_blit_progs(struct tu_device *device)
 
          struct tu_a5xx_gfx_prog *gp = is_3d ? &bp->prog_3d[t] : &bp->prog[t];
          memset(gp, 0, sizeof(*gp));
+         gp->fs_primid_loc = 0xffu;
          gp->vs.shader_iova = bp->vs_bo.iova;
          gp->vs.instrlen = vs_v->instrlen;
          gp->vs.constlen = ALIGN_POT(vs_v->constlen, 4);

@@ -1892,7 +1892,8 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
       *p++ = 0x0000fcfc; /* VFD_CONTROL_3 */
    }
    *p++ = prog->has_gs ? (prog->gs_header_regid & 0xffu) : 0x000000fc; /* VFD_CONTROL_4 */
-   *p++ = 0x00000000; /* VFD_CONTROL_5 */
+   *p++ = (!prog->has_gs && prog->fs_primid_loc != 0xffu)
+             ? A5XX_VFD_CONTROL_5_PRIMID4PSEN : 0x00000000; /* VFD_CONTROL_5 */
 
    emit_pkt4(&p, REG_A5XX_VPC_VAR_DISABLE(0), 4);
    *p++ = ~prog->varmask[0];
@@ -1943,7 +1944,8 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
 
    emit_pkt4(&p, REG_A5XX_PC_PRIMITIVE_CNTL, 1);
    *p++ = A5XX_PC_PRIMITIVE_CNTL_STRIDE_IN_VPC(prog->max_loc) |
-          (prog->primitive_restart ? A5XX_PC_PRIMITIVE_CNTL_PRIMITIVE_RESTART : 0u);
+          (prog->primitive_restart ? A5XX_PC_PRIMITIVE_CNTL_PRIMITIVE_RESTART : 0u) |
+          (!prog->has_gs && prog->fs_primid_loc != 0xffu ? A5XX_PC_PRIMITIVE_CNTL_COUNT_PRIMITIVES : 0u);
 
    emit_pkt4(&p, REG_A5XX_SP_PRIMITIVE_CNTL, 1);
    *p++ = A5XX_SP_PRIMITIVE_CNTL_VSOUT(prog->vs_out_cnt);
@@ -2132,7 +2134,8 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
          emit_pkt4(&p, REG_A5XX_PC_PRIMITIVE_CNTL, 1);
          *p++ = A5XX_PC_PRIMITIVE_CNTL_STRIDE_IN_VPC(ds_stride) |
                 (prog->primitive_restart ? A5XX_PC_PRIMITIVE_CNTL_PRIMITIVE_RESTART : 0u) |
-                (prog->ds_primid_regid != (63u << 2) ? A5XX_PC_PRIMITIVE_CNTL_COUNT_PRIMITIVES : 0u);
+                ((prog->ds_primid_regid != (63u << 2) || prog->fs_primid_loc != 0xffu)
+                    ? A5XX_PC_PRIMITIVE_CNTL_COUNT_PRIMITIVES : 0u);
          emit_pkt4(&p, REG_A5XX_VPC_CNTL_0, 1);
          *p++ = A5XX_VPC_CNTL_0_STRIDE_IN_VPC(ds_stride) |
                 ((prog->fs_total_in > 0 || prog->so_enable) ? A5XX_VPC_CNTL_0_VARYING : 0) |
@@ -2277,7 +2280,8 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
       *p++ = 0;
 
    emit_pkt4(&p, REG_A5XX_VPC_FS_PRIMITIVEID_CNTL, 1);
-   *p++ = 0x000000ff;
+   *p++ = A5XX_VPC_FS_PRIMITIVEID_CNTL_PRIMIDLOC(
+      (!prog->has_gs) ? prog->fs_primid_loc : 0xffu);
 
    emit_pkt4(&p, REG_A5XX_GRAS_VS_CL_CNTL, 1);
    *p++ = A5XX_GRAS_VS_CL_CNTL_CLIP_MASK(prog->clip_mask) |
