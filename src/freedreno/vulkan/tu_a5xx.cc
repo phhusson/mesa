@@ -4520,12 +4520,21 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          NIR_PASS(_, nir, nir_lower_vars_to_ssa);
          NIR_PASS(_, nir, nir_lower_frexp);
          if (nir->info.stage == MESA_SHADER_FRAGMENT) {
+            bool term_progress = false;
+            NIR_PASS(term_progress, nir, nir_lower_terminate_to_demote);
+            if (term_progress) {
+               NIR_PASS(_, nir, nir_lower_halt_to_return);
+               NIR_PASS(_, nir, nir_lower_returns);
+            }
             const nir_lower_sysvals_to_varyings_options sysval_options = {
+               .point_coord = true,
                .primitive_id = true,
             };
             NIR_PASS(_, nir, nir_lower_sysvals_to_varyings, &sysval_options);
          }
          NIR_PASS(_, nir, nir_lower_system_values);
+         if (nir->info.stage == MESA_SHADER_FRAGMENT)
+            NIR_PASS(_, nir, nir_lower_is_helper_invocation);
          const nir_lower_non_uniform_access_options non_unif_opts = {
             .types = (enum nir_lower_non_uniform_access_type)(
                nir_lower_non_uniform_ubo_access |
@@ -4766,10 +4775,36 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          ir3_link_shaders(&l, last_geom, fs, true);
          memcpy(gp->varmask, l.varmask, sizeof(gp->varmask));
          memset(gp->vinterp, 0, sizeof(gp->vinterp));
+         memset(gp->vpsrepl, 0, sizeof(gp->vpsrepl));
          for (int j = -1; (j = ir3_next_varying(fs, j)) < (int)fs->inputs_count;) {
-            if (fs->inputs[j].flat) {
-               uint32_t loc = fs->inputs[j].inloc;
-               unsigned compmask = fs->inputs[j].compmask;
+            uint32_t loc = fs->inputs[j].inloc;
+            unsigned compmask = fs->inputs[j].compmask;
+            if (fs->inputs[j].slot == VARYING_SLOT_PNTC) {
+               if (compmask & 0x1) {
+                  if (loc / 16u < 8u)
+                     gp->vpsrepl[loc / 16u] |= 1u /* S */ << ((loc % 16u) * 2u);
+                  loc++;
+               }
+               if (compmask & 0x2) {
+                  if (loc / 16u < 8u)
+                     gp->vpsrepl[loc / 16u] |= 2u /* T */ << ((loc % 16u) * 2u);
+                  loc++;
+               }
+               if (compmask & 0x4) {
+                  if (loc / 16u < 8u) {
+                     gp->vinterp[loc / 16u] &= ~(0x3u << ((loc % 16u) * 2u));
+                     gp->vinterp[loc / 16u] |= 2u /* INTERP_ZERO */ << ((loc % 16u) * 2u);
+                  }
+                  loc++;
+               }
+               if (compmask & 0x8) {
+                  if (loc / 16u < 8u) {
+                     gp->vinterp[loc / 16u] &= ~(0x3u << ((loc % 16u) * 2u));
+                     gp->vinterp[loc / 16u] |= 3u /* INTERP_ONE */ << ((loc % 16u) * 2u);
+                  }
+                  loc++;
+               }
+            } else if (fs->inputs[j].flat) {
                for (unsigned c = 0; c < 4; c++) {
                   if (compmask & (1u << c)) {
                      unsigned word = loc / 16u;

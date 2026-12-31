@@ -2332,7 +2332,7 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
 
    emit_pkt4(&p, REG_A5XX_VPC_VARYING_PS_REPL_MODE(0), 8);
    for (unsigned i = 0; i < 8; i++)
-      *p++ = 0;
+      *p++ = prog->vpsrepl[i];
 
    emit_pkt4(&p, REG_A5XX_VPC_FS_PRIMITIVEID_CNTL, 1);
    *p++ = A5XX_VPC_FS_PRIMITIVEID_CNTL_PRIMIDLOC(
