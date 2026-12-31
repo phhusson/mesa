@@ -483,22 +483,34 @@ tu_a5xx_BeginCommandBuffer(VkCommandBuffer commandBuffer,
          VK_FROM_HANDLE(tu_a5xx_render_pass, rp, inh->renderPass);
          st->rp = rp;
          st->cur_subpass = inh->subpass;
+         if (rp && st->cur_subpass < rp->subpass_count) {
+            const auto *sp = &rp->subpasses[st->cur_subpass];
+            st->mrt_count = sp->color_count;
+            st->mrt_valid_mask = 0;
+            for (uint32_t c = 0; c < sp->color_count && c < 8u; c++) {
+               if (sp->color_att[c] >= 0)
+                  st->mrt_valid_mask |= (1u << c);
+            }
+            if (sp->color_count > 0 && sp->color_att[0] >= 0 &&
+                (uint32_t)sp->color_att[0] < rp->attachment_count) {
+               VkFormat f0 = rp->formats[sp->color_att[0]];
+               st->mrt0_no_logic_op =
+                  tu_a5xx_vk_fmt_is_srgb(f0) || vk_format_is_float(f0);
+            }
+            if (sp->depth_att >= 0 && (uint32_t)sp->depth_att < rp->attachment_count) {
+               VkFormat df = rp->formats[sp->depth_att];
+               st->has_stencil = (df == VK_FORMAT_D24_UNORM_S8_UINT ||
+                                  df == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+                                  df == VK_FORMAT_S8_UINT);
+            }
+         }
       }
       if (inh->framebuffer) {
          VK_FROM_HANDLE(tu_a5xx_framebuffer, fb, inh->framebuffer);
          st->fb = fb;
-         if (st->rp && st->cur_subpass < st->rp->subpass_count) {
-            const auto *sp = &st->rp->subpasses[st->cur_subpass];
-            st->mrt_count = sp->color_count;
-            if (sp->depth_att >= 0 && (uint32_t)sp->depth_att < fb->attachment_count &&
-                fb->attachments[sp->depth_att] && fb->attachments[sp->depth_att]->image) {
-               struct tu_a5xx_image *di = fb->attachments[sp->depth_att]->image;
-               st->has_stencil = (di->format == VK_FORMAT_D24_UNORM_S8_UINT ||
-                                  di->format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
-                                  di->format == VK_FORMAT_S8_UINT);
-            }
-         } else {
+         if (!st->rp || st->cur_subpass >= st->rp->subpass_count) {
             uint32_t mc = 0;
+            st->mrt_valid_mask = 0;
             for (uint32_t i = 0; i < fb->attachment_count; i++) {
                if (!fb->attachments[i] || !fb->attachments[i]->image)
                   continue;
@@ -509,6 +521,8 @@ tu_a5xx_BeginCommandBuffer(VkCommandBuffer commandBuffer,
                       di->format == VK_FORMAT_S8_UINT)
                      st->has_stencil = true;
                } else {
+                  if (mc < 8u)
+                     st->mrt_valid_mask |= (1u << mc);
                   mc++;
                }
             }
