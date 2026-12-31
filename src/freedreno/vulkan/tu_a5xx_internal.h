@@ -96,6 +96,7 @@ struct tu_a5xx_pipeline_layout {
       bool is_samp;
       uint32_t slot;
       uint32_t samp_slot;
+      uint32_t count;
    } map[TU_A5XX_MAX_SETS * 32];
    uint32_t map_count;
 };
@@ -597,6 +598,19 @@ tu_a5xx_dev_state(struct tu_device *device)
 /* Helpers provided by tu_a5xx.cc */
 struct tu_a5xx_cmd_state *
 tu_a5xx_get_cmd_state(VkCommandBuffer commandBuffer, bool create);
+
+static inline void
+tu_a5xx_mark_pipelines_dirty(struct tu_cmd_buffer *cmd)
+{
+   if (!cmd)
+      return;
+   struct tu_a5xx_cmd_state *st =
+      tu_a5xx_get_cmd_state(tu_cmd_buffer_to_handle(cmd), false);
+   if (st) {
+      st->cs_dirty = true;
+      st->gfx_dirty = true;
+   }
+}
 bool
 tu_a5xx_compile_internal_cs(struct tu_device *device,
                             nir_shader *nir,

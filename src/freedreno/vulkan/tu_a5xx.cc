@@ -280,7 +280,7 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
    props->maxComputeWorkGroupCount[1] = 65535;
    props->maxComputeWorkGroupCount[2] = 65535;
    props->maxComputeWorkGroupInvocations =
-      pdevice->info->threadsize_base * pdevice->info->max_wg_waves;
+      MIN2(256u, pdevice->info->threadsize_base * pdevice->info->max_wg_waves);
    props->maxComputeWorkGroupSize[0] = props->maxComputeWorkGroupInvocations;
    props->maxComputeWorkGroupSize[1] = props->maxComputeWorkGroupInvocations;
    props->maxComputeWorkGroupSize[2] = 64;
@@ -394,7 +394,8 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
    /* Vulkan 1.3 */
    props->minSubgroupSize = 32;
    props->maxSubgroupSize = 32;
-   props->maxComputeWorkgroupSubgroups = 16;
+   props->maxComputeWorkgroupSubgroups =
+      props->maxComputeWorkGroupInvocations / props->minSubgroupSize;
    props->requiredSubgroupSizeStages = VK_SHADER_STAGE_COMPUTE_BIT;
    props->storageTexelBufferOffsetAlignmentBytes = 64;
    props->storageTexelBufferOffsetSingleTexelAlignment = true;
@@ -1347,6 +1348,7 @@ tu_a5xx_CmdCopyBuffer(VkCommandBuffer commandBuffer,
       uint64_t sz = raw_sz & ~3ull;
       uint32_t tail = (uint32_t)(raw_sz & 3ull);
       if (sz >= 256u && tu_a5xx_ensure_memcpy_cs(cmd->device)) {
+         tu_a5xx_mark_pipelines_dirty(cmd);
          unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
          tu_a5xx_emit_dwords(cs, tmp, ndw);
          ndw = tu_a5xx_hw_emit_cs_program(tmp, &tu_a5xx_dev_state(cmd->device)->memcpy_cs.prog);
@@ -1549,6 +1551,7 @@ tu_a5xx_CreatePipelineLayout(VkDevice _device,
                            : (is_ubo ? ubo_off + dsl->bindings[b].ubo_offset
                                      : ssbo_off + dsl->bindings[b].ssbo_offset));
             layout->map[layout->map_count].samp_slot = samp_off + dsl->bindings[b].samp_offset;
+            layout->map[layout->map_count].count = dsl->bindings[b].count;
             layout->map_count++;
          }
          ssbo_off += dsl->total_ssbos;
@@ -2156,13 +2159,34 @@ tu_a5xx_shared_type_info(const struct glsl_type *type,
    *align = comp_size * (length == 3 ? 4 : length);
 }
 
+static nir_def *
+tu_a5xx_emit_image_slot_tree(nir_builder *b, nir_intrinsic_instr *orig,
+                             nir_def *arr_idx, unsigned base_slot,
+                             unsigned lo, unsigned hi, bool has_dest)
+{
+   if (lo == hi) {
+      nir_def *idx = nir_imm_int(b, lo);
+      nir_intrinsic_instr *clone =
+         nir_instr_as_intrinsic(nir_instr_clone(b->shader, &orig->instr));
+      nir_builder_instr_insert(b, &clone->instr);
+      nir_rewrite_image_intrinsic(clone, idx, nir_image_intrinsic_type_default);
+      return has_dest ? &clone->def : NULL;
+   }
+   unsigned mid = (lo + hi) / 2;
+   nir_if *nif = nir_push_if(b, nir_ule_imm(b, arr_idx, mid - base_slot));
+   nir_def *lhs = tu_a5xx_emit_image_slot_tree(b, orig, arr_idx, base_slot,
+                                               lo, mid, has_dest);
+   nir_push_else(b, nif);
+   nir_def *rhs = tu_a5xx_emit_image_slot_tree(b, orig, arr_idx, base_slot,
+                                               mid + 1, hi, has_dest);
+   nir_pop_if(b, nif);
+   return has_dest ? nir_if_phi(b, lhs, rhs) : NULL;
+}
+
 static bool
 tu_a5xx_lower_image_derefs(nir_builder *b, nir_intrinsic_instr *intr,
-                           void *data)
+                           const struct tu_a5xx_pipeline_layout *layout)
 {
-   const struct tu_a5xx_pipeline_layout *layout =
-      (const struct tu_a5xx_pipeline_layout *)data;
-
    switch (intr->intrinsic) {
    case nir_intrinsic_image_deref_load:
    case nir_intrinsic_image_deref_store:
@@ -2185,18 +2209,57 @@ tu_a5xx_lower_image_derefs(nir_builder *b, nir_intrinsic_instr *intr,
    unsigned set = var->data.descriptor_set;
    unsigned binding = var->data.binding;
    unsigned slot = binding;
+   unsigned count = 0;
    if (layout) {
       for (uint32_t m = 0; m < layout->map_count; m++) {
          if (layout->map[m].set == set &&
              layout->map[m].binding == binding &&
              layout->map[m].is_image) {
             slot = layout->map[m].slot;
+            count = layout->map[m].count;
             break;
          }
       }
    }
+   if (count == 0)
+      count = MAX2(glsl_get_aoa_size(var->type), 1u);
 
    b->cursor = nir_before_instr(&intr->instr);
+
+   /* Resolve array deref index (supporting both constant and dynamic indexing;
+    * A5xx non-bindless ldib/stib require compile-time constant image slots). */
+   bool is_dynamic = false;
+   unsigned const_offset = 0;
+   nir_def *arr_idx = NULL;
+   unsigned stride = 1;
+   for (nir_deref_instr *d = deref; d && d->deref_type != nir_deref_type_var;
+        d = nir_deref_instr_parent(d)) {
+      if (d->deref_type == nir_deref_type_array) {
+         if (!is_dynamic && nir_src_is_const(d->arr.index)) {
+            const_offset += nir_src_as_uint(d->arr.index) * stride;
+         } else {
+            if (!arr_idx && const_offset > 0)
+               arr_idx = nir_imm_int(b, const_offset);
+            nir_def *term = (stride == 1)
+               ? d->arr.index.ssa
+               : nir_imul_imm(b, d->arr.index.ssa, stride);
+            arr_idx = arr_idx ? nir_iadd(b, arr_idx, term) : term;
+            is_dynamic = true;
+         }
+         nir_deref_instr *parent = nir_deref_instr_parent(d);
+         stride *= MAX2(parent ? glsl_get_length(parent->type) : 1u, 1u);
+      }
+   }
+   if (!is_dynamic) {
+      slot += const_offset;
+      count = 1;
+   } else {
+      unsigned max_count = (slot < TU_A5XX_MAX_IMAGES)
+                              ? (TU_A5XX_MAX_IMAGES - slot)
+                              : 1u;
+      count = CLAMP(count, 1u, max_count);
+   }
+
    enum pipe_format orig_fmt = nir_intrinsic_format(intr);
    if (intr->intrinsic == nir_intrinsic_image_deref_store) {
       nir_def *val = intr->src[3].ssa;
@@ -2279,14 +2342,16 @@ tu_a5xx_lower_image_derefs(nir_builder *b, nir_intrinsic_instr *intr,
          nir_intrinsic_set_src_type(intr, nir_type_uint32);
       }
    }
+
+   enum pipe_format load_new_fmt = PIPE_FORMAT_NONE;
+   unsigned load_orig_nc = 0;
    if (intr->intrinsic == nir_intrinsic_image_deref_load) {
-      enum pipe_format new_fmt = PIPE_FORMAT_NONE;
       switch (orig_fmt) {
       case PIPE_FORMAT_R8G8_UINT:
       case PIPE_FORMAT_R8G8_SINT:
       case PIPE_FORMAT_R8G8_UNORM:
       case PIPE_FORMAT_R8G8_SNORM:
-         new_fmt = PIPE_FORMAT_R16_UINT;
+         load_new_fmt = PIPE_FORMAT_R16_UINT;
          break;
       case PIPE_FORMAT_R8G8B8A8_SNORM:
       case PIPE_FORMAT_R16G16_UINT:
@@ -2294,119 +2359,156 @@ tu_a5xx_lower_image_derefs(nir_builder *b, nir_intrinsic_instr *intr,
       case PIPE_FORMAT_R16G16_FLOAT:
       case PIPE_FORMAT_R16G16_UNORM:
       case PIPE_FORMAT_R16G16_SNORM:
-         new_fmt = PIPE_FORMAT_R32_UINT;
+         load_new_fmt = PIPE_FORMAT_R32_UINT;
          break;
       case PIPE_FORMAT_R32G32_UINT:
       case PIPE_FORMAT_R32G32_SINT:
       case PIPE_FORMAT_R32G32_FLOAT:
-         new_fmt = PIPE_FORMAT_R16G16B16A16_UINT;
+         load_new_fmt = PIPE_FORMAT_R16G16B16A16_UINT;
          break;
       default:
          break;
       }
-      if (new_fmt != PIPE_FORMAT_NONE) {
-         unsigned orig_nc = intr->def.num_components;
-         nir_def *idx = nir_imm_int(b, slot);
-         if (deref->deref_type == nir_deref_type_array)
-            idx = nir_iadd(b, idx, deref->arr.index.ssa);
-         if (new_fmt == PIPE_FORMAT_R16G16B16A16_UINT) {
+      if (load_new_fmt != PIPE_FORMAT_NONE) {
+         load_orig_nc = intr->def.num_components;
+         if (load_new_fmt == PIPE_FORMAT_R16G16B16A16_UINT) {
             intr->num_components = 4;
             intr->def.num_components = 4;
          }
-         nir_intrinsic_set_format(intr, new_fmt);
+         nir_intrinsic_set_format(intr, load_new_fmt);
          nir_intrinsic_set_dest_type(intr, nir_type_uint32);
-         nir_rewrite_image_intrinsic(intr, idx, nir_image_intrinsic_type_default);
-         b->cursor = nir_after_instr(&intr->instr);
-         nir_def *raw = nir_channel(b, &intr->def, 0);
-         nir_def *unpacked = NULL;
-         nir_def *zero_i = nir_imm_int(b, 0);
-         nir_def *one_i = nir_imm_int(b, 1);
-         nir_def *zero_f = nir_imm_float(b, 0.0f);
-         nir_def *one_f = nir_imm_float(b, 1.0f);
-         switch (orig_fmt) {
-         case PIPE_FORMAT_R8G8B8A8_SNORM:
-            unpacked = nir_unpack_snorm_4x8(b, raw);
-            break;
-         case PIPE_FORMAT_R8G8_UINT:
-            unpacked = nir_vec4(b, nir_iand_imm(b, raw, 0xff),
-                                nir_iand_imm(b, nir_ushr_imm(b, raw, 8), 0xff),
-                                zero_i, one_i);
-            break;
-         case PIPE_FORMAT_R8G8_SINT:
-            unpacked = nir_vec4(b,
-                                nir_ishr_imm(b, nir_ishl_imm(b, raw, 24), 24),
-                                nir_ishr_imm(b, nir_ishl_imm(b, raw, 16), 24),
-                                zero_i, one_i);
-            break;
-         case PIPE_FORMAT_R8G8_UNORM: {
-            nir_def *u = nir_unpack_unorm_4x8(b, raw);
-            unpacked = nir_vec4(b, nir_channel(b, u, 0), nir_channel(b, u, 1),
-                                zero_f, one_f);
-            break;
-         }
-         case PIPE_FORMAT_R8G8_SNORM: {
-            nir_def *u = nir_unpack_snorm_4x8(b, raw);
-            unpacked = nir_vec4(b, nir_channel(b, u, 0), nir_channel(b, u, 1),
-                                zero_f, one_f);
-            break;
-         }
-         case PIPE_FORMAT_R16G16_UINT:
-            unpacked = nir_vec4(b, nir_iand_imm(b, raw, 0xffff),
-                                nir_ushr_imm(b, raw, 16),
-                                zero_i, one_i);
-            break;
-         case PIPE_FORMAT_R16G16_SINT:
-            unpacked = nir_vec4(b,
-                                nir_ishr_imm(b, nir_ishl_imm(b, raw, 16), 16),
-                                nir_ishr_imm(b, raw, 16),
-                                zero_i, one_i);
-            break;
-         case PIPE_FORMAT_R16G16_FLOAT: {
-            nir_def *u = nir_unpack_half_2x16(b, raw);
-            unpacked = nir_vec4(b, nir_channel(b, u, 0), nir_channel(b, u, 1),
-                                zero_f, one_f);
-            break;
-         }
-         case PIPE_FORMAT_R16G16_UNORM: {
-            nir_def *u = nir_unpack_unorm_2x16(b, raw);
-            unpacked = nir_vec4(b, nir_channel(b, u, 0), nir_channel(b, u, 1),
-                                zero_f, one_f);
-            break;
-         }
-         case PIPE_FORMAT_R16G16_SNORM: {
-            nir_def *u = nir_unpack_snorm_2x16(b, raw);
-            unpacked = nir_vec4(b, nir_channel(b, u, 0), nir_channel(b, u, 1),
-                                zero_f, one_f);
-            break;
-         }
-         case PIPE_FORMAT_R32G32_UINT:
-         case PIPE_FORMAT_R32G32_SINT:
-         case PIPE_FORMAT_R32G32_FLOAT: {
-            nir_def *c0 = nir_channel(b, &intr->def, 0);
-            nir_def *c1 = nir_channel(b, &intr->def, 1);
-            nir_def *c2 = nir_channel(b, &intr->def, 2);
-            nir_def *c3 = nir_channel(b, &intr->def, 3);
-            nir_def *r32 = nir_ior(b, c0, nir_ishl_imm(b, c1, 16));
-            nir_def *g32 = nir_ior(b, c2, nir_ishl_imm(b, c3, 16));
-            bool is_f = (orig_fmt == PIPE_FORMAT_R32G32_FLOAT);
-            unpacked = nir_vec4(b, r32, g32, is_f ? zero_f : zero_i,
-                                is_f ? one_f : one_i);
-            break;
-         }
-         default:
-            break;
-         }
-         unpacked = nir_trim_vector(b, unpacked, orig_nc);
-         nir_def_rewrite_uses_after(&intr->def, unpacked);
-         return true;
       }
    }
-   nir_def *idx = nir_imm_int(b, slot);
-   if (deref->deref_type == nir_deref_type_array) {
-      idx = nir_iadd(b, idx, deref->arr.index.ssa);
+
+   bool has_dest = nir_intrinsic_infos[intr->intrinsic].has_dest;
+   nir_def *result = NULL;
+   if (is_dynamic && count > 1) {
+      result = tu_a5xx_emit_image_slot_tree(b, intr, arr_idx, slot,
+                                            slot, slot + count - 1, has_dest);
+   } else {
+      nir_def *idx = nir_imm_int(b, slot);
+      nir_rewrite_image_intrinsic(intr, idx, nir_image_intrinsic_type_default);
+      b->cursor = nir_after_instr(&intr->instr);
+      result = has_dest ? &intr->def : NULL;
    }
-   nir_rewrite_image_intrinsic(intr, idx, nir_image_intrinsic_type_default);
+
+   if (load_new_fmt != PIPE_FORMAT_NONE) {
+      nir_def *raw = nir_channel(b, result, 0);
+      nir_def *unpacked = NULL;
+      nir_def *zero_i = nir_imm_int(b, 0);
+      nir_def *one_i = nir_imm_int(b, 1);
+      nir_def *zero_f = nir_imm_float(b, 0.0f);
+      nir_def *one_f = nir_imm_float(b, 1.0f);
+      switch (orig_fmt) {
+      case PIPE_FORMAT_R8G8B8A8_SNORM:
+         unpacked = nir_unpack_snorm_4x8(b, raw);
+         break;
+      case PIPE_FORMAT_R8G8_UINT:
+         unpacked = nir_vec4(b, nir_iand_imm(b, raw, 0xff),
+                             nir_iand_imm(b, nir_ushr_imm(b, raw, 8), 0xff),
+                             zero_i, one_i);
+         break;
+      case PIPE_FORMAT_R8G8_SINT:
+         unpacked = nir_vec4(b,
+                             nir_ishr_imm(b, nir_ishl_imm(b, raw, 24), 24),
+                             nir_ishr_imm(b, nir_ishl_imm(b, raw, 16), 24),
+                             zero_i, one_i);
+         break;
+      case PIPE_FORMAT_R8G8_UNORM: {
+         nir_def *u = nir_unpack_unorm_4x8(b, raw);
+         unpacked = nir_vec4(b, nir_channel(b, u, 0), nir_channel(b, u, 1),
+                             zero_f, one_f);
+         break;
+      }
+      case PIPE_FORMAT_R8G8_SNORM: {
+         nir_def *u = nir_unpack_snorm_4x8(b, raw);
+         unpacked = nir_vec4(b, nir_channel(b, u, 0), nir_channel(b, u, 1),
+                             zero_f, one_f);
+         break;
+      }
+      case PIPE_FORMAT_R16G16_UINT:
+         unpacked = nir_vec4(b, nir_iand_imm(b, raw, 0xffff),
+                             nir_ushr_imm(b, raw, 16),
+                             zero_i, one_i);
+         break;
+      case PIPE_FORMAT_R16G16_SINT:
+         unpacked = nir_vec4(b,
+                             nir_ishr_imm(b, nir_ishl_imm(b, raw, 16), 16),
+                             nir_ishr_imm(b, raw, 16),
+                             zero_i, one_i);
+         break;
+      case PIPE_FORMAT_R16G16_FLOAT: {
+         nir_def *u = nir_unpack_half_2x16(b, raw);
+         unpacked = nir_vec4(b, nir_channel(b, u, 0), nir_channel(b, u, 1),
+                             zero_f, one_f);
+         break;
+      }
+      case PIPE_FORMAT_R16G16_UNORM: {
+         nir_def *u = nir_unpack_unorm_2x16(b, raw);
+         unpacked = nir_vec4(b, nir_channel(b, u, 0), nir_channel(b, u, 1),
+                             zero_f, one_f);
+         break;
+      }
+      case PIPE_FORMAT_R16G16_SNORM: {
+         nir_def *u = nir_unpack_snorm_2x16(b, raw);
+         unpacked = nir_vec4(b, nir_channel(b, u, 0), nir_channel(b, u, 1),
+                             zero_f, one_f);
+         break;
+      }
+      case PIPE_FORMAT_R32G32_UINT:
+      case PIPE_FORMAT_R32G32_SINT:
+      case PIPE_FORMAT_R32G32_FLOAT: {
+         nir_def *c0 = nir_channel(b, result, 0);
+         nir_def *c1 = nir_channel(b, result, 1);
+         nir_def *c2 = nir_channel(b, result, 2);
+         nir_def *c3 = nir_channel(b, result, 3);
+         nir_def *r32 = nir_ior(b, c0, nir_ishl_imm(b, c1, 16));
+         nir_def *g32 = nir_ior(b, c2, nir_ishl_imm(b, c3, 16));
+         bool is_f = (orig_fmt == PIPE_FORMAT_R32G32_FLOAT);
+         unpacked = nir_vec4(b, r32, g32, is_f ? zero_f : zero_i,
+                             is_f ? one_f : one_i);
+         break;
+      }
+      default:
+         break;
+      }
+      unpacked = nir_trim_vector(b, unpacked, load_orig_nc);
+      if (is_dynamic && count > 1) {
+         nir_def_rewrite_uses(&intr->def, unpacked);
+         nir_instr_remove(&intr->instr);
+      } else {
+         nir_def_rewrite_uses_after(&intr->def, unpacked);
+      }
+      return true;
+   }
+
+   if (is_dynamic && count > 1) {
+      if (has_dest)
+         nir_def_rewrite_uses(&intr->def, result);
+      nir_instr_remove(&intr->instr);
+   }
    return true;
+}
+
+static bool
+tu_a5xx_lower_image_derefs_shader(nir_shader *nir,
+                                  const struct tu_a5xx_pipeline_layout *layout)
+{
+   bool progress = false;
+   nir_foreach_function_impl(impl, nir) {
+      bool impl_progress = false;
+      nir_builder b = nir_builder_create(impl);
+      nir_foreach_block_reverse_safe(block, impl) {
+         nir_foreach_instr_reverse_safe(instr, block) {
+            if (instr->type == nir_instr_type_intrinsic) {
+               impl_progress |= tu_a5xx_lower_image_derefs(
+                  &b, nir_instr_as_intrinsic(instr), layout);
+            }
+         }
+      }
+      progress |= nir_progress(impl_progress, impl, nir_metadata_none);
+   }
+   return progress;
 }
 
 static bool
@@ -2860,10 +2962,16 @@ tu_a5xx_CreateComputePipelines_locked(VkDevice _device,
       };
       if (nir_has_non_uniform_access(nir, non_unif_opts.types))
          NIR_PASS(_, nir, nir_lower_non_uniform_access, &non_unif_opts);
+      {
+         nir_lower_mem_access_bit_sizes_options mem_opts = {
+            .callback = ir3_mem_access_size_align,
+            .modes = nir_var_mem_push_const | nir_var_mem_ubo,
+         };
+         NIR_PASS(_, nir, nir_lower_mem_access_bit_sizes, &mem_opts);
+      }
       NIR_PASS(_, nir, nir_shader_intrinsics_pass,
                tu_a5xx_lower_vk_resource_index, nir_metadata_none, layout);
-      NIR_PASS(_, nir, nir_shader_intrinsics_pass,
-               tu_a5xx_lower_image_derefs, nir_metadata_none, layout);
+      NIR_PASS(_, nir, tu_a5xx_lower_image_derefs_shader, layout);
       tu_a5xx_lower_tex_derefs(nir, layout);
       const nir_lower_tex_options tex_opts = {
          .lower_txp = ~0u,
@@ -4430,6 +4538,13 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          };
          if (nir_has_non_uniform_access(nir, non_unif_opts.types))
             NIR_PASS(_, nir, nir_lower_non_uniform_access, &non_unif_opts);
+         {
+            nir_lower_mem_access_bit_sizes_options mem_opts = {
+               .callback = ir3_mem_access_size_align,
+               .modes = nir_var_mem_push_const | nir_var_mem_ubo,
+            };
+            NIR_PASS(_, nir, nir_lower_mem_access_bit_sizes, &mem_opts);
+         }
          NIR_PASS(_, nir, nir_shader_intrinsics_pass,
                   tu_a5xx_lower_vk_resource_index, nir_metadata_none, layout);
          if (nir->info.stage == MESA_SHADER_FRAGMENT) {
@@ -4438,8 +4553,7 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          }
          NIR_PASS(_, nir, nir_shader_intrinsics_pass,
                   tu_a5xx_lower_layer_id_cb, nir_metadata_control_flow, NULL);
-         NIR_PASS(_, nir, nir_shader_intrinsics_pass,
-                  tu_a5xx_lower_image_derefs, nir_metadata_none, layout);
+         NIR_PASS(_, nir, tu_a5xx_lower_image_derefs_shader, layout);
          tu_a5xx_lower_tex_derefs(nir, layout);
          const nir_lower_tex_options tex_opts = {
             .lower_txp = ~0u,
@@ -5344,6 +5458,7 @@ tu_a5xx_clear_image_fmt_rect_cs(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
    default:
       return false;
    }
+   tu_a5xx_mark_pipelines_dirty(cmd);
    tu_a5xx_fill_pat_cs_setup(cmd->device, cs, w, h, pitch, 2u, dw);
    uint64_t sz = (uint64_t)h * pitch;
    for (uint32_t s = 0; s < slices; s++) {
@@ -5620,6 +5735,7 @@ tu_a5xx_clear_image_fmt_rect(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
       uint32_t tmp[64];
       uint64_t dst = img->iova + (uint64_t)ry * img->pitch + (uint64_t)rx * (ndw_px * 4u);
       uint64_t sz = (uint64_t)h * img->pitch;
+      tu_a5xx_mark_pipelines_dirty(cmd);
       unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
       tu_a5xx_emit_dwords(cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_cs_program(tmp, &tu_a5xx_dev_state(cmd->device)->fill_pat_cs.prog);

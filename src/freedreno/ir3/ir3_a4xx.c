@@ -315,7 +315,12 @@ emit_intrinsic_load_image(struct ir3_context *ctx, nir_intrinsic_instr *intr,
          break;
       }
    }
-   ldib->dsts[0]->wrmask = MASK(intr->num_components);
+   /* On a5xx, ldib.typed always writes all 4 RGBA channels (filling unused
+    * channels with default 0,0,1) regardless of cat6.iim_val, so RA must
+    * reserve 4 contiguous registers to avoid clobbering adjacent live regs.
+    */
+   ldib->dsts[0]->wrmask =
+      ctx->compiler->gen == 5 ? MASK(4) : MASK(intr->num_components);
    ldib->cat6.iim_val = ncomp;
    ldib->cat6.d = ncoords;
    ldib->cat6.type = ir3_get_type_for_image_intrinsic(intr);

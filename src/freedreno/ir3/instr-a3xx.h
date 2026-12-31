@@ -794,6 +794,7 @@ is_ssbo(opc_t opc)
    case OPC_RESFMT:
    case OPC_RESINFO:
    case OPC_LDGB:
+   case OPC_LDIB:
    case OPC_STGB:
    case OPC_STIB:
       return true;

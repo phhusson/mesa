@@ -1212,6 +1212,7 @@ tu_a5xx_emit_msaa_resolve_region(struct tu_cmd_buffer *cmd,
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   tu_a5xx_mark_pipelines_dirty(cmd);
    ndw = tu_a5xx_hw_emit_cs_program(tmp, &e->prog);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    uint32_t pc[8] = {
@@ -1412,6 +1413,7 @@ tu_a5xx_emit_ds_resolve_region(struct tu_cmd_buffer *cmd,
             tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
          }
 
+         tu_a5xx_mark_pipelines_dirty(cmd);
          ndw = tu_a5xx_hw_emit_cs_program(tmp, &e->prog);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
          ndw = tu_a5xx_hw_emit_sampled_image(
@@ -1814,6 +1816,7 @@ tu_a5xx_copy_d24s8_masked(struct tu_cmd_buffer *cmd,
    uint32_t tmp[64];
    unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   tu_a5xx_mark_pipelines_dirty(cmd);
    ndw = tu_a5xx_hw_emit_cs_program(tmp, &tu_a5xx_dev_state(cmd->device)->d24s8_mask_cs.prog);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    uint32_t pc[4] = { mask, 0, 0, 0 };
@@ -2018,6 +2021,7 @@ tu_a5xx_emit_ds_blit_plane(struct tu_cmd_buffer *cmd,
    uint32_t tmp[64];
    unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   tu_a5xx_mark_pipelines_dirty(cmd);
    ndw = tu_a5xx_hw_emit_cs_program(tmp, &cs->prog[v_idx]);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
@@ -2517,6 +2521,7 @@ tu_a5xx_clear_d24s8_rect_masked(struct tu_cmd_buffer *cmd,
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
    uint32_t num_dw = sz / 4u;
+   tu_a5xx_mark_pipelines_dirty(cmd);
    ndw = tu_a5xx_hw_emit_cs_program(tmp, &e->prog);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    uint32_t pc[4] = { dword_val, 0, 0, 0 };
@@ -2601,6 +2606,7 @@ tu_a5xx_copy_stencil_to_buf(struct tu_cmd_buffer *cmd,
    unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
+   tu_a5xx_mark_pipelines_dirty(cmd);
    ndw = tu_a5xx_hw_emit_cs_program(tmp, &tu_a5xx_dev_state(cmd->device)->s8_cs.prog);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
@@ -3067,6 +3073,7 @@ tu_a5xx_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
                uint32_t ctmp[64];
                unsigned cndw = tu_a5xx_hw_emit_sysmem_fini(ctmp, cmd->device->global_bo->iova);
                tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
+               tu_a5xx_mark_pipelines_dirty(cmd);
                cndw = tu_a5xx_hw_emit_cs_program(ctmp, &tu_a5xx_dev_state(cmd->device)->memcpy_cs.prog);
                tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
                if (tu_a5xx_dev_state(cmd->device)->memcpy_cs.imm_sz_dw > 0) {
