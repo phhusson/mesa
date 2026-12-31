@@ -3061,6 +3061,8 @@ tu_a5xx_CreateComputePipelines_locked(VkDevice _device,
       tu_a5xx_lower_tex_derefs(nir, layout);
       const nir_lower_tex_options tex_opts = {
          .lower_txp = ~0u,
+         .lower_tg4_offsets = true,
+         .lower_invalid_implicit_lod = true,
       };
       NIR_PASS(_, nir, nir_lower_tex, &tex_opts);
 
@@ -4652,6 +4654,8 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          tu_a5xx_lower_tex_derefs(nir, layout);
          const nir_lower_tex_options tex_opts = {
             .lower_txp = ~0u,
+            .lower_tg4_offsets = true,
+            .lower_invalid_implicit_lod = true,
          };
          NIR_PASS(_, nir, nir_lower_tex, &tex_opts);
          NIR_PASS(_, nir, nir_lower_var_copies);
