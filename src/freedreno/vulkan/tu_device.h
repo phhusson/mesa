@@ -293,8 +293,8 @@ struct tu6_global
    /* Indirect texture/sampler descriptor tables for A5xx (sam.s2en):
     * 12-dword descriptors at a 16-dword (64-byte) stride, 64-byte aligned.
     */
-   alignas(64) uint32_t a5xx_tex_const[3][32 * 16];
-   alignas(64) uint32_t a5xx_tex_samp[3][32 * 4];
+   alignas(64) uint32_t a5xx_tex_const[6][32 * 16];
+   alignas(64) uint32_t a5xx_tex_samp[6][32 * 4];
 
    struct bcolor_entry bcolor_builtin[TU_BORDER_COLOR_BUILTIN];
    struct bcolor_entry bcolor[];

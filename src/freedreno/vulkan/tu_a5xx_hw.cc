@@ -404,6 +404,18 @@ tu_a5xx_hw_emit_ubos(uint32_t *out, int stage, unsigned count,
       sb = SB4_UBO;
       addr_dst_off = 80;
       size_dst_off = 16;
+   } else if (stage == 3) {
+      sb = SB4_UBO;
+      addr_dst_off = 60;
+      size_dst_off = 12;
+   } else if (stage == 4) {
+      sb = SB4_UBO;
+      addr_dst_off = 20;
+      size_dst_off = 4;
+   } else if (stage == 5) {
+      sb = SB4_UBO;
+      addr_dst_off = 40;
+      size_dst_off = 8;
    } else {
       sb = SB4_UBO;
       addr_dst_off = 0;
@@ -456,7 +468,9 @@ tu_a5xx_hw_emit_const_bo(uint32_t *out, int stage,
                          uint64_t iova)
 {
    uint32_t *p = out;
-   enum a4xx_state_block sb = stage == 3 ? SB4_GS_SHADER
+   enum a4xx_state_block sb = stage == 5 ? SB4_DS_SHADER
+                            : stage == 4 ? SB4_HS_SHADER
+                            : stage == 3 ? SB4_GS_SHADER
                             : stage == 2 ? SB4_CS_SHADER
                             : stage == 1 ? SB4_FS_SHADER
                             : SB4_VS_SHADER;
@@ -2420,6 +2434,10 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
 
    emit_pkt4(&p, REG_A5XX_TPL1_VS_TEX_COUNT, 1);
    *p++ = 0;
+   emit_pkt4(&p, REG_A5XX_TPL1_HS_TEX_COUNT, 1);
+   *p++ = 0;
+   emit_pkt4(&p, REG_A5XX_TPL1_DS_TEX_COUNT, 1);
+   *p++ = 0;
    emit_pkt4(&p, REG_A5XX_TPL1_GS_TEX_COUNT, 1);
    *p++ = 0;
    emit_pkt4(&p, REG_A5XX_TPL1_FS_TEX_COUNT, 1);
@@ -2588,7 +2606,10 @@ tu_a5xx_hw_emit_storage_image(uint32_t *out,
    }
 
    enum a4xx_state_block texsb = (stage == 0) ? SB4_VS_TEX :
-                                 (stage == 1) ? SB4_FS_TEX : SB4_CS_TEX;
+                                 (stage == 1) ? SB4_FS_TEX :
+                                 (stage == 3) ? SB4_GS_TEX :
+                                 (stage == 4) ? SB4_HS_TEX :
+                                 (stage == 5) ? SB4_DS_TEX : SB4_CS_TEX;
    enum a4xx_state_block imgsb = (stage == 2) ? SB4_CS_SSBO : SB4_SSBO;
    uint32_t aligned_array_pitch = (array_pitch + 4095u) & ~4095u;
 
@@ -2818,6 +2839,9 @@ stage_to_tex_sb(uint32_t stage)
    switch (stage) {
    case 0: return SB4_VS_TEX;
    case 1: return SB4_FS_TEX;
+   case 3: return SB4_GS_TEX;
+   case 4: return SB4_HS_TEX;
+   case 5: return SB4_DS_TEX;
    default: return SB4_CS_TEX;
    }
 }
@@ -3124,6 +3148,9 @@ tu_a5xx_hw_emit_tex_count(uint32_t *out, uint32_t stage, uint32_t count)
    uint32_t *p = out;
    uint32_t reg = (stage == 0) ? REG_A5XX_TPL1_VS_TEX_COUNT :
                   (stage == 1) ? REG_A5XX_TPL1_FS_TEX_COUNT :
+                  (stage == 3) ? REG_A5XX_TPL1_GS_TEX_COUNT :
+                  (stage == 4) ? REG_A5XX_TPL1_HS_TEX_COUNT :
+                  (stage == 5) ? REG_A5XX_TPL1_DS_TEX_COUNT :
                                  REG_A5XX_TPL1_CS_TEX_COUNT;
    emit_pkt4(&p, reg, 1);
    *p++ = count;
@@ -3137,9 +3164,15 @@ tu_a5xx_hw_emit_tex_table_ptrs(uint32_t *out, uint32_t stage,
    uint32_t *p = out;
    uint32_t con_reg = (stage == 0) ? REG_A5XX_TPL1_VS_TEX_CONST :
                       (stage == 1) ? REG_A5XX_TPL1_FS_TEX_CONST :
+                      (stage == 3) ? REG_A5XX_TPL1_GS_TEX_CONST :
+                      (stage == 4) ? REG_A5XX_TPL1_HS_TEX_CONST :
+                      (stage == 5) ? REG_A5XX_TPL1_DS_TEX_CONST :
                                      REG_A5XX_TPL1_CS_TEX_CONST;
    uint32_t samp_reg = (stage == 0) ? REG_A5XX_TPL1_VS_TEX_SAMP :
                        (stage == 1) ? REG_A5XX_TPL1_FS_TEX_SAMP :
+                       (stage == 3) ? REG_A5XX_TPL1_GS_TEX_SAMP :
+                       (stage == 4) ? REG_A5XX_TPL1_HS_TEX_SAMP :
+                       (stage == 5) ? REG_A5XX_TPL1_DS_TEX_SAMP :
                                       REG_A5XX_TPL1_CS_TEX_SAMP;
    emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
    emit_pkt4(&p, con_reg, 2);
@@ -3317,9 +3350,10 @@ tu_a5xx_hw_emit_xs_consts(uint32_t *out, int stage,
       return 0;
    uint32_t *p = out;
    uint32_t aligned = (count_dwords + 3u) & ~3u;
-   enum a4xx_state_block sb = (stage == 3) ? SB4_GS_SHADER :
-                              (stage == 2) ? SB4_HS_SHADER :
-                              (stage == 4) ? SB4_DS_SHADER :
+   enum a4xx_state_block sb = (stage == 5) ? SB4_DS_SHADER :
+                              (stage == 4) ? SB4_HS_SHADER :
+                              (stage == 3) ? SB4_GS_SHADER :
+                              (stage == 2) ? SB4_CS_SHADER :
                               (stage == 1) ? SB4_FS_SHADER : SB4_VS_SHADER;
    emit_pkt7(&p, CP_LOAD_STATE4, 3 + aligned);
    *p++ = CP_LOAD_STATE4_0_DST_OFF(dst_off_dwords / 4u) |

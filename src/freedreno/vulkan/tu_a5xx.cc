@@ -2268,7 +2268,7 @@ tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
    if (!st->layout || (st->layout->total_tex == 0 && st->layout->total_samp == 0))
       return;
    bool use_indirect = (st->layout->total_tex > 16u || st->layout->total_samp > 16u) &&
-                       tex_const_base && tex_samp_base && stage < 3u;
+                       tex_const_base && tex_samp_base && stage < 6u;
    uint32_t bcolor_extra_base = TU_BORDER_COLOR_BUILTIN +
       (device->vk.enabled_features.customBorderColors ? TU_BORDER_COLOR_COUNT : 0);
    uint32_t tmp[32];
@@ -7561,13 +7561,33 @@ tu_a5xx_emit_gfx_ubos(struct tu_cs *cs, struct tu_a5xx_cmd_state *st)
       tu_a5xx_emit_dwords(cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_ubos(tmp, 1, ubo_count, ubo_addrs, ubo_sizes);
       tu_a5xx_emit_dwords(cs, tmp, ndw);
+      if (st->gfx_pipeline && st->gfx_pipeline->hs_variant) {
+         ndw = tu_a5xx_hw_emit_ubos(tmp, 4, ubo_count, ubo_addrs, ubo_sizes);
+         tu_a5xx_emit_dwords(cs, tmp, ndw);
+      }
+      if (st->gfx_pipeline && st->gfx_pipeline->ds_variant) {
+         ndw = tu_a5xx_hw_emit_ubos(tmp, 5, ubo_count, ubo_addrs, ubo_sizes);
+         tu_a5xx_emit_dwords(cs, tmp, ndw);
+      }
+      if (st->gfx_pipeline && st->gfx_pipeline->gs_variant) {
+         ndw = tu_a5xx_hw_emit_ubos(tmp, 3, ubo_count, ubo_addrs, ubo_sizes);
+         tu_a5xx_emit_dwords(cs, tmp, ndw);
+      }
    }
    if (st->gfx_pipeline) {
       tu_a5xx_emit_push_consts(cs, st, st->gfx_pipeline->vs_variant, 0);
+      tu_a5xx_emit_push_consts(cs, st, st->gfx_pipeline->hs_variant, 4);
+      tu_a5xx_emit_push_consts(cs, st, st->gfx_pipeline->ds_variant, 5);
       tu_a5xx_emit_push_consts(cs, st, st->gfx_pipeline->gs_variant, 3);
       tu_a5xx_emit_push_consts(cs, st, st->gfx_pipeline->fs_variant, 1);
       tu_a5xx_emit_ubo_ranges(cs, st->gfx_pipeline->vs_variant,
                               st->gfx_pipeline->vs_binary_bo.iova, 0,
+                              ubo_addrs, ubo_sizes, ubo_count);
+      tu_a5xx_emit_ubo_ranges(cs, st->gfx_pipeline->hs_variant,
+                              st->gfx_pipeline->hs_binary_bo.iova, 4,
+                              ubo_addrs, ubo_sizes, ubo_count);
+      tu_a5xx_emit_ubo_ranges(cs, st->gfx_pipeline->ds_variant,
+                              st->gfx_pipeline->ds_binary_bo.iova, 5,
                               ubo_addrs, ubo_sizes, ubo_count);
       tu_a5xx_emit_ubo_ranges(cs, st->gfx_pipeline->gs_variant,
                               st->gfx_pipeline->gs_binary_bo.iova, 3,
@@ -7576,12 +7596,30 @@ tu_a5xx_emit_gfx_ubos(struct tu_cs *cs, struct tu_a5xx_cmd_state *st)
                               st->gfx_pipeline->fs_binary_bo.iova, 1,
                               ubo_addrs, ubo_sizes, ubo_count);
       tu_a5xx_emit_storage_images(cs, st, st->gfx_pipeline->vs_variant, 0);
+      if (st->gfx_pipeline->hs_variant)
+         tu_a5xx_emit_storage_images(cs, st, st->gfx_pipeline->hs_variant, 4);
+      if (st->gfx_pipeline->ds_variant)
+         tu_a5xx_emit_storage_images(cs, st, st->gfx_pipeline->ds_variant, 5);
+      if (st->gfx_pipeline->gs_variant)
+         tu_a5xx_emit_storage_images(cs, st, st->gfx_pipeline->gs_variant, 3);
       tu_a5xx_emit_storage_images(cs, st, st->gfx_pipeline->fs_variant, 1);
       uint64_t g_iova = st->gfx_pipeline->device->global_bo->iova;
       uint64_t bcolor_base = g_iova + gb_offset(bcolor_builtin);
       tu_a5xx_emit_sampled_textures(cs, st, 0, st->gfx_pipeline->device, bcolor_base,
                                     g_iova + gb_offset(a5xx_tex_const[0]),
                                     g_iova + gb_offset(a5xx_tex_samp[0]));
+      if (st->gfx_pipeline->hs_variant)
+         tu_a5xx_emit_sampled_textures(cs, st, 4, st->gfx_pipeline->device, bcolor_base,
+                                       g_iova + gb_offset(a5xx_tex_const[4]),
+                                       g_iova + gb_offset(a5xx_tex_samp[4]));
+      if (st->gfx_pipeline->ds_variant)
+         tu_a5xx_emit_sampled_textures(cs, st, 5, st->gfx_pipeline->device, bcolor_base,
+                                       g_iova + gb_offset(a5xx_tex_const[5]),
+                                       g_iova + gb_offset(a5xx_tex_samp[5]));
+      if (st->gfx_pipeline->gs_variant)
+         tu_a5xx_emit_sampled_textures(cs, st, 3, st->gfx_pipeline->device, bcolor_base,
+                                       g_iova + gb_offset(a5xx_tex_const[3]),
+                                       g_iova + gb_offset(a5xx_tex_samp[3]));
       tu_a5xx_emit_sampled_textures(cs, st, 1, st->gfx_pipeline->device, bcolor_base,
                                     g_iova + gb_offset(a5xx_tex_const[1]),
                                     g_iova + gb_offset(a5xx_tex_samp[1]));
@@ -7759,7 +7797,7 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
             if (hs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].size_vec4 > 0 ||
                 hs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_MAP].size_vec4 > 0 ||
                 hsv->imm_state.count > 0) {
-               uint32_t hs_consts[128] = {};
+               uint32_t hs_consts[512] = {};
                uint32_t max_dw = 0;
                if (hs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].size_vec4 > 0) {
                   uint32_t off = hs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].offset_vec4 * 4u;
@@ -7792,13 +7830,16 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
                   uint32_t total_dw = MIN2(ALIGN_POT(max_dw, 16u), (uint32_t)ARRAY_SIZE(hs_consts));
                   for (uint32_t off = 0; off < total_dw; off += 64u) {
                      uint32_t chunk = MIN2(total_dw - off, 64u);
-                     ndw = tu_a5xx_hw_emit_xs_consts(tmp, 2, off, chunk, hs_consts + off);
+                     ndw = tu_a5xx_hw_emit_xs_consts(tmp, 4, off, chunk, hs_consts + off);
                      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
                   }
                }
             }
+            uint32_t ds_prim_stride = pipe->gs_variant
+               ? (dsv->output_size * 4u * MAX2(1u, (uint32_t)pipe->gs_variant->gs.vertices_in))
+               : 0u;
             uint32_t ds_params[8] = {
-               0, dsv->output_size * 4u, hsv->output_size,
+               ds_prim_stride, dsv->output_size * 4u, hsv->output_size,
                MAX2(1u, (uint32_t)hsv->tess.tcs_vertices_out),
                (uint32_t)tpi, (uint32_t)(tpi >> 32),
                (uint32_t)tfi, (uint32_t)(tfi >> 32),
@@ -7806,7 +7847,7 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
             if (ds_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].size_vec4 > 0 ||
                 ds_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_MAP].size_vec4 > 0 ||
                 dsv->imm_state.count > 0) {
-               uint32_t ds_consts[128] = {};
+               uint32_t ds_consts[512] = {};
                uint32_t max_dw = 0;
                if (ds_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].size_vec4 > 0) {
                   uint32_t off = ds_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].offset_vec4 * 4u;
@@ -7839,7 +7880,7 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
                   uint32_t total_dw = MIN2(ALIGN_POT(max_dw, 16u), (uint32_t)ARRAY_SIZE(ds_consts));
                   for (uint32_t off = 0; off < total_dw; off += 64u) {
                      uint32_t chunk = MIN2(total_dw - off, 64u);
-                     ndw = tu_a5xx_hw_emit_xs_consts(tmp, 4, off, chunk, ds_consts + off);
+                     ndw = tu_a5xx_hw_emit_xs_consts(tmp, 5, off, chunk, ds_consts + off);
                      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
                   }
                }
@@ -7847,26 +7888,27 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
          }
       }
       if (pipe->gs_variant && pipe->vs_variant) {
-         const struct ir3_shader_variant *vs = pipe->vs_variant;
+         const struct ir3_shader_variant *prev = pipe->ds_variant ? pipe->ds_variant : pipe->vs_variant;
          const struct ir3_shader_variant *gsv = pipe->gs_variant;
-         const struct ir3_const_state *vs_cs = ir3_const_state(vs);
+         const struct ir3_const_state *prev_cs = ir3_const_state(prev);
          const struct ir3_const_state *gs_cs = ir3_const_state(gsv);
          uint32_t v_in = MAX2(1u, (uint32_t)gsv->gs.vertices_in);
-         uint32_t vs_stride = vs->output_size * 4u;
-         uint32_t params[4] = { vs_stride * v_in, vs_stride, 0, 0 };
-         if (vs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].size_vec4 > 0) {
-            uint32_t off = vs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].offset_vec4 * 4u;
+         uint32_t prev_stride = prev->output_size * 4u;
+         if (!pipe->ds_variant &&
+             prev_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].size_vec4 > 0) {
+            uint32_t params[4] = { prev_stride * v_in, prev_stride, 0, 0 };
+            uint32_t off = prev_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].offset_vec4 * 4u;
             ndw = tu_a5xx_hw_emit_xs_consts(tmp, 0, off, 4u, params);
             tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
          }
          /* Pack GS primitive_param, primitive_map, and immediates contiguously from c0. */
-         uint32_t gs_consts[128] = {};
+         uint32_t gs_consts[512] = {};
          uint32_t max_dw = 0;
          if (gs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].size_vec4 > 0) {
             uint32_t off = gs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_PARAM].offset_vec4 * 4u;
             if (off + 4u <= ARRAY_SIZE(gs_consts)) {
-               gs_consts[off + 0] = vs->output_size * MAX2(1u, vs->view_count) * v_in * 4u;
-               gs_consts[off + 1] = vs_stride;
+               gs_consts[off + 0] = prev->output_size * MAX2(1u, prev->view_count) * v_in * 4u;
+               gs_consts[off + 1] = prev_stride;
                max_dw = MAX2(max_dw, off + 4u);
             }
          }
@@ -7876,8 +7918,8 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
             uint32_t map_max = gs_cs->allocs.consts[IR3_CONST_ALLOC_PRIMITIVE_MAP].size_vec4 * 4u;
             map_dw = MIN2(map_dw, map_max);
             if (map_dw > 0 && off + map_dw <= ARRAY_SIZE(gs_consts)) {
-               memcpy(gs_consts + off, vs->output_loc,
-                      MIN2(map_dw * 4u, sizeof(vs->output_loc)));
+               memcpy(gs_consts + off, prev->output_loc,
+                      MIN2(map_dw * 4u, sizeof(prev->output_loc)));
                max_dw = MAX2(max_dw, off + map_dw);
             }
          }
