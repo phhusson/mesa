@@ -2517,6 +2517,8 @@ tu_a5xx_CreateComputePipelines_locked(VkDevice _device,
    spirv_opts.environment = NIR_SPIRV_VULKAN;
    spirv_opts.ubo_addr_format = nir_address_format_32bit_index_offset;
    spirv_opts.ssbo_addr_format = nir_address_format_32bit_index_offset;
+   spirv_opts.phys_ssbo_addr_format = nir_address_format_64bit_global;
+   spirv_opts.global_addr_format = nir_address_format_64bit_global;
    spirv_opts.shared_addr_format = nir_address_format_32bit_offset;
 
    for (uint32_t i = 0; i < count; i++)
@@ -2534,6 +2536,11 @@ tu_a5xx_CreateComputePipelines_locked(VkDevice _device,
 
       NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_ssbo | nir_var_mem_ubo,
                nir_address_format_32bit_index_offset);
+      NIR_PASS(_, nir, nir_convert_address_format, nir_var_mem_global,
+               nir_address_format_64bit_global,
+               nir_address_format_64bit_global_32bit_offset);
+      NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_global,
+               nir_address_format_64bit_global_32bit_offset);
       NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_push_const,
                nir_address_format_32bit_offset);
       NIR_PASS(_, nir, nir_lower_vars_to_explicit_types,
@@ -3708,6 +3715,8 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
    spirv_opts.environment = NIR_SPIRV_VULKAN;
    spirv_opts.ubo_addr_format = nir_address_format_32bit_index_offset;
    spirv_opts.ssbo_addr_format = nir_address_format_32bit_index_offset;
+   spirv_opts.phys_ssbo_addr_format = nir_address_format_64bit_global;
+   spirv_opts.global_addr_format = nir_address_format_64bit_global;
    spirv_opts.shared_addr_format = nir_address_format_32bit_offset;
 
    for (uint32_t i = 0; i < count; i++)
@@ -3945,6 +3954,11 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
 
          NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_ssbo | nir_var_mem_ubo,
                   nir_address_format_32bit_index_offset);
+         NIR_PASS(_, nir, nir_convert_address_format, nir_var_mem_global,
+                  nir_address_format_64bit_global,
+                  nir_address_format_64bit_global_32bit_offset);
+         NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_global,
+                  nir_address_format_64bit_global_32bit_offset);
          NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_push_const,
                   nir_address_format_32bit_offset);
          NIR_PASS(_, nir, nir_lower_global_vars_to_local);
