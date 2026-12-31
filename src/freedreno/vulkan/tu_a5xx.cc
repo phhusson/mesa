@@ -3945,6 +3945,11 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          struct ir3_shader *sh =
             ir3_shader_from_nir(device->compiler, nir, &shader_opts);
          struct ir3_shader_key key = {};
+         if (st->stage == VK_SHADER_STAGE_FRAGMENT_BIT &&
+             ci->pMultisampleState &&
+             ci->pMultisampleState->rasterizationSamples > VK_SAMPLE_COUNT_1_BIT) {
+            key.msaa = true;
+         }
          if (has_gs && (st->stage == VK_SHADER_STAGE_VERTEX_BIT ||
                         st->stage == VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT ||
                         st->stage == VK_SHADER_STAGE_GEOMETRY_BIT)) {
