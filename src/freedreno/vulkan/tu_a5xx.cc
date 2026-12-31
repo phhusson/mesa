@@ -6859,8 +6859,9 @@ tu_a5xx_emit_pipe_stencil(struct tu_cs *cs,
       sb.depth_fail_op = st->stencil_depth_fail_op[1];
       sb.compare_op = st->stencil_compare_op[1];
    }
-   bool stencil_enable = st->has_dyn_stencil_test
-      ? st->stencil_test_enable : pipe->stencil_test_enable;
+   bool rast_discard = st->has_dyn_rast_discard ? st->rast_discard : pipe->rast_discard;
+   bool stencil_enable = !rast_discard && (st->has_dyn_stencil_test
+      ? st->stencil_test_enable : pipe->stencil_test_enable);
    uint32_t tmp[16];
    unsigned ndw = tu_a5xx_hw_emit_stencil_state(
       tmp, stencil_enable && st->has_stencil, &sf, &sb);
@@ -7665,6 +7666,7 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
 {
    uint32_t tmp[512];
    if (st->gfx_dirty) {
+      bool rast_discard = st->has_dyn_rast_discard ? st->rast_discard : pipe->rast_discard;
       struct tu_a5xx_gfx_prog prog = pipe->gfx_hw_prog;
       if (st->has_dyn_primitive_restart)
          prog.primitive_restart = st->primitive_restart_enable;
@@ -7672,7 +7674,8 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_raster(
          tmp,
-         st->has_dyn_cull_mode ? st->cull_mode : pipe->cull_mode,
+         rast_discard ? (uint32_t)VK_CULL_MODE_FRONT_AND_BACK
+                      : (st->has_dyn_cull_mode ? st->cull_mode : pipe->cull_mode),
          st->has_dyn_front_face ? st->front_cw : pipe->front_cw,
          (pipe->dyn_line_width && st->has_dyn_line_width) ? st->line_width : pipe->line_width,
          st->has_dyn_depth_bias_enable ? st->depth_bias_enable : pipe->depth_bias_enable,
@@ -7691,8 +7694,8 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
          : (pipe->has_explicit_depth_clip ? pipe->depth_clip_enable : !dclamp);
       ndw = tu_a5xx_hw_emit_depth_state(
          tmp,
-         st->has_dyn_depth_test ? st->depth_test_enable : pipe->depth_test_enable,
-         st->has_dyn_depth_write ? st->depth_write_enable : pipe->depth_write_enable,
+         !rast_discard && (st->has_dyn_depth_test ? st->depth_test_enable : pipe->depth_test_enable),
+         !rast_discard && (st->has_dyn_depth_write ? st->depth_write_enable : pipe->depth_write_enable),
          st->has_dyn_depth_compare ? st->depth_compare_op : pipe->depth_compare_op,
          dclamp);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
@@ -7700,10 +7703,12 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
       uint32_t mrt_masks = st->has_dyn_color_write_mask
          ? st->mrt_write_masks : pipe->mrt_write_masks;
       uint32_t valid_mrt_masks = 0;
-      for (uint32_t mi = 0; mi < 8u; mi++) {
-         if ((st->mrt_valid_mask & (1u << mi)) &&
-             pipe->gfx_hw_prog.color_regid[mi] != (63u << 2))
-            valid_mrt_masks |= ((mrt_masks >> (mi * 4u)) & 0xfu) << (mi * 4u);
+      if (!rast_discard) {
+         for (uint32_t mi = 0; mi < 8u; mi++) {
+            if ((st->mrt_valid_mask & (1u << mi)) &&
+                pipe->gfx_hw_prog.color_regid[mi] != (63u << 2))
+               valid_mrt_masks |= ((mrt_masks >> (mi * 4u)) & 0xfu) << (mi * 4u);
+         }
       }
       bool logic_op_en = st->has_dyn_logic_op_enable
          ? st->logic_op_enable : pipe->logic_op_enable;
@@ -7753,7 +7758,6 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
          st->has_dyn_sample_mask ? st->sample_mask : pipe->sample_mask,
          pipe->force_late_z ? (pipe->gfx_hw_prog.fragcoord_compmask ? 3u : 1u) : 0u);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      bool rast_discard = st->has_dyn_rast_discard ? st->rast_discard : pipe->rast_discard;
       ndw = tu_a5xx_hw_emit_fs_output_cntl(tmp, rast_discard ? 0u : st->mrt_count,
                                            !rast_discard && pipe->fs_writes_pos, pipe->fs_posz_regid,
                                            !rast_discard && pipe->fs_writes_smask, pipe->fs_smask_regid,
@@ -7763,7 +7767,32 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
          ndw = tu_a5xx_hw_emit_msaa(tmp, pipe->samples);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       }
-      tu_a5xx_emit_pipe_vp_sc(&cmd->cs, st, pipe);
+      if (rast_discard) {
+         ndw = tu_a5xx_hw_emit_viewport_scissor(
+            tmp, st->vp_x, st->vp_y, st->vp_w, st->vp_h,
+            st->vp_min_z, st->vp_max_z, 0, 0, 0, 0);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      } else {
+         if (pipe->has_static_vp) {
+            st->vp_x = pipe->static_vp.x;
+            st->vp_y = pipe->static_vp.y;
+            st->vp_w = pipe->static_vp.width;
+            st->vp_h = pipe->static_vp.height;
+            st->vp_min_z = pipe->static_vp.minDepth;
+            st->vp_max_z = pipe->static_vp.maxDepth;
+            st->has_vp = true;
+         }
+         if (pipe->has_static_sc) {
+            st->sc_x = pipe->static_sc.offset.x;
+            st->sc_y = pipe->static_sc.offset.y;
+            st->sc_w = pipe->static_sc.extent.width;
+            st->sc_h = pipe->static_sc.extent.height;
+         }
+         ndw = tu_a5xx_hw_emit_viewport_scissor(
+            tmp, st->vp_x, st->vp_y, st->vp_w, st->vp_h,
+            st->vp_min_z, st->vp_max_z, st->sc_x, st->sc_y, st->sc_w, st->sc_h);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      }
       ndw = tu_a5xx_hw_emit_depth_clip(tmp, dclamp, dclip);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       if (pipe->vs_variant)
@@ -7962,9 +7991,6 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
    if (!st || !st->gfx_pipeline)
       return;
    struct tu_a5xx_pipeline *pipe = st->gfx_pipeline;
-   if ((st->has_dyn_rast_discard ? st->rast_discard : pipe->rast_discard) &&
-       !pipe->gfx_hw_prog.so_enable)
-      return;
    uint32_t tmp[256];
 
    tu_a5xx_emit_draw_state(cmd, st, pipe);
@@ -8279,9 +8305,6 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
    if (!st || !st->gfx_pipeline)
       return;
    struct tu_a5xx_pipeline *pipe = st->gfx_pipeline;
-   if ((st->has_dyn_rast_discard ? st->rast_discard : pipe->rast_discard) &&
-       !pipe->gfx_hw_prog.so_enable)
-      return;
    uint32_t tmp[256];
 
    tu_a5xx_emit_draw_state(cmd, st, pipe);
