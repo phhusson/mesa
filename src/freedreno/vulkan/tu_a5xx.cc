@@ -5712,17 +5712,22 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
    VkFormat cfmt = civ ? civ->format : (cimg ? cimg->format : VK_FORMAT_UNDEFINED);
    const char *gmem_env = getenv("TU_A5XX_GMEM");
    bool allow_gmem = (!gmem_env || gmem_env[0] != '0');
-   bool gmem_ok = allow_gmem &&
+   bool gmem_full_ra = (pRenderPassBegin->renderArea.offset.x == 0 &&
+                        pRenderPassBegin->renderArea.offset.y == 0 &&
+                        pRenderPassBegin->renderArea.extent.width == fb->width &&
+                        pRenderPassBegin->renderArea.extent.height == fb->height);
+   bool gmem_ok = allow_gmem && gmem_full_ra && fb->layers <= 1u &&
       (!rp || (rp->subpass_count <= 1u && !rp->has_input_att && !rp->has_self_dep)) &&
       fb->width >= 256u && fb->height >= 256u &&
       color_count == 1u && cimg && cimg->cpp == 4u && cimg->samples == 1u &&
+      (cfmt == VK_FORMAT_R8G8B8A8_UNORM ||
+       cfmt == VK_FORMAT_B8G8R8A8_UNORM ||
+       cfmt == VK_FORMAT_A8B8G8R8_UNORM_PACK32) &&
       fb->attachments[color_idx]->base_array_layer == 0u &&
       fb->attachments[color_idx]->base_mip_level == 0u &&
       (!dimg || (dimg->samples == 1u &&
                  fb->attachments[depth_idx]->base_array_layer == 0u &&
                  fb->attachments[depth_idx]->base_mip_level == 0u)) &&
-      !vk_format_is_snorm(cfmt) && !tu_a5xx_vk_fmt_is_srgb(cfmt) &&
-      !vk_format_is_int(cfmt) &&
       (!dimg || (!dimg->has_separate_stencil &&
                  (dimg->format == VK_FORMAT_D16_UNORM ||
                   dimg->format == VK_FORMAT_D24_UNORM_S8_UINT ||
