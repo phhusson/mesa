@@ -3330,13 +3330,19 @@ tu_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
             acimg->height = saved_h;
          }
       }
-      if ((pAttachments[a].aspectMask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) && dimg) {
+      VkImageAspectFlags ds_mask =
+         pAttachments[a].aspectMask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
+      if (st->rp && st->rp->dyn_no_depth)
+         ds_mask &= ~VK_IMAGE_ASPECT_DEPTH_BIT;
+      if (st->rp && st->rp->dyn_no_stencil)
+         ds_mask &= ~VK_IMAGE_ASPECT_STENCIL_BIT;
+      if (ds_mask && dimg) {
          const VkClearDepthStencilValue *ds = &pAttachments[a].clearValue.depthStencil;
          uint32_t dlvl = (div && div->base_mip_level < dimg->mip_levels) ? div->base_mip_level : 0u;
          uint32_t dbase_layer = div ? div->base_array_layer : 0u;
          uint32_t dw = MAX2(1u, dimg->width >> dlvl);
          uint32_t dh = MAX2(1u, dimg->height >> dlvl);
-         if ((pAttachments[a].aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) &&
+         if ((ds_mask & VK_IMAGE_ASPECT_STENCIL_BIT) &&
              dimg->has_separate_stencil) {
             uint32_t sb = ds->stencil & 0xffu;
             uint32_t sval = sb | (sb << 8) | (sb << 16) | (sb << 24);
@@ -3440,17 +3446,19 @@ tu_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
                   }
                }
             }
-            if (!(pAttachments[a].aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) ||
+            if (!(ds_mask & VK_IMAGE_ASPECT_DEPTH_BIT) ||
                 dimg->format == VK_FORMAT_S8_UINT)
                continue;
          }
          uint32_t val = tu_a5xx_pack_clear_depth_dword(dimg->format, ds->depth, ds->stencil);
          uint32_t zs_mask = 0;
-         if (pAttachments[a].aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT)
+         if (ds_mask & VK_IMAGE_ASPECT_DEPTH_BIT)
             zs_mask |= 0x1u;
-         if ((pAttachments[a].aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) &&
+         if ((ds_mask & VK_IMAGE_ASPECT_STENCIL_BIT) &&
              dimg->format == VK_FORMAT_D24_UNORM_S8_UINT)
             zs_mask |= 0x2u;
+         if (zs_mask == 0)
+            continue;
          uint32_t dfmt = tu_a5xx_hw_vk_to_depth_fmt((uint32_t)dimg->format);
          uint32_t lpitch = dimg->mip_pitch[dlvl] ? dimg->mip_pitch[dlvl] : dimg->pitch;
          uint32_t lsize = dimg->mip_slice_size[dlvl] ? dimg->mip_slice_size[dlvl]
