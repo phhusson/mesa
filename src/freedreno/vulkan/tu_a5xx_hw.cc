@@ -1531,13 +1531,13 @@ tu_a5xx_hw_emit_blend_mrt(uint32_t *out, bool enable,
    uint32_t *p = out;
    auto is_dual = [](uint32_t f) { return f >= 15u && f <= 18u; };
    uint32_t n_mrts = mrt_count > 0 ? (mrt_count > 8u ? 8u : mrt_count) : 1u;
-   bool any_blend = false;
+   uint32_t mrt_blend_mask = 0;
    bool dual_src = false;
    for (uint32_t i = 0; i < n_mrts; i++) {
       bool b_en = (mrt_blends && i < mrt_blend_count) ? (mrt_blends[i].enable && !logic_op_enable)
                                                       : (enable && !logic_op_enable);
       if (i < mrt_count && b_en) {
-         any_blend = true;
+         mrt_blend_mask |= (1u << i);
          uint32_t sc = (mrt_blends && i < mrt_blend_count) ? mrt_blends[i].src_c : src_c;
          uint32_t dc = (mrt_blends && i < mrt_blend_count) ? mrt_blends[i].dst_c : dst_c;
          uint32_t sa = (mrt_blends && i < mrt_blend_count) ? mrt_blends[i].src_a : src_a;
@@ -1551,8 +1551,11 @@ tu_a5xx_hw_emit_blend_mrt(uint32_t *out, bool enable,
    bool rop_reads_dst = logic_op_enable &&
                         rop != ROP_CLEAR && rop != ROP_COPY &&
                         rop != ROP_COPY_INVERTED && rop != ROP_SET;
+   if (rop_reads_dst)
+      mrt_blend_mask |= (mrt_count > 0 ? ((1u << n_mrts) - 1u) : 1u);
    emit_pkt4(&p, REG_A5XX_RB_BLEND_CNTL, 1);
-   *p++ = A5XX_RB_BLEND_CNTL_ENABLE_BLEND((any_blend || rop_reads_dst) ? 1u : 0u) |
+   *p++ = A5XX_RB_BLEND_CNTL_ENABLE_BLEND(mrt_blend_mask) |
+          (mrt_count > 1u ? A5XX_RB_BLEND_CNTL_INDEPENDENT_BLEND : 0u) |
           (dual_src ? A5XX_RB_BLEND_CNTL_DUAL_COLOR_IN_ENABLE : 0u) |
           (alpha_to_coverage ? A5XX_RB_BLEND_CNTL_ALPHA_TO_COVERAGE : 0u) |
           (alpha_to_one ? A5XX_RB_BLEND_CNTL_ALPHA_TO_ONE : 0u) |
@@ -1622,7 +1625,7 @@ tu_a5xx_hw_emit_blend_mrt(uint32_t *out, bool enable,
    *p++ = A5XX_RB_BLEND_ALPHA_F32(c3);
 
    emit_pkt4(&p, REG_A5XX_SP_BLEND_CNTL, 1);
-   *p++ = A5XX_SP_BLEND_CNTL_ENABLE_BLEND((any_blend || rop_reads_dst) ? 1u : 0u) |
+   *p++ = A5XX_SP_BLEND_CNTL_ENABLE_BLEND(mrt_blend_mask) |
           (dual_src ? A5XX_SP_BLEND_CNTL_DUAL_COLOR_IN_ENABLE : 0u) |
           (alpha_to_coverage ? A5XX_SP_BLEND_CNTL_ALPHA_TO_COVERAGE : 0u) |
           A5XX_SP_BLEND_CNTL_UNK8;
