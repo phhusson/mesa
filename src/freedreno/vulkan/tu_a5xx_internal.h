@@ -372,6 +372,7 @@ struct tu_a5xx_cmd_state {
    uint32_t mrt_count;
    uint32_t mrt_valid_mask;
    bool mrt0_no_logic_op;
+   bool has_depth;
    bool has_stencil;
    bool cs_dirty;
    bool gfx_dirty;
@@ -621,6 +622,13 @@ tu_a5xx_clear_zs_rect_blit2d(struct tu_cmd_buffer *cmd,
                              struct tu_a5xx_image *dimg,
                              uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                              uint32_t dword_val, uint32_t zs_mask);
+bool
+tu_a5xx_clear_zs_rect_3d(struct tu_cmd_buffer *cmd,
+                         VkFormat fmt, uint32_t samples,
+                         uint64_t diova, uint32_t dpitch, uint32_t dsize,
+                         uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                         bool clr_d, bool clr_s,
+                         float depth, uint32_t stencil);
 void
 tu_a5xx_copy_image_region(struct tu_cmd_buffer *cmd,
                           struct tu_a5xx_image *src,

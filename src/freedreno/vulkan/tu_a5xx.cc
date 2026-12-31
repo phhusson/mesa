@@ -505,6 +505,7 @@ tu_a5xx_BeginCommandBuffer(VkCommandBuffer commandBuffer,
             }
             if (sp->depth_att >= 0 && (uint32_t)sp->depth_att < rp->attachment_count) {
                VkFormat df = rp->formats[sp->depth_att];
+               st->has_depth = (df != VK_FORMAT_S8_UINT);
                st->has_stencil = (df == VK_FORMAT_D24_UNORM_S8_UINT ||
                                   df == VK_FORMAT_D32_SFLOAT_S8_UINT ||
                                   df == VK_FORMAT_S8_UINT);
@@ -522,6 +523,8 @@ tu_a5xx_BeginCommandBuffer(VkCommandBuffer commandBuffer,
                   continue;
                if (fb->attachments[i]->image->is_depth) {
                   struct tu_a5xx_image *di = fb->attachments[i]->image;
+                  if (di->format != VK_FORMAT_S8_UINT)
+                     st->has_depth = true;
                   if (di->format == VK_FORMAT_D24_UNORM_S8_UINT ||
                       di->format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
                       di->format == VK_FORMAT_S8_UINT)
@@ -3469,14 +3472,12 @@ tu_a5xx_image_init_layout(struct tu_a5xx_image *img,
          img->size = img->layer_size * img->array_layers;
       }
    } else {
+      uint32_t cpp_shift = eff_cpp ? (uint32_t)(ffs(eff_cpp) - 1) : 0u;
       uint32_t pitch_align = 64u;
       if (img->is_depth) {
-         if (img->format == VK_FORMAT_S8_UINT)
-            pitch_align = (eff_cpp == 1u) ? 128u : 256u;
-         else
-            pitch_align = 256u;
+         pitch_align = (eff_cpp < 4u) ? (128u << cpp_shift) : (64u << cpp_shift);
       }
-      img->pitch_align = 0;
+      img->pitch_align = (pitch_align >= 128u) ? (uint32_t)(ffs(pitch_align) - 7) : 0u;
       img->pitch = ALIGN_POT(img->width * eff_cpp, pitch_align);
       uint32_t h_align = ALIGN_POT(img->height, 32u);
       img->size = (uint64_t)img->pitch * h_align;
@@ -5803,12 +5804,14 @@ tu_a5xx_bind_subpass_mrts(struct tu_cmd_buffer *cmd,
          ndw = tu_a5xx_hw_emit_stencil_buf(tmp, siova, spitch, ssize);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       }
+      st->has_depth = (dimg->format != VK_FORMAT_S8_UINT);
       st->has_stencil = (dimg->format == VK_FORMAT_D24_UNORM_S8_UINT ||
                          dimg->format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
                          dimg->format == VK_FORMAT_S8_UINT);
    } else {
       ndw = tu_a5xx_hw_emit_depth_buf(tmp, 0, 0, 0, 0);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      st->has_depth = false;
       st->has_stencil = false;
    }
 
@@ -5885,6 +5888,7 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
    if (!ref) {
       st->mrt_count = 0;
       st->mrt_valid_mask = 0;
+      st->has_depth = false;
       st->has_stencil = false;
       uint32_t w = fb->width ? fb->width : 1u;
       uint32_t h = fb->height ? fb->height : 1u;
@@ -6068,6 +6072,7 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
    st->mrt0_no_logic_op = (cimg &&
                            (tu_a5xx_vk_fmt_is_srgb(cfmt) ||
                             vk_format_is_float(cfmt)));
+   st->has_depth = dimg && (dimg->format != VK_FORMAT_S8_UINT);
    st->has_stencil = dimg && (dimg->format == VK_FORMAT_D24_UNORM_S8_UINT ||
                               dimg->format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
                               dimg->format == VK_FORMAT_S8_UINT);
@@ -6171,7 +6176,7 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
             tu_a5xx_hw_vk_to_rb_fmt((uint32_t)afmt, &rb_fmt_clr, &swap_clr);
             for (uint32_t fl = 0; fl < fb->layers; fl++) {
                uint64_t liova = a_iova + (uint64_t)fl * a_stride;
-               if ((int)a != color_idx || fl > 0) {
+               if (color_count == 0 || (int)a != color_idxs[0] || fl > 0) {
                   ndw = tu_a5xx_hw_emit_color_rt0(tmp, rb_fmt_clr, swap_clr,
                                                   tu_a5xx_vk_fmt_is_srgb(afmt),
                                                   liova, a_pitch, aimg->size);
@@ -6268,8 +6273,13 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
                } else {
                   bool unaligned_zs = (ra_x & 15u) || (ra_y & 3u) || (ra_w & 15u) || (ra_h & 3u);
                   if (unaligned_zs &&
-                      tu_a5xx_clear_zs_rect_blit2d(cmd, adimg, ra_x, ra_y, ra_w, ra_h, val, zs_mask)) {
-                     /* cleared with 1x1 granularity */
+                      tu_a5xx_clear_zs_rect_3d(
+                         cmd, adimg->format, adimg->samples, liova, d_pitch, d_size,
+                         ra_x, ra_y, ra_w, ra_h,
+                         (zs_mask & 0x1u) != 0, (zs_mask & 0x2u) != 0,
+                         ds->depth, ds->stencil)) {
+                     depth_dirty = true;
+                     st->vtx_dirty = true;
                   } else {
                      if ((int)a != depth_idx || al != 0 || d_lvl != 0) {
                         ndw = tu_a5xx_hw_emit_depth_buf(tmp, dfmt, liova, d_pitch, d_size);
@@ -6406,6 +6416,9 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
          }
       }
       if (any_cleared) {
+         uint32_t msaa_samples = cimg ? cimg->samples : (dimg ? dimg->samples : 1u);
+         ndw = tu_a5xx_hw_emit_msaa(tmp, msaa_samples);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
          ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
          ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
@@ -6499,6 +6512,8 @@ tu_a5xx_resolve_subpass(struct tu_cmd_buffer *cmd,
       uint32_t tmp[16];
       unsigned ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      st->cs_dirty = true;
+      st->gfx_dirty = true;
    }
 }
 
@@ -7994,8 +8009,8 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
          : (pipe->has_explicit_depth_clip ? pipe->depth_clip_enable : !dclamp);
       ndw = tu_a5xx_hw_emit_depth_state(
          tmp,
-         !rast_discard && (st->has_dyn_depth_test ? st->depth_test_enable : pipe->depth_test_enable),
-         !rast_discard && (st->has_dyn_depth_write ? st->depth_write_enable : pipe->depth_write_enable),
+         !rast_discard && st->has_depth && (st->has_dyn_depth_test ? st->depth_test_enable : pipe->depth_test_enable),
+         !rast_discard && st->has_depth && (st->has_dyn_depth_write ? st->depth_write_enable : pipe->depth_write_enable),
          st->has_dyn_depth_compare ? st->depth_compare_op : pipe->depth_compare_op,
          dclamp);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
@@ -8075,10 +8090,8 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
                                            !rast_discard && pipe->fs_writes_smask, pipe->fs_smask_regid,
                                            !rast_discard && dual_src);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      if (active_mrt_count == 0) {
-         ndw = tu_a5xx_hw_emit_msaa(tmp, pipe->samples ? pipe->samples : 1u);
-         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      }
+      ndw = tu_a5xx_hw_emit_msaa(tmp, pipe->samples ? pipe->samples : 1u);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       if (rast_discard) {
          ndw = tu_a5xx_hw_emit_viewport_scissor(
             tmp, st->vp_x, st->vp_y, st->vp_w, st->vp_h,
