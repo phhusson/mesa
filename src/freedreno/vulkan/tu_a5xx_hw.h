@@ -155,6 +155,9 @@ unsigned tu_a5xx_hw_emit_preamble(uint32_t *out, uint32_t gpu_id,
 unsigned tu_a5xx_hw_emit_mem_write(uint32_t *out, uint64_t dst_addr,
                                    uint32_t value, uint32_t count_dwords);
 
+/* Emit CP_WAIT_REG_MEM polling *(uint32_t*)iova == ref. */
+unsigned tu_a5xx_hw_emit_wait_mem_eq(uint32_t *out, uint64_t iova, uint32_t ref);
+
 /* Emit CP_MEM_WRITE repeating a multi-dword pattern (up to 64 dwords total). */
 unsigned tu_a5xx_hw_emit_mem_write_pattern(uint32_t *out, uint64_t dst_addr,
                                            const uint32_t *pat,

@@ -162,6 +162,21 @@ tu_a5xx_hw_emit_mem_write(uint32_t *out, uint64_t dst_addr,
 }
 
 extern "C" unsigned
+tu_a5xx_hw_emit_wait_mem_eq(uint32_t *out, uint64_t iova, uint32_t ref)
+{
+   uint32_t *p = out;
+   emit_pkt7(&p, CP_WAIT_REG_MEM, 6);
+   *p++ = CP_WAIT_REG_MEM_0_FUNCTION(WRITE_EQ) |
+          CP_WAIT_REG_MEM_0_POLL(POLL_MEMORY);
+   *p++ = (uint32_t)(iova & 0xffffffffu);
+   *p++ = (uint32_t)(iova >> 32);
+   *p++ = CP_WAIT_REG_MEM_3_REF(ref);
+   *p++ = CP_WAIT_REG_MEM_4_MASK(~0u);
+   *p++ = CP_WAIT_REG_MEM_5_DELAY_LOOP_CYCLES(20u);
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
 tu_a5xx_hw_emit_mem_write_pattern(uint32_t *out, uint64_t dst_addr,
                                   const uint32_t *pat, uint32_t pat_dwords,
                                   uint32_t repeat_count)

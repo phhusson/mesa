@@ -606,12 +606,20 @@ tu_a5xx_CmdSetEvent(VkCommandBuffer commandBuffer, VkEvent _event,
 {
    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(tu_event, event, _event);
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
    (void)stageMask;
    if (!event)
       return;
-   uint32_t tmp[16];
-   unsigned ndw = tu_a5xx_hw_emit_cache_flush_ts(
-      tmp, cmd->device->global_bo->iova, 0);
+   if (st && st->gmem_active)
+      tu_a5xx_gmem_flush_to_sysmem(cmd, st);
+   uint32_t tmp[32];
+   unsigned ndw;
+   if (st && st->rp) {
+      ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
+   } else {
+      ndw = tu_a5xx_hw_emit_cache_flush_ts(
+         tmp, cmd->device->global_bo->iova, 0);
+   }
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    ndw = tu_a5xx_hw_emit_mem_write(tmp, event->bo.iova, 1u, 1u);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
@@ -623,10 +631,13 @@ tu_a5xx_CmdResetEvent(VkCommandBuffer commandBuffer, VkEvent _event,
 {
    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(tu_event, event, _event);
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
    (void)stageMask;
    if (!event)
       return;
-   uint32_t tmp[16];
+   if (st && st->gmem_active)
+      tu_a5xx_gmem_flush_to_sysmem(cmd, st);
+   uint32_t tmp[32];
    unsigned ndw = tu_a5xx_hw_emit_cache_flush_ts(
       tmp, cmd->device->global_bo->iova, 0);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
@@ -646,11 +657,35 @@ tu_a5xx_CmdWaitEvents(VkCommandBuffer commandBuffer,
                       uint32_t imageMemoryBarrierCount,
                       const VkImageMemoryBarrier *pImageMemoryBarriers)
 {
-   (void)commandBuffer; (void)eventCount; (void)pEvents;
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
    (void)srcStageMask; (void)dstStageMask;
    (void)memoryBarrierCount; (void)pMemoryBarriers;
    (void)bufferMemoryBarrierCount; (void)pBufferMemoryBarriers;
    (void)imageMemoryBarrierCount; (void)pImageMemoryBarriers;
+   if (st && st->gmem_active)
+      tu_a5xx_gmem_flush_to_sysmem(cmd, st);
+   uint32_t tmp[32];
+   for (uint32_t i = 0; i < eventCount; i++) {
+      VK_FROM_HANDLE(tu_event, event, pEvents[i]);
+      if (!event)
+         continue;
+      unsigned ndw = tu_a5xx_hw_emit_wait_mem_eq(tmp, event->bo.iova, 1u);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   }
+   if (st && st->rp) {
+      unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(
+         tmp, cmd->device->global_bo->iova);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   } else {
+      unsigned ndw = tu_a5xx_hw_emit_cache_flush_ts(
+         tmp, cmd->device->global_bo->iova, 0);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   }
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -674,7 +709,9 @@ tu_a5xx_CmdWaitEvents2(VkCommandBuffer commandBuffer,
                        uint32_t eventCount, const VkEvent *pEvents,
                        const VkDependencyInfo *pDependencyInfos)
 {
-   (void)commandBuffer; (void)eventCount; (void)pEvents; (void)pDependencyInfos;
+   (void)pDependencyInfos;
+   tu_a5xx_CmdWaitEvents(commandBuffer, eventCount, pEvents,
+                         0, 0, 0, NULL, 0, NULL, 0, NULL);
 }
 
 static inline uint64_t
@@ -4323,6 +4360,11 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
             .lower_txp = ~0u,
          };
          NIR_PASS(_, nir, nir_lower_tex, &tex_opts);
+         NIR_PASS(_, nir, nir_lower_var_copies);
+         {
+            struct ir3_optimize_options optimize_options = {};
+            ir3_optimize_loop(device->compiler, &optimize_options, nir);
+         }
          ir3_nir_lower_io_vars_to_temporaries(nir);
          nir_assign_io_var_locations(nir, nir_var_shader_in);
          nir_assign_io_var_locations(nir, nir_var_shader_out);
@@ -6603,11 +6645,18 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
          }
       }
       if (depth_dirty && dimg) {
+         const struct tu_a5xx_image_view *div =
+            (depth_idx >= 0) ? fb->attachments[depth_idx] : NULL;
+         uint32_t dlvl = (div && div->base_mip_level < dimg->mip_levels)
+            ? div->base_mip_level : 0u;
+         uint32_t dlayer = div ? div->base_array_layer : 0u;
          uint32_t dfmt = tu_a5xx_hw_vk_to_depth_fmt((uint32_t)dimg->format);
-         uint32_t dsize = dimg->format == VK_FORMAT_D32_SFLOAT_S8_UINT
-                             ? dimg->stencil_offset : dimg->size;
-         uint64_t diova = dimg->iova;
-         uint32_t dpitch = dimg->pitch;
+         uint32_t dsize = dimg->mip_slice_size[dlvl] ? dimg->mip_slice_size[dlvl]
+            : (dimg->format == VK_FORMAT_D32_SFLOAT_S8_UINT
+               ? dimg->stencil_offset : dimg->size);
+         uint64_t diova = dimg->iova + dimg->mip_offset[dlvl] +
+                          (uint64_t)dlayer * dimg->layer_size;
+         uint32_t dpitch = dimg->mip_pitch[dlvl] ? dimg->mip_pitch[dlvl] : dimg->pitch;
          if (dimg->format == VK_FORMAT_S8_UINT) {
             dfmt = 4; /* DEPTH5_32 */
             uint32_t dsamp = dimg->samples > 1u ? dimg->samples : 1u;
@@ -6618,9 +6667,13 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
          ndw = tu_a5xx_hw_emit_depth_buf(tmp, dfmt, diova, dpitch, dsize);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
          if (dimg->has_separate_stencil) {
-            ndw = tu_a5xx_hw_emit_stencil_buf(tmp, dimg->stencil_iova,
-                                              dimg->stencil_pitch,
-                                              dimg->stencil_size);
+            uint64_t siova = dimg->stencil_iova + dimg->stencil_mip_offset[dlvl] +
+                             (uint64_t)dlayer * dimg->stencil_layer_size;
+            uint32_t spitch = dimg->stencil_mip_pitch[dlvl]
+               ? dimg->stencil_mip_pitch[dlvl] : dimg->stencil_pitch;
+            uint32_t ssize = dimg->stencil_layer_size
+               ? dimg->stencil_layer_size : dimg->stencil_size;
+            ndw = tu_a5xx_hw_emit_stencil_buf(tmp, siova, spitch, ssize);
             tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
          }
       }
@@ -8152,38 +8205,6 @@ tu_a5xx_emit_gfx_ubos(struct tu_cs *cs, struct tu_a5xx_cmd_state *st)
       tu_a5xx_emit_sampled_textures(cs, st, 1, st->gfx_pipeline->device, bcolor_base,
                                     g_iova + gb_offset(a5xx_tex_const[1]),
                                     g_iova + gb_offset(a5xx_tex_samp[1]));
-   }
-}
-
-static void
-tu_a5xx_emit_pipe_vp_sc(struct tu_cs *cs,
-                        struct tu_a5xx_cmd_state *st,
-                        const struct tu_a5xx_pipeline *pipe)
-{
-   bool changed = false;
-   if (pipe->has_static_vp) {
-      st->vp_x = pipe->static_vp.x;
-      st->vp_y = pipe->static_vp.y;
-      st->vp_w = pipe->static_vp.width;
-      st->vp_h = pipe->static_vp.height;
-      st->vp_min_z = pipe->static_vp.minDepth;
-      st->vp_max_z = pipe->static_vp.maxDepth;
-      st->has_vp = true;
-      changed = true;
-   }
-   if (pipe->has_static_sc) {
-      st->sc_x = pipe->static_sc.offset.x;
-      st->sc_y = pipe->static_sc.offset.y;
-      st->sc_w = pipe->static_sc.extent.width;
-      st->sc_h = pipe->static_sc.extent.height;
-      changed = true;
-   }
-   if (changed) {
-      uint32_t tmp[32];
-      unsigned ndw = tu_a5xx_hw_emit_viewport_scissor(
-         tmp, st->vp_x, st->vp_y, st->vp_w, st->vp_h,
-         st->vp_min_z, st->vp_max_z, st->sc_x, st->sc_y, st->sc_w, st->sc_h);
-      tu_a5xx_emit_dwords(cs, tmp, ndw);
    }
 }
 
