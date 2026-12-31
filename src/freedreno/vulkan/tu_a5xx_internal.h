@@ -260,6 +260,40 @@ VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_framebuffer, base,
                                VkFramebuffer,
                                VK_OBJECT_TYPE_FRAMEBUFFER)
 
+enum tu_a5xx_dyn_state_bits : uint64_t {
+   TU_A5XX_DYN_VIEWPORT               = 1ull << 0,
+   TU_A5XX_DYN_SCISSOR                = 1ull << 1,
+   TU_A5XX_DYN_LINE_WIDTH             = 1ull << 2,
+   TU_A5XX_DYN_DEPTH_BIAS             = 1ull << 3,
+   TU_A5XX_DYN_BLEND_CONSTANTS        = 1ull << 4,
+   TU_A5XX_DYN_STENCIL_COMPARE_MASK   = 1ull << 5,
+   TU_A5XX_DYN_STENCIL_WRITE_MASK     = 1ull << 6,
+   TU_A5XX_DYN_STENCIL_REFERENCE      = 1ull << 7,
+   TU_A5XX_DYN_CULL_MODE              = 1ull << 8,
+   TU_A5XX_DYN_FRONT_FACE             = 1ull << 9,
+   TU_A5XX_DYN_PRIMITIVE_TOPOLOGY     = 1ull << 10,
+   TU_A5XX_DYN_VTX_STRIDE             = 1ull << 11,
+   TU_A5XX_DYN_DEPTH_TEST_ENABLE      = 1ull << 12,
+   TU_A5XX_DYN_DEPTH_WRITE_ENABLE     = 1ull << 13,
+   TU_A5XX_DYN_DEPTH_COMPARE_OP       = 1ull << 14,
+   TU_A5XX_DYN_STENCIL_TEST_ENABLE    = 1ull << 15,
+   TU_A5XX_DYN_STENCIL_OP             = 1ull << 16,
+   TU_A5XX_DYN_RAST_DISCARD           = 1ull << 17,
+   TU_A5XX_DYN_DEPTH_BIAS_ENABLE      = 1ull << 18,
+   TU_A5XX_DYN_PRIMITIVE_RESTART      = 1ull << 19,
+   TU_A5XX_DYN_LOGIC_OP               = 1ull << 20,
+   TU_A5XX_DYN_LOGIC_OP_ENABLE        = 1ull << 21,
+   TU_A5XX_DYN_DEPTH_CLAMP_ENABLE     = 1ull << 22,
+   TU_A5XX_DYN_DEPTH_CLIP_ENABLE      = 1ull << 23,
+   TU_A5XX_DYN_POLYGON_MODE           = 1ull << 24,
+   TU_A5XX_DYN_SAMPLE_MASK            = 1ull << 25,
+   TU_A5XX_DYN_ALPHA_TO_COVERAGE      = 1ull << 26,
+   TU_A5XX_DYN_ALPHA_TO_ONE           = 1ull << 27,
+   TU_A5XX_DYN_COLOR_BLEND_ENABLE     = 1ull << 28,
+   TU_A5XX_DYN_COLOR_BLEND_EQUATION   = 1ull << 29,
+   TU_A5XX_DYN_COLOR_WRITE_MASK       = 1ull << 30,
+};
+
 struct tu_a5xx_pipeline {
    struct vk_object_base base;
    bool is_compute;
@@ -309,8 +343,7 @@ struct tu_a5xx_pipeline {
    uint32_t polygon_mode;
    bool front_cw;
    float line_width;
-   bool dyn_line_width;
-   bool dyn_depth_bias;
+   uint64_t dyn_mask;
    bool depth_bias_enable;
    float depth_bias_constant;
    float depth_bias_clamp;
@@ -382,6 +415,7 @@ struct tu_a5xx_cmd_state {
    float vp_x, vp_y, vp_w, vp_h, vp_min_z, vp_max_z;
    uint32_t sc_x, sc_y, sc_w, sc_h;
    bool has_vp;
+   bool has_sc;
    bool has_dyn_depth_bias;
    float depth_bias_constant;
    float depth_bias_clamp;

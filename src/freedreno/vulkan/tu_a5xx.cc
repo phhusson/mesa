@@ -4156,7 +4156,80 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          pipe->depth_bias_clamp = ci->pRasterizationState->depthBiasClamp;
          pipe->depth_bias_slope = ci->pRasterizationState->depthBiasSlopeFactor;
       }
-      bool rast_discard = ci->pRasterizationState &&
+      if (ci->pDynamicState) {
+         for (uint32_t d = 0; d < ci->pDynamicState->dynamicStateCount; d++) {
+            switch (ci->pDynamicState->pDynamicStates[d]) {
+            case VK_DYNAMIC_STATE_VIEWPORT:
+            case VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT:
+               pipe->dyn_mask |= TU_A5XX_DYN_VIEWPORT; break;
+            case VK_DYNAMIC_STATE_SCISSOR:
+            case VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT:
+               pipe->dyn_mask |= TU_A5XX_DYN_SCISSOR; break;
+            case VK_DYNAMIC_STATE_LINE_WIDTH:
+               pipe->dyn_mask |= TU_A5XX_DYN_LINE_WIDTH; break;
+            case VK_DYNAMIC_STATE_DEPTH_BIAS:
+               pipe->dyn_mask |= TU_A5XX_DYN_DEPTH_BIAS; break;
+            case VK_DYNAMIC_STATE_BLEND_CONSTANTS:
+               pipe->dyn_mask |= TU_A5XX_DYN_BLEND_CONSTANTS; break;
+            case VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK:
+               pipe->dyn_mask |= TU_A5XX_DYN_STENCIL_COMPARE_MASK; break;
+            case VK_DYNAMIC_STATE_STENCIL_WRITE_MASK:
+               pipe->dyn_mask |= TU_A5XX_DYN_STENCIL_WRITE_MASK; break;
+            case VK_DYNAMIC_STATE_STENCIL_REFERENCE:
+               pipe->dyn_mask |= TU_A5XX_DYN_STENCIL_REFERENCE; break;
+            case VK_DYNAMIC_STATE_CULL_MODE:
+               pipe->dyn_mask |= TU_A5XX_DYN_CULL_MODE; break;
+            case VK_DYNAMIC_STATE_FRONT_FACE:
+               pipe->dyn_mask |= TU_A5XX_DYN_FRONT_FACE; break;
+            case VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY:
+               pipe->dyn_mask |= TU_A5XX_DYN_PRIMITIVE_TOPOLOGY; break;
+            case VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE:
+               pipe->dyn_mask |= TU_A5XX_DYN_VTX_STRIDE; break;
+            case VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE:
+               pipe->dyn_mask |= TU_A5XX_DYN_DEPTH_TEST_ENABLE; break;
+            case VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE:
+               pipe->dyn_mask |= TU_A5XX_DYN_DEPTH_WRITE_ENABLE; break;
+            case VK_DYNAMIC_STATE_DEPTH_COMPARE_OP:
+               pipe->dyn_mask |= TU_A5XX_DYN_DEPTH_COMPARE_OP; break;
+            case VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE:
+               pipe->dyn_mask |= TU_A5XX_DYN_STENCIL_TEST_ENABLE; break;
+            case VK_DYNAMIC_STATE_STENCIL_OP:
+               pipe->dyn_mask |= TU_A5XX_DYN_STENCIL_OP; break;
+            case VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE:
+               pipe->dyn_mask |= TU_A5XX_DYN_RAST_DISCARD; break;
+            case VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE:
+               pipe->dyn_mask |= TU_A5XX_DYN_DEPTH_BIAS_ENABLE; break;
+            case VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE:
+               pipe->dyn_mask |= TU_A5XX_DYN_PRIMITIVE_RESTART; break;
+            case VK_DYNAMIC_STATE_LOGIC_OP_EXT:
+               pipe->dyn_mask |= TU_A5XX_DYN_LOGIC_OP; break;
+            case VK_DYNAMIC_STATE_LOGIC_OP_ENABLE_EXT:
+               pipe->dyn_mask |= TU_A5XX_DYN_LOGIC_OP_ENABLE; break;
+            case VK_DYNAMIC_STATE_DEPTH_CLAMP_ENABLE_EXT:
+               pipe->dyn_mask |= TU_A5XX_DYN_DEPTH_CLAMP_ENABLE; break;
+            case VK_DYNAMIC_STATE_DEPTH_CLIP_ENABLE_EXT:
+               pipe->dyn_mask |= TU_A5XX_DYN_DEPTH_CLIP_ENABLE; break;
+            case VK_DYNAMIC_STATE_POLYGON_MODE_EXT:
+               pipe->dyn_mask |= TU_A5XX_DYN_POLYGON_MODE; break;
+            case VK_DYNAMIC_STATE_SAMPLE_MASK_EXT:
+               pipe->dyn_mask |= TU_A5XX_DYN_SAMPLE_MASK; break;
+            case VK_DYNAMIC_STATE_ALPHA_TO_COVERAGE_ENABLE_EXT:
+               pipe->dyn_mask |= TU_A5XX_DYN_ALPHA_TO_COVERAGE; break;
+            case VK_DYNAMIC_STATE_ALPHA_TO_ONE_ENABLE_EXT:
+               pipe->dyn_mask |= TU_A5XX_DYN_ALPHA_TO_ONE; break;
+            case VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT:
+               pipe->dyn_mask |= TU_A5XX_DYN_COLOR_BLEND_ENABLE; break;
+            case VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT:
+               pipe->dyn_mask |= TU_A5XX_DYN_COLOR_BLEND_EQUATION; break;
+            case VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT:
+               pipe->dyn_mask |= TU_A5XX_DYN_COLOR_WRITE_MASK; break;
+            default:
+               break;
+            }
+         }
+      }
+      bool rast_discard = !(pipe->dyn_mask & TU_A5XX_DYN_RAST_DISCARD) &&
+                          ci->pRasterizationState &&
                           ci->pRasterizationState->rasterizerDiscardEnable;
       VK_FROM_HANDLE(tu_a5xx_render_pass, rp, ci->renderPass);
       bool has_color_att = false, has_depth_att = false;
@@ -4244,26 +4317,15 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          pipe->stencil_back.write_mask = sb->writeMask;
          pipe->stencil_back.reference = sb->reference;
       }
-      bool dyn_vp = false, dyn_sc = false;
-      if (ci->pDynamicState) {
-         for (uint32_t d = 0; d < ci->pDynamicState->dynamicStateCount; d++) {
-            if (ci->pDynamicState->pDynamicStates[d] == VK_DYNAMIC_STATE_VIEWPORT)
-               dyn_vp = true;
-            if (ci->pDynamicState->pDynamicStates[d] == VK_DYNAMIC_STATE_SCISSOR)
-               dyn_sc = true;
-            if (ci->pDynamicState->pDynamicStates[d] == VK_DYNAMIC_STATE_LINE_WIDTH)
-               pipe->dyn_line_width = true;
-            if (ci->pDynamicState->pDynamicStates[d] == VK_DYNAMIC_STATE_DEPTH_BIAS)
-               pipe->dyn_depth_bias = true;
-         }
-      }
       if (!rast_discard && ci->pViewportState) {
-         if (!dyn_vp && ci->pViewportState->viewportCount > 0 &&
+         if (!(pipe->dyn_mask & TU_A5XX_DYN_VIEWPORT) &&
+             ci->pViewportState->viewportCount > 0 &&
              ci->pViewportState->pViewports) {
             pipe->has_static_vp = true;
             pipe->static_vp = ci->pViewportState->pViewports[0];
          }
-         if (!dyn_sc && ci->pViewportState->scissorCount > 0 &&
+         if (!(pipe->dyn_mask & TU_A5XX_DYN_SCISSOR) &&
+             ci->pViewportState->scissorCount > 0 &&
              ci->pViewportState->pScissors) {
             pipe->has_static_sc = true;
             pipe->static_sc = ci->pViewportState->pScissors[0];
@@ -7512,27 +7574,37 @@ tu_a5xx_emit_pipe_stencil(struct tu_cs *cs,
 {
    struct tu_a5xx_stencil_op_state sf = pipe->stencil_front;
    struct tu_a5xx_stencil_op_state sb = pipe->stencil_back;
-   if (st->has_dyn_stencil_cmask[0]) sf.compare_mask = st->stencil_cmask[0];
-   if (st->has_dyn_stencil_cmask[1]) sb.compare_mask = st->stencil_cmask[1];
-   if (st->has_dyn_stencil_wmask[0]) sf.write_mask = st->stencil_wmask[0];
-   if (st->has_dyn_stencil_wmask[1]) sb.write_mask = st->stencil_wmask[1];
-   if (st->has_dyn_stencil_ref[0])   sf.reference = st->stencil_ref[0];
-   if (st->has_dyn_stencil_ref[1])   sb.reference = st->stencil_ref[1];
-   if (st->has_dyn_stencil_op[0]) {
-      sf.fail_op = st->stencil_fail_op[0];
-      sf.pass_op = st->stencil_pass_op[0];
-      sf.depth_fail_op = st->stencil_depth_fail_op[0];
-      sf.compare_op = st->stencil_compare_op[0];
+   if (pipe->dyn_mask & TU_A5XX_DYN_STENCIL_COMPARE_MASK) {
+      if (st->has_dyn_stencil_cmask[0]) sf.compare_mask = st->stencil_cmask[0];
+      if (st->has_dyn_stencil_cmask[1]) sb.compare_mask = st->stencil_cmask[1];
    }
-   if (st->has_dyn_stencil_op[1]) {
-      sb.fail_op = st->stencil_fail_op[1];
-      sb.pass_op = st->stencil_pass_op[1];
-      sb.depth_fail_op = st->stencil_depth_fail_op[1];
-      sb.compare_op = st->stencil_compare_op[1];
+   if (pipe->dyn_mask & TU_A5XX_DYN_STENCIL_WRITE_MASK) {
+      if (st->has_dyn_stencil_wmask[0]) sf.write_mask = st->stencil_wmask[0];
+      if (st->has_dyn_stencil_wmask[1]) sb.write_mask = st->stencil_wmask[1];
    }
-   bool rast_discard = st->has_dyn_rast_discard ? st->rast_discard : pipe->rast_discard;
-   bool stencil_enable = !rast_discard && (st->has_dyn_stencil_test
-      ? st->stencil_test_enable : pipe->stencil_test_enable);
+   if (pipe->dyn_mask & TU_A5XX_DYN_STENCIL_REFERENCE) {
+      if (st->has_dyn_stencil_ref[0])   sf.reference = st->stencil_ref[0];
+      if (st->has_dyn_stencil_ref[1])   sb.reference = st->stencil_ref[1];
+   }
+   if (pipe->dyn_mask & TU_A5XX_DYN_STENCIL_OP) {
+      if (st->has_dyn_stencil_op[0]) {
+         sf.fail_op = st->stencil_fail_op[0];
+         sf.pass_op = st->stencil_pass_op[0];
+         sf.depth_fail_op = st->stencil_depth_fail_op[0];
+         sf.compare_op = st->stencil_compare_op[0];
+      }
+      if (st->has_dyn_stencil_op[1]) {
+         sb.fail_op = st->stencil_fail_op[1];
+         sb.pass_op = st->stencil_pass_op[1];
+         sb.depth_fail_op = st->stencil_depth_fail_op[1];
+         sb.compare_op = st->stencil_compare_op[1];
+      }
+   }
+   bool rast_discard = ((pipe->dyn_mask & TU_A5XX_DYN_RAST_DISCARD) && st->has_dyn_rast_discard)
+      ? st->rast_discard : pipe->rast_discard;
+   bool stencil_enable = !rast_discard &&
+      (((pipe->dyn_mask & TU_A5XX_DYN_STENCIL_TEST_ENABLE) && st->has_dyn_stencil_test)
+         ? st->stencil_test_enable : pipe->stencil_test_enable);
    uint32_t tmp[16];
    unsigned ndw = tu_a5xx_hw_emit_stencil_state(
       tmp, stencil_enable && st->has_stencil, &sf, &sb);
@@ -7612,7 +7684,7 @@ tu_a5xx_CmdSetDepthBias(VkCommandBuffer commandBuffer,
    st->depth_bias_constant = depthBiasConstantFactor;
    st->depth_bias_clamp = depthBiasClamp;
    st->depth_bias_slope = depthBiasSlopeFactor;
-   if (st->gfx_pipeline && st->gfx_pipeline->dyn_depth_bias) {
+   if (st->gfx_pipeline && (st->gfx_pipeline->dyn_mask & TU_A5XX_DYN_DEPTH_BIAS)) {
       uint32_t tmp[8];
       unsigned ndw = tu_a5xx_hw_emit_depth_bias(
          tmp, depthBiasConstantFactor, depthBiasClamp, depthBiasSlopeFactor);
@@ -7627,16 +7699,26 @@ tu_a5xx_CmdSetViewport(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
    struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
-   const VkViewport *vp = &pViewports[0];
-   st->vp_x = vp->x; st->vp_y = vp->y;
-   st->vp_w = vp->width; st->vp_h = vp->height;
-   st->vp_min_z = vp->minDepth; st->vp_max_z = vp->maxDepth;
-   st->has_vp = true;
-   uint32_t tmp[32];
-   unsigned ndw = tu_a5xx_hw_emit_viewport_scissor(
-      tmp, st->vp_x, st->vp_y, st->vp_w, st->vp_h,
-      st->vp_min_z, st->vp_max_z, st->sc_x, st->sc_y, st->sc_w, st->sc_h);
-   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   if (firstViewport == 0 && viewportCount > 0 && pViewports) {
+      const VkViewport *vp = &pViewports[0];
+      st->vp_x = vp->x; st->vp_y = vp->y;
+      st->vp_w = vp->width; st->vp_h = vp->height;
+      st->vp_min_z = vp->minDepth; st->vp_max_z = vp->maxDepth;
+      st->has_vp = true;
+      if (st->gfx_pipeline && !st->gfx_dirty &&
+          (st->gfx_pipeline->dyn_mask & TU_A5XX_DYN_VIEWPORT)) {
+         const struct tu_a5xx_pipeline *p = st->gfx_pipeline;
+         uint32_t sc_x = p->has_static_sc ? p->static_sc.offset.x : st->sc_x;
+         uint32_t sc_y = p->has_static_sc ? p->static_sc.offset.y : st->sc_y;
+         uint32_t sc_w = p->has_static_sc ? p->static_sc.extent.width : st->sc_w;
+         uint32_t sc_h = p->has_static_sc ? p->static_sc.extent.height : st->sc_h;
+         uint32_t tmp[32];
+         unsigned ndw = tu_a5xx_hw_emit_viewport_scissor(
+            tmp, st->vp_x, st->vp_y, st->vp_w, st->vp_h,
+            st->vp_min_z, st->vp_max_z, sc_x, sc_y, sc_w, sc_h);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      }
+   }
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -7646,14 +7728,27 @@ tu_a5xx_CmdSetScissor(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
    struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, true);
-   const VkRect2D *sc = &pScissors[0];
-   st->sc_x = sc->offset.x; st->sc_y = sc->offset.y;
-   st->sc_w = sc->extent.width; st->sc_h = sc->extent.height;
-   uint32_t tmp[32];
-   unsigned ndw = tu_a5xx_hw_emit_viewport_scissor(
-      tmp, st->vp_x, st->vp_y, st->vp_w, st->vp_h,
-      st->vp_min_z, st->vp_max_z, st->sc_x, st->sc_y, st->sc_w, st->sc_h);
-   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   if (firstScissor == 0 && scissorCount > 0 && pScissors) {
+      const VkRect2D *sc = &pScissors[0];
+      st->sc_x = sc->offset.x; st->sc_y = sc->offset.y;
+      st->sc_w = sc->extent.width; st->sc_h = sc->extent.height;
+      st->has_sc = true;
+      if (st->gfx_pipeline && !st->gfx_dirty &&
+          (st->gfx_pipeline->dyn_mask & TU_A5XX_DYN_SCISSOR)) {
+         const struct tu_a5xx_pipeline *p = st->gfx_pipeline;
+         float vp_x = p->has_static_vp ? p->static_vp.x : st->vp_x;
+         float vp_y = p->has_static_vp ? p->static_vp.y : st->vp_y;
+         float vp_w = p->has_static_vp ? p->static_vp.width : st->vp_w;
+         float vp_h = p->has_static_vp ? p->static_vp.height : st->vp_h;
+         float vp_min_z = p->has_static_vp ? p->static_vp.minDepth : st->vp_min_z;
+         float vp_max_z = p->has_static_vp ? p->static_vp.maxDepth : st->vp_max_z;
+         uint32_t tmp[32];
+         unsigned ndw = tu_a5xx_hw_emit_viewport_scissor(
+            tmp, vp_x, vp_y, vp_w, vp_h, vp_min_z, vp_max_z,
+            st->sc_x, st->sc_y, st->sc_w, st->sc_h);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      }
+   }
 }
 
 static void
@@ -8117,7 +8212,7 @@ tu_a5xx_emit_vfd_if_needed(struct tu_cs *cs,
       }
       if (binding >= TU_A5XX_MAX_VTX_BINDINGS)
          continue;
-      if (st->has_dyn_vtx_stride[binding])
+      if ((pipe->dyn_mask & TU_A5XX_DYN_VTX_STRIDE) && st->has_dyn_vtx_stride[binding])
          stride = st->vtx_buf_stride[binding];
       attrs[cnt].iova = st->vtx_buf_iova[binding] + pipe->vtx_attrs[a].offset;
       attrs[cnt].size = st->vtx_buf_size[binding] > pipe->vtx_attrs[a].offset
@@ -8307,42 +8402,54 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
 {
    uint32_t tmp[512];
    if (st->gfx_dirty) {
-      bool rast_discard = st->has_dyn_rast_discard ? st->rast_discard : pipe->rast_discard;
+      const uint64_t dm = pipe->dyn_mask;
+      bool rast_discard = ((dm & TU_A5XX_DYN_RAST_DISCARD) && st->has_dyn_rast_discard)
+         ? st->rast_discard : pipe->rast_discard;
       struct tu_a5xx_gfx_prog prog = pipe->gfx_hw_prog;
-      if (st->has_dyn_primitive_restart)
+      if ((dm & TU_A5XX_DYN_PRIMITIVE_RESTART) && st->has_dyn_primitive_restart)
          prog.primitive_restart = st->primitive_restart_enable;
       unsigned ndw = tu_a5xx_hw_emit_gfx_program(tmp, &prog);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       ndw = tu_a5xx_hw_emit_raster(
          tmp,
          rast_discard ? (uint32_t)VK_CULL_MODE_FRONT_AND_BACK
-                      : (st->has_dyn_cull_mode ? st->cull_mode : pipe->cull_mode),
-         st->has_dyn_front_face ? st->front_cw : pipe->front_cw,
-         (pipe->dyn_line_width && st->has_dyn_line_width) ? st->line_width : pipe->line_width,
-         st->has_dyn_depth_bias_enable ? st->depth_bias_enable : pipe->depth_bias_enable,
-         st->has_dyn_polygon_mode ? st->polygon_mode : pipe->polygon_mode);
+                      : (((dm & TU_A5XX_DYN_CULL_MODE) && st->has_dyn_cull_mode)
+                            ? st->cull_mode : pipe->cull_mode),
+         ((dm & TU_A5XX_DYN_FRONT_FACE) && st->has_dyn_front_face)
+            ? st->front_cw : pipe->front_cw,
+         ((dm & TU_A5XX_DYN_LINE_WIDTH) && st->has_dyn_line_width)
+            ? st->line_width : pipe->line_width,
+         ((dm & TU_A5XX_DYN_DEPTH_BIAS_ENABLE) && st->has_dyn_depth_bias_enable)
+            ? st->depth_bias_enable : pipe->depth_bias_enable,
+         ((dm & TU_A5XX_DYN_POLYGON_MODE) && st->has_dyn_polygon_mode)
+            ? st->polygon_mode : pipe->polygon_mode);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      bool use_dyn_db = pipe->dyn_depth_bias && st->has_dyn_depth_bias;
+      bool use_dyn_db = (dm & TU_A5XX_DYN_DEPTH_BIAS) && st->has_dyn_depth_bias;
       float db_c = use_dyn_db ? st->depth_bias_constant : pipe->depth_bias_constant;
       float db_cl = use_dyn_db ? st->depth_bias_clamp : pipe->depth_bias_clamp;
       float db_s = use_dyn_db ? st->depth_bias_slope : pipe->depth_bias_slope;
       ndw = tu_a5xx_hw_emit_depth_bias(tmp, db_c, db_cl, db_s);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
-      bool dclamp = st->has_dyn_depth_clamp_enable
+      bool dclamp = ((dm & TU_A5XX_DYN_DEPTH_CLAMP_ENABLE) && st->has_dyn_depth_clamp_enable)
          ? st->depth_clamp_enable : pipe->depth_clamp_enable;
-      bool dclip = st->has_dyn_depth_clip_enable
+      bool dclip = ((dm & TU_A5XX_DYN_DEPTH_CLIP_ENABLE) && st->has_dyn_depth_clip_enable)
          ? st->depth_clip_enable
          : (pipe->has_explicit_depth_clip ? pipe->depth_clip_enable : !dclamp);
       ndw = tu_a5xx_hw_emit_depth_state(
          tmp,
-         !rast_discard && st->has_depth && (st->has_dyn_depth_test ? st->depth_test_enable : pipe->depth_test_enable),
-         !rast_discard && st->has_depth && (st->has_dyn_depth_write ? st->depth_write_enable : pipe->depth_write_enable),
-         st->has_dyn_depth_compare ? st->depth_compare_op : pipe->depth_compare_op,
+         !rast_discard && st->has_depth &&
+            (((dm & TU_A5XX_DYN_DEPTH_TEST_ENABLE) && st->has_dyn_depth_test)
+               ? st->depth_test_enable : pipe->depth_test_enable),
+         !rast_discard && st->has_depth &&
+            (((dm & TU_A5XX_DYN_DEPTH_WRITE_ENABLE) && st->has_dyn_depth_write)
+               ? st->depth_write_enable : pipe->depth_write_enable),
+         ((dm & TU_A5XX_DYN_DEPTH_COMPARE_OP) && st->has_dyn_depth_compare)
+            ? st->depth_compare_op : pipe->depth_compare_op,
          dclamp);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       tu_a5xx_emit_pipe_stencil(&cmd->cs, st, pipe);
-      uint32_t mrt_masks = st->has_dyn_color_write_mask
-         ? st->mrt_write_masks : pipe->mrt_write_masks;
+      bool use_dyn_cwm = (dm & TU_A5XX_DYN_COLOR_WRITE_MASK) && st->has_dyn_color_write_mask;
+      uint32_t mrt_masks = use_dyn_cwm ? st->mrt_write_masks : pipe->mrt_write_masks;
       uint32_t valid_mrt_masks = 0;
       if (!rast_discard) {
          for (uint32_t mi = 0; mi < 8u; mi++) {
@@ -8351,16 +8458,17 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
                valid_mrt_masks |= ((mrt_masks >> (mi * 4u)) & 0xfu) << (mi * 4u);
          }
       }
-      bool logic_op_en = st->has_dyn_logic_op_enable
+      bool logic_op_en = ((dm & TU_A5XX_DYN_LOGIC_OP_ENABLE) && st->has_dyn_logic_op_enable)
          ? st->logic_op_enable : pipe->logic_op_enable;
-      bool blend_en = st->has_dyn_blend_enable
-         ? st->blend_enable : pipe->blend_enable;
-      uint32_t bsrc_c = st->has_dyn_blend_eq ? st->blend_src_c : pipe->blend_src_c;
-      uint32_t bdst_c = st->has_dyn_blend_eq ? st->blend_dst_c : pipe->blend_dst_c;
-      uint32_t bop_c  = st->has_dyn_blend_eq ? st->blend_op_c  : pipe->blend_op_c;
-      uint32_t bsrc_a = st->has_dyn_blend_eq ? st->blend_src_a : pipe->blend_src_a;
-      uint32_t bdst_a = st->has_dyn_blend_eq ? st->blend_dst_a : pipe->blend_dst_a;
-      uint32_t bop_a  = st->has_dyn_blend_eq ? st->blend_op_a  : pipe->blend_op_a;
+      bool use_dyn_be = (dm & TU_A5XX_DYN_COLOR_BLEND_ENABLE) && st->has_dyn_blend_enable;
+      bool use_dyn_beq = (dm & TU_A5XX_DYN_COLOR_BLEND_EQUATION) && st->has_dyn_blend_eq;
+      bool blend_en = use_dyn_be ? st->blend_enable : pipe->blend_enable;
+      uint32_t bsrc_c = use_dyn_beq ? st->blend_src_c : pipe->blend_src_c;
+      uint32_t bdst_c = use_dyn_beq ? st->blend_dst_c : pipe->blend_dst_c;
+      uint32_t bop_c  = use_dyn_beq ? st->blend_op_c  : pipe->blend_op_c;
+      uint32_t bsrc_a = use_dyn_beq ? st->blend_src_a : pipe->blend_src_a;
+      uint32_t bdst_a = use_dyn_beq ? st->blend_dst_a : pipe->blend_dst_a;
+      uint32_t bop_a  = use_dyn_beq ? st->blend_op_a  : pipe->blend_op_a;
       auto is_dual_f = [](uint32_t f) { return f >= 15u && f <= 18u; };
       bool dual_src = blend_en && !logic_op_en &&
          (is_dual_f(bsrc_c) || is_dual_f(bdst_c) || is_dual_f(bsrc_a) || is_dual_f(bdst_a));
@@ -8368,13 +8476,13 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
       uint32_t mrt_blend_cnt = pipe->mrt_blend_count;
       if (mrt_blend_cnt > 0) {
          memcpy(mrt_blends, pipe->mrt_blends, mrt_blend_cnt * sizeof(mrt_blends[0]));
-         if (st->has_dyn_blend_enable)
+         if (use_dyn_be)
             mrt_blends[0].enable = st->blend_enable;
          if (logic_op_en) {
             for (uint32_t i = 0; i < mrt_blend_cnt; i++)
                mrt_blends[i].enable = false;
          }
-         if (st->has_dyn_blend_eq) {
+         if (use_dyn_beq) {
             mrt_blends[0].src_c = st->blend_src_c;
             mrt_blends[0].dst_c = st->blend_dst_c;
             mrt_blends[0].op_c = st->blend_op_c;
@@ -8383,7 +8491,8 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
             mrt_blends[0].op_a = st->blend_op_a;
          }
       }
-      bool a2c = st->has_dyn_alpha_to_coverage ? st->alpha_to_coverage : pipe->alpha_to_coverage;
+      bool a2c = ((dm & TU_A5XX_DYN_ALPHA_TO_COVERAGE) && st->has_dyn_alpha_to_coverage)
+         ? st->alpha_to_coverage : pipe->alpha_to_coverage;
       uint32_t active_mrt_count = 0;
       if (!rast_discard) {
          uint32_t m = st->mrt_valid_mask;
@@ -8397,17 +8506,21 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
       ndw = tu_a5xx_hw_emit_blend_mrt(
          tmp, blend_en && !logic_op_en,
          bsrc_c, bdst_c, bop_c, bsrc_a, bdst_a, bop_a,
-         st->has_dyn_color_write_mask ? st->color_write_mask : pipe->color_write_mask,
-         st->has_dyn_blend_constants ? st->blend_constants : pipe->blend_constants,
+         use_dyn_cwm ? st->color_write_mask : pipe->color_write_mask,
+         ((dm & TU_A5XX_DYN_BLEND_CONSTANTS) && st->has_dyn_blend_constants)
+            ? st->blend_constants : pipe->blend_constants,
          logic_op_en && !st->mrt0_no_logic_op,
-         st->has_dyn_logic_op ? st->logic_op : pipe->logic_op,
+         ((dm & TU_A5XX_DYN_LOGIC_OP) && st->has_dyn_logic_op)
+            ? st->logic_op : pipe->logic_op,
          active_mrt_count,
          valid_mrt_masks,
          mrt_blend_cnt > 0 ? mrt_blends : NULL,
          mrt_blend_cnt,
          a2c,
-         st->has_dyn_alpha_to_one ? st->alpha_to_one : pipe->alpha_to_one,
-         st->has_dyn_sample_mask ? st->sample_mask : pipe->sample_mask,
+         ((dm & TU_A5XX_DYN_ALPHA_TO_ONE) && st->has_dyn_alpha_to_one)
+            ? st->alpha_to_one : pipe->alpha_to_one,
+         ((dm & TU_A5XX_DYN_SAMPLE_MASK) && st->has_dyn_sample_mask)
+            ? st->sample_mask : pipe->sample_mask,
          pipe->force_late_z ? (pipe->gfx_hw_prog.fragcoord_compmask ? 3u : 1u) : 0u);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       uint32_t fs_mrt_count = (!rast_discard && a2c && active_mrt_count == 0) ? 1u : active_mrt_count;
@@ -8424,24 +8537,19 @@ tu_a5xx_emit_draw_state(struct tu_cmd_buffer *cmd,
             st->vp_min_z, st->vp_max_z, 0, 0, 0, 0);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       } else {
-         if (pipe->has_static_vp) {
-            st->vp_x = pipe->static_vp.x;
-            st->vp_y = pipe->static_vp.y;
-            st->vp_w = pipe->static_vp.width;
-            st->vp_h = pipe->static_vp.height;
-            st->vp_min_z = pipe->static_vp.minDepth;
-            st->vp_max_z = pipe->static_vp.maxDepth;
-            st->has_vp = true;
-         }
-         if (pipe->has_static_sc) {
-            st->sc_x = pipe->static_sc.offset.x;
-            st->sc_y = pipe->static_sc.offset.y;
-            st->sc_w = pipe->static_sc.extent.width;
-            st->sc_h = pipe->static_sc.extent.height;
-         }
+         float vp_x = pipe->has_static_vp ? pipe->static_vp.x : st->vp_x;
+         float vp_y = pipe->has_static_vp ? pipe->static_vp.y : st->vp_y;
+         float vp_w = pipe->has_static_vp ? pipe->static_vp.width : st->vp_w;
+         float vp_h = pipe->has_static_vp ? pipe->static_vp.height : st->vp_h;
+         float vp_min_z = pipe->has_static_vp ? pipe->static_vp.minDepth : st->vp_min_z;
+         float vp_max_z = pipe->has_static_vp ? pipe->static_vp.maxDepth : st->vp_max_z;
+         uint32_t sc_x = pipe->has_static_sc ? pipe->static_sc.offset.x : st->sc_x;
+         uint32_t sc_y = pipe->has_static_sc ? pipe->static_sc.offset.y : st->sc_y;
+         uint32_t sc_w = pipe->has_static_sc ? pipe->static_sc.extent.width : st->sc_w;
+         uint32_t sc_h = pipe->has_static_sc ? pipe->static_sc.extent.height : st->sc_h;
          ndw = tu_a5xx_hw_emit_viewport_scissor(
-            tmp, st->vp_x, st->vp_y, st->vp_w, st->vp_h,
-            st->vp_min_z, st->vp_max_z, st->sc_x, st->sc_y, st->sc_w, st->sc_h);
+            tmp, vp_x, vp_y, vp_w, vp_h, vp_min_z, vp_max_z,
+            sc_x, sc_y, sc_w, sc_h);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       }
       ndw = tu_a5xx_hw_emit_depth_clip(tmp, dclamp, dclip);
@@ -8649,8 +8757,9 @@ tu_a5xx_CmdDraw(VkCommandBuffer commandBuffer,
    tu_a5xx_emit_vs_driver_params(&cmd->cs, pipe->vs_variant,
                                  firstVertex, firstInstance, false);
 
-   unsigned ndw = tu_a5xx_hw_emit_draw(tmp,
-                                       st->has_dyn_topology ? st->topology : pipe->topology,
+   uint32_t topo = ((pipe->dyn_mask & TU_A5XX_DYN_PRIMITIVE_TOPOLOGY) && st->has_dyn_topology)
+      ? st->topology : pipe->topology;
+   unsigned ndw = tu_a5xx_hw_emit_draw(tmp, topo,
                                        vertexCount, instanceCount, firstVertex, firstInstance);
    if (pipe->gfx_hw_prog.has_tess) {
       st->gmem_has_gs = true;
@@ -8688,7 +8797,8 @@ tu_a5xx_CmdDrawIndirectByteCountEXT(VkCommandBuffer commandBuffer,
    tu_a5xx_emit_vs_driver_params(&cmd->cs, pipe->vs_variant,
                                  0, firstInstance, false);
 
-   uint32_t topo = st->has_dyn_topology ? st->topology : pipe->topology;
+   uint32_t topo = ((pipe->dyn_mask & TU_A5XX_DYN_PRIMITIVE_TOPOLOGY) && st->has_dyn_topology)
+      ? st->topology : pipe->topology;
    unsigned ndw = tu_a5xx_hw_emit_draw_auto(tmp, topo, instanceCount,
                                             firstInstance,
                                             cbuf->vk.device_address + counterBufferOffset,
@@ -8969,10 +9079,12 @@ tu_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer,
    uint32_t max_indices = st->idx_buf_size > (uint64_t)firstIndex * elem_sz
       ? (uint32_t)((st->idx_buf_size - (uint64_t)firstIndex * elem_sz) / elem_sz)
       : 0;
-   bool prim_restart = st->has_dyn_primitive_restart ? st->primitive_restart_enable
-                                                     : pipe->gfx_hw_prog.primitive_restart;
+   bool prim_restart = ((pipe->dyn_mask & TU_A5XX_DYN_PRIMITIVE_RESTART) && st->has_dyn_primitive_restart)
+      ? st->primitive_restart_enable : pipe->gfx_hw_prog.primitive_restart;
+   uint32_t topo = ((pipe->dyn_mask & TU_A5XX_DYN_PRIMITIVE_TOPOLOGY) && st->has_dyn_topology)
+      ? st->topology : pipe->topology;
    unsigned ndw = tu_a5xx_hw_emit_draw_indexed(
-      tmp, st->has_dyn_topology ? st->topology : pipe->topology,
+      tmp, topo,
       indexCount, instanceCount, vertexOffset, firstInstance,
       idx_iova, max_indices, is_u16, prim_restart);
    if (pipe->gfx_hw_prog.has_tess) {
@@ -9030,8 +9142,9 @@ tu_a5xx_CmdDrawIndirect(VkCommandBuffer commandBuffer,
             dp_buf, 0, dp_off / 4, 1, scratch);
          tu_a5xx_emit_dwords(&cmd->cs, dp_buf, dndw);
       }
-      unsigned ndw = tu_a5xx_hw_emit_draw_indirect(
-         tmp, st->has_dyn_topology ? st->topology : pipe->topology, iova);
+      uint32_t topo = ((pipe->dyn_mask & TU_A5XX_DYN_PRIMITIVE_TOPOLOGY) && st->has_dyn_topology)
+         ? st->topology : pipe->topology;
+      unsigned ndw = tu_a5xx_hw_emit_draw_indirect(tmp, topo, iova);
       if (pipe->gfx_hw_prog.has_tess) {
          st->gmem_has_gs = true;
          uint32_t ptype = (pipe->gfx_hw_prog.tess_mode == IR3_TESS_QUADS) ? 0u :
@@ -9091,10 +9204,12 @@ tu_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
             dp_buf, 0, dp_off / 4, 1, scratch);
          tu_a5xx_emit_dwords(&cmd->cs, dp_buf, dndw);
       }
-      bool prim_restart = st->has_dyn_primitive_restart ? st->primitive_restart_enable
-                                                        : pipe->gfx_hw_prog.primitive_restart;
+      bool prim_restart = ((pipe->dyn_mask & TU_A5XX_DYN_PRIMITIVE_RESTART) && st->has_dyn_primitive_restart)
+         ? st->primitive_restart_enable : pipe->gfx_hw_prog.primitive_restart;
+      uint32_t topo = ((pipe->dyn_mask & TU_A5XX_DYN_PRIMITIVE_TOPOLOGY) && st->has_dyn_topology)
+         ? st->topology : pipe->topology;
       unsigned ndw = tu_a5xx_hw_emit_draw_indexed_indirect(
-         tmp, st->has_dyn_topology ? st->topology : pipe->topology,
+         tmp, topo,
          st->idx_buf_iova, max_indices, is_u16, prim_restart, iova);
       if (pipe->gfx_hw_prog.has_tess) {
          st->gmem_has_gs = true;
@@ -9176,9 +9291,10 @@ tu_a5xx_emit_indirect_draw_one(struct tu_cmd_buffer *cmd,
       bndw += tu_a5xx_hw_emit_cache_flush_ts(body + bndw, cmd->device->global_bo->iova, 0);
       bndw += tu_a5xx_hw_emit_const_bo(body + bndw, 0, dp_off / 4, 1, scratch);
    }
-   uint32_t topo = st->has_dyn_topology ? st->topology : pipe->topology;
-   bool prim_restart = st->has_dyn_primitive_restart ? st->primitive_restart_enable
-                                                     : pipe->gfx_hw_prog.primitive_restart;
+   uint32_t topo = ((pipe->dyn_mask & TU_A5XX_DYN_PRIMITIVE_TOPOLOGY) && st->has_dyn_topology)
+      ? st->topology : pipe->topology;
+   bool prim_restart = ((pipe->dyn_mask & TU_A5XX_DYN_PRIMITIVE_RESTART) && st->has_dyn_primitive_restart)
+      ? st->primitive_restart_enable : pipe->gfx_hw_prog.primitive_restart;
    if (indexed)
       bndw += tu_a5xx_hw_emit_draw_indexed_indirect(
          body + bndw, topo, st->idx_buf_iova, max_indices, is_u16, prim_restart, draw_iova);
