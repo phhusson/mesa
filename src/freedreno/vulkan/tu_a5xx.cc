@@ -6403,6 +6403,68 @@ tu_a5xx_CmdEndRenderPass2(VkCommandBuffer commandBuffer,
    tu_a5xx_CmdEndRenderPass(commandBuffer);
 }
 
+void
+tu_a5xx_gmem_flush_to_sysmem(struct tu_cmd_buffer *cmd,
+                             struct tu_a5xx_cmd_state *st)
+{
+   if (!st || !st->gmem_active)
+      return;
+   st->gmem_rp_cs = cmd->cs;
+   tu_cs_end(&st->gmem_rp_cs);
+   cmd->cs = st->gmem_saved_cs;
+
+   uint32_t tmp[256];
+   uint64_t ts_addr = cmd->device->global_bo->iova;
+   struct tu_a5xx_image *cimg = st->gmem_cimg;
+   struct tu_a5xx_image *dimg = st->gmem_dimg;
+   unsigned ndw = tu_a5xx_hw_emit_sysmem_prep(
+      tmp, cmd->device->physical_device->info->num_sp_cores,
+      st->gmem_width, st->gmem_height,
+      cimg ? cimg->iova : 0, cimg ? cimg->pitch : 0,
+      cimg ? cimg->size : 0, st->gmem_swap != 0);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   if (cimg) {
+      ndw = tu_a5xx_hw_emit_color_rt0(tmp, st->gmem_rb_fmt, st->gmem_swap,
+                                      st->gmem_srgb, cimg->iova, cimg->pitch,
+                                      cimg->size);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_mrt_count(tmp, 1u);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      if (st->gmem_clear_color) {
+         ndw = tu_a5xx_hw_emit_clear_mrt0(tmp, st->gmem_width, st->gmem_height,
+                                          st->gmem_clear_rgba, ts_addr);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      }
+   }
+   if (dimg) {
+      uint32_t dsize = dimg->format == VK_FORMAT_D32_SFLOAT_S8_UINT
+                          ? dimg->stencil_offset : dimg->size;
+      ndw = tu_a5xx_hw_emit_depth_buf(tmp, st->gmem_depth_fmt, dimg->iova,
+                                      dimg->pitch, dsize);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      if (st->gmem_clear_depth) {
+         ndw = tu_a5xx_hw_emit_clear_zs_rect(tmp, 0, 0,
+                                             st->gmem_width, st->gmem_height,
+                                             st->gmem_clear_zs,
+                                             st->gmem_clear_zs_mask, ts_addr);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      }
+   }
+   ndw = tu_a5xx_hw_emit_msaa(tmp, 1u);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+
+   for (uint32_t e = 0; e < st->gmem_rp_cs.entry_count; e++) {
+      const struct tu_cs_entry *ent = &st->gmem_rp_cs.entries[e];
+      if (!ent->bo || !ent->size)
+         continue;
+      const uint32_t *dw =
+         (const uint32_t *)((const uint8_t *)ent->bo->map + ent->offset);
+      tu_a5xx_emit_dwords(&cmd->cs, dw, ent->size / 4u);
+   }
+   tu_cs_finish(&st->gmem_rp_cs);
+   st->gmem_active = false;
+}
+
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdEndRenderPass(VkCommandBuffer commandBuffer)
 {

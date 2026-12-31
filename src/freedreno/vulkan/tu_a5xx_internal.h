@@ -617,6 +617,10 @@ tu_a5xx_copy_image_region(struct tu_cmd_buffer *cmd,
                           struct tu_a5xx_image *dst,
                           const VkImageCopy2 *rg);
 
+void
+tu_a5xx_gmem_flush_to_sysmem(struct tu_cmd_buffer *cmd,
+                             struct tu_a5xx_cmd_state *st);
+
 /* Entry points and helpers provided by tu_a5xx_cmd_blit.cc */
 uint64_t
 tu_a5xx_get_staging_iova(struct tu_device *device, uint64_t need);

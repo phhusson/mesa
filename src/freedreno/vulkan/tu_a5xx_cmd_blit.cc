@@ -2508,6 +2508,8 @@ tu_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
    }
    if (!st || !st->fb || st->fb->attachment_count == 0)
       return;
+   if (st->gmem_active)
+      tu_a5xx_gmem_flush_to_sysmem(cmd, st);
    struct tu_a5xx_image *dimg = NULL;
    if (st->rp && st->cur_subpass < st->rp->subpass_count) {
       int32_t da = st->rp->subpasses[st->cur_subpass].depth_att;
