@@ -2490,11 +2490,30 @@ tu_a5xx_hw_emit_viewport_scissor(uint32_t *out,
    *p++ = A5XX_GRAS_SC_SCREEN_SCISSOR_BR_0_X(br_x) |
           A5XX_GRAS_SC_SCREEN_SCISSOR_BR_0_Y(br_y);
 
+   uint32_t vtl_x = tl_x, vtl_y = tl_y, vbr_x = br_x, vbr_y = br_y;
+   if (sc_w > 0 && sc_h > 0 && w != 0.0f && h != 0.0f) {
+      float vx0 = w >= 0.0f ? x : x + w;
+      float vx1 = w >= 0.0f ? x + w : x;
+      float vy0 = h >= 0.0f ? y : y + h;
+      float vy1 = h >= 0.0f ? y + h : y;
+      int ix0 = (int)(vx0 < 0.0f ? 0.0f : vx0);
+      int iy0 = (int)(vy0 < 0.0f ? 0.0f : vy0);
+      int ix1 = (int)(vx1) - 1;
+      int iy1 = (int)(vy1) - 1;
+      if (ix0 > (int)vtl_x) vtl_x = (uint32_t)ix0;
+      if (iy0 > (int)vtl_y) vtl_y = (uint32_t)iy0;
+      if (ix1 < (int)vbr_x) vbr_x = ix1 < 0 ? 0u : (uint32_t)ix1;
+      if (iy1 < (int)vbr_y) vbr_y = iy1 < 0 ? 0u : (uint32_t)iy1;
+      if (vtl_x > vbr_x || vtl_y > vbr_y) {
+         vtl_x = 1; vtl_y = 1; vbr_x = 0; vbr_y = 0;
+      }
+   }
+
    emit_pkt4(&p, REG_A5XX_GRAS_SC_VIEWPORT_SCISSOR_TL_0, 2);
-   *p++ = A5XX_GRAS_SC_VIEWPORT_SCISSOR_TL_0_X(tl_x) |
-          A5XX_GRAS_SC_VIEWPORT_SCISSOR_TL_0_Y(tl_y);
-   *p++ = A5XX_GRAS_SC_VIEWPORT_SCISSOR_BR_0_X(br_x) |
-          A5XX_GRAS_SC_VIEWPORT_SCISSOR_BR_0_Y(br_y);
+   *p++ = A5XX_GRAS_SC_VIEWPORT_SCISSOR_TL_0_X(vtl_x) |
+          A5XX_GRAS_SC_VIEWPORT_SCISSOR_TL_0_Y(vtl_y);
+   *p++ = A5XX_GRAS_SC_VIEWPORT_SCISSOR_BR_0_X(vbr_x) |
+          A5XX_GRAS_SC_VIEWPORT_SCISSOR_BR_0_Y(vbr_y);
 
    return (unsigned)(p - out);
 }
