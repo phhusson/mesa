@@ -2119,28 +2119,209 @@ tu_a5xx_lower_image_derefs(nir_builder *b, nir_intrinsic_instr *intr,
    }
 
    b->cursor = nir_before_instr(&intr->instr);
-   if (intr->intrinsic == nir_intrinsic_image_deref_store &&
-       nir_intrinsic_format(intr) == PIPE_FORMAT_R8G8B8A8_SNORM) {
+   enum pipe_format orig_fmt = nir_intrinsic_format(intr);
+   if (intr->intrinsic == nir_intrinsic_image_deref_store) {
       nir_def *val = intr->src[3].ssa;
-      nir_def *packed = nir_pack_snorm_4x8(b, val);
-      nir_def *v4 = nir_vec4(b, packed, packed, packed, packed);
-      nir_src_rewrite(&intr->src[3], v4);
-      nir_intrinsic_set_format(intr, PIPE_FORMAT_R32_UINT);
-      nir_intrinsic_set_src_type(intr, nir_type_uint32);
+      nir_def *r = nir_channel(b, val, 0);
+      nir_def *g = val->num_components > 1 ? nir_channel(b, val, 1) : nir_imm_int(b, 0);
+      nir_def *new_val = NULL;
+      enum pipe_format new_fmt = orig_fmt;
+      switch (orig_fmt) {
+      case PIPE_FORMAT_R8G8B8A8_SNORM: {
+         nir_def *packed = nir_pack_snorm_4x8(b, val);
+         new_val = nir_vec4(b, packed, packed, packed, packed);
+         new_fmt = PIPE_FORMAT_R32_UINT;
+         break;
+      }
+      case PIPE_FORMAT_R8G8_UINT:
+      case PIPE_FORMAT_R8G8_SINT: {
+         nir_def *p = nir_ior(b, nir_iand_imm(b, r, 0xff),
+                              nir_ishl_imm(b, nir_iand_imm(b, g, 0xff), 8));
+         new_val = nir_vec4(b, p, p, p, p);
+         new_fmt = PIPE_FORMAT_R16_UINT;
+         break;
+      }
+      case PIPE_FORMAT_R8G8_UNORM: {
+         nir_def *rg00 = nir_vec4(b, r, g, nir_imm_float(b, 0.0f), nir_imm_float(b, 0.0f));
+         nir_def *p = nir_iand_imm(b, nir_pack_unorm_4x8(b, rg00), 0xffff);
+         new_val = nir_vec4(b, p, p, p, p);
+         new_fmt = PIPE_FORMAT_R16_UINT;
+         break;
+      }
+      case PIPE_FORMAT_R8G8_SNORM: {
+         nir_def *rg00 = nir_vec4(b, r, g, nir_imm_float(b, 0.0f), nir_imm_float(b, 0.0f));
+         nir_def *p = nir_iand_imm(b, nir_pack_snorm_4x8(b, rg00), 0xffff);
+         new_val = nir_vec4(b, p, p, p, p);
+         new_fmt = PIPE_FORMAT_R16_UINT;
+         break;
+      }
+      case PIPE_FORMAT_R16G16_UINT:
+      case PIPE_FORMAT_R16G16_SINT: {
+         nir_def *p = nir_ior(b, nir_iand_imm(b, r, 0xffff),
+                              nir_ishl_imm(b, g, 16));
+         new_val = nir_vec4(b, p, p, p, p);
+         new_fmt = PIPE_FORMAT_R32_UINT;
+         break;
+      }
+      case PIPE_FORMAT_R16G16_FLOAT: {
+         nir_def *p = nir_pack_half_2x16(b, nir_vec2(b, r, g));
+         new_val = nir_vec4(b, p, p, p, p);
+         new_fmt = PIPE_FORMAT_R32_UINT;
+         break;
+      }
+      case PIPE_FORMAT_R16G16_UNORM: {
+         nir_def *p = nir_pack_unorm_2x16(b, nir_vec2(b, r, g));
+         new_val = nir_vec4(b, p, p, p, p);
+         new_fmt = PIPE_FORMAT_R32_UINT;
+         break;
+      }
+      case PIPE_FORMAT_R16G16_SNORM: {
+         nir_def *p = nir_pack_snorm_2x16(b, nir_vec2(b, r, g));
+         new_val = nir_vec4(b, p, p, p, p);
+         new_fmt = PIPE_FORMAT_R32_UINT;
+         break;
+      }
+      case PIPE_FORMAT_R32G32_UINT:
+      case PIPE_FORMAT_R32G32_SINT:
+      case PIPE_FORMAT_R32G32_FLOAT: {
+         new_val = nir_vec4(b,
+                            nir_iand_imm(b, r, 0xffff),
+                            nir_ushr_imm(b, r, 16),
+                            nir_iand_imm(b, g, 0xffff),
+                            nir_ushr_imm(b, g, 16));
+         new_fmt = PIPE_FORMAT_R16G16B16A16_UINT;
+         break;
+      }
+      default:
+         break;
+      }
+      if (new_val) {
+         nir_src_rewrite(&intr->src[3], new_val);
+         nir_intrinsic_set_format(intr, new_fmt);
+         nir_intrinsic_set_src_type(intr, nir_type_uint32);
+      }
    }
-   if (intr->intrinsic == nir_intrinsic_image_deref_load &&
-       nir_intrinsic_format(intr) == PIPE_FORMAT_R8G8B8A8_SNORM) {
-      nir_def *idx = nir_imm_int(b, slot);
-      if (deref->deref_type == nir_deref_type_array)
-         idx = nir_iadd(b, idx, deref->arr.index.ssa);
-      nir_intrinsic_set_format(intr, PIPE_FORMAT_R32_UINT);
-      nir_intrinsic_set_dest_type(intr, nir_type_uint32);
-      nir_rewrite_image_intrinsic(intr, idx, nir_image_intrinsic_type_default);
-      b->cursor = nir_after_instr(&intr->instr);
-      nir_def *raw = nir_channel(b, &intr->def, 0);
-      nir_def *unpacked = nir_unpack_snorm_4x8(b, raw);
-      nir_def_rewrite_uses_after(&intr->def, unpacked);
-      return true;
+   if (intr->intrinsic == nir_intrinsic_image_deref_load) {
+      enum pipe_format new_fmt = PIPE_FORMAT_NONE;
+      switch (orig_fmt) {
+      case PIPE_FORMAT_R8G8_UINT:
+      case PIPE_FORMAT_R8G8_SINT:
+      case PIPE_FORMAT_R8G8_UNORM:
+      case PIPE_FORMAT_R8G8_SNORM:
+         new_fmt = PIPE_FORMAT_R16_UINT;
+         break;
+      case PIPE_FORMAT_R8G8B8A8_SNORM:
+      case PIPE_FORMAT_R16G16_UINT:
+      case PIPE_FORMAT_R16G16_SINT:
+      case PIPE_FORMAT_R16G16_FLOAT:
+      case PIPE_FORMAT_R16G16_UNORM:
+      case PIPE_FORMAT_R16G16_SNORM:
+         new_fmt = PIPE_FORMAT_R32_UINT;
+         break;
+      case PIPE_FORMAT_R32G32_UINT:
+      case PIPE_FORMAT_R32G32_SINT:
+      case PIPE_FORMAT_R32G32_FLOAT:
+         new_fmt = PIPE_FORMAT_R16G16B16A16_UINT;
+         break;
+      default:
+         break;
+      }
+      if (new_fmt != PIPE_FORMAT_NONE) {
+         unsigned orig_nc = intr->def.num_components;
+         nir_def *idx = nir_imm_int(b, slot);
+         if (deref->deref_type == nir_deref_type_array)
+            idx = nir_iadd(b, idx, deref->arr.index.ssa);
+         if (new_fmt == PIPE_FORMAT_R16G16B16A16_UINT) {
+            intr->num_components = 4;
+            intr->def.num_components = 4;
+         }
+         nir_intrinsic_set_format(intr, new_fmt);
+         nir_intrinsic_set_dest_type(intr, nir_type_uint32);
+         nir_rewrite_image_intrinsic(intr, idx, nir_image_intrinsic_type_default);
+         b->cursor = nir_after_instr(&intr->instr);
+         nir_def *raw = nir_channel(b, &intr->def, 0);
+         nir_def *unpacked = NULL;
+         nir_def *zero_i = nir_imm_int(b, 0);
+         nir_def *one_i = nir_imm_int(b, 1);
+         nir_def *zero_f = nir_imm_float(b, 0.0f);
+         nir_def *one_f = nir_imm_float(b, 1.0f);
+         switch (orig_fmt) {
+         case PIPE_FORMAT_R8G8B8A8_SNORM:
+            unpacked = nir_unpack_snorm_4x8(b, raw);
+            break;
+         case PIPE_FORMAT_R8G8_UINT:
+            unpacked = nir_vec4(b, nir_iand_imm(b, raw, 0xff),
+                                nir_iand_imm(b, nir_ushr_imm(b, raw, 8), 0xff),
+                                zero_i, one_i);
+            break;
+         case PIPE_FORMAT_R8G8_SINT:
+            unpacked = nir_vec4(b,
+                                nir_ishr_imm(b, nir_ishl_imm(b, raw, 24), 24),
+                                nir_ishr_imm(b, nir_ishl_imm(b, raw, 16), 24),
+                                zero_i, one_i);
+            break;
+         case PIPE_FORMAT_R8G8_UNORM: {
+            nir_def *u = nir_unpack_unorm_4x8(b, raw);
+            unpacked = nir_vec4(b, nir_channel(b, u, 0), nir_channel(b, u, 1),
+                                zero_f, one_f);
+            break;
+         }
+         case PIPE_FORMAT_R8G8_SNORM: {
+            nir_def *u = nir_unpack_snorm_4x8(b, raw);
+            unpacked = nir_vec4(b, nir_channel(b, u, 0), nir_channel(b, u, 1),
+                                zero_f, one_f);
+            break;
+         }
+         case PIPE_FORMAT_R16G16_UINT:
+            unpacked = nir_vec4(b, nir_iand_imm(b, raw, 0xffff),
+                                nir_ushr_imm(b, raw, 16),
+                                zero_i, one_i);
+            break;
+         case PIPE_FORMAT_R16G16_SINT:
+            unpacked = nir_vec4(b,
+                                nir_ishr_imm(b, nir_ishl_imm(b, raw, 16), 16),
+                                nir_ishr_imm(b, raw, 16),
+                                zero_i, one_i);
+            break;
+         case PIPE_FORMAT_R16G16_FLOAT: {
+            nir_def *u = nir_unpack_half_2x16(b, raw);
+            unpacked = nir_vec4(b, nir_channel(b, u, 0), nir_channel(b, u, 1),
+                                zero_f, one_f);
+            break;
+         }
+         case PIPE_FORMAT_R16G16_UNORM: {
+            nir_def *u = nir_unpack_unorm_2x16(b, raw);
+            unpacked = nir_vec4(b, nir_channel(b, u, 0), nir_channel(b, u, 1),
+                                zero_f, one_f);
+            break;
+         }
+         case PIPE_FORMAT_R16G16_SNORM: {
+            nir_def *u = nir_unpack_snorm_2x16(b, raw);
+            unpacked = nir_vec4(b, nir_channel(b, u, 0), nir_channel(b, u, 1),
+                                zero_f, one_f);
+            break;
+         }
+         case PIPE_FORMAT_R32G32_UINT:
+         case PIPE_FORMAT_R32G32_SINT:
+         case PIPE_FORMAT_R32G32_FLOAT: {
+            nir_def *c0 = nir_channel(b, &intr->def, 0);
+            nir_def *c1 = nir_channel(b, &intr->def, 1);
+            nir_def *c2 = nir_channel(b, &intr->def, 2);
+            nir_def *c3 = nir_channel(b, &intr->def, 3);
+            nir_def *r32 = nir_ior(b, c0, nir_ishl_imm(b, c1, 16));
+            nir_def *g32 = nir_ior(b, c2, nir_ishl_imm(b, c3, 16));
+            bool is_f = (orig_fmt == PIPE_FORMAT_R32G32_FLOAT);
+            unpacked = nir_vec4(b, r32, g32, is_f ? zero_f : zero_i,
+                                is_f ? one_f : one_i);
+            break;
+         }
+         default:
+            break;
+         }
+         unpacked = nir_trim_vector(b, unpacked, orig_nc);
+         nir_def_rewrite_uses_after(&intr->def, unpacked);
+         return true;
+      }
    }
    nir_def *idx = nir_imm_int(b, slot);
    if (deref->deref_type == nir_deref_type_array) {
