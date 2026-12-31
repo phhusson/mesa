@@ -511,6 +511,28 @@ tu_a5xx_BeginCommandBuffer(VkCommandBuffer commandBuffer,
                                   df == VK_FORMAT_S8_UINT);
             }
          }
+      } else {
+         const VkCommandBufferInheritanceRenderingInfo *ri =
+            vk_find_struct_const(inh->pNext,
+                                 COMMAND_BUFFER_INHERITANCE_RENDERING_INFO);
+         if (ri) {
+            uint32_t cc = MIN2(ri->colorAttachmentCount, 8u);
+            st->mrt_count = cc;
+            st->mrt_valid_mask = 0;
+            for (uint32_t c = 0; c < cc; c++) {
+               if (ri->pColorAttachmentFormats &&
+                   ri->pColorAttachmentFormats[c] != VK_FORMAT_UNDEFINED)
+                  st->mrt_valid_mask |= (1u << c);
+            }
+            if (cc > 0 && ri->pColorAttachmentFormats &&
+                ri->pColorAttachmentFormats[0] != VK_FORMAT_UNDEFINED) {
+               VkFormat f0 = ri->pColorAttachmentFormats[0];
+               st->mrt0_no_logic_op =
+                  tu_a5xx_vk_fmt_is_srgb(f0) || vk_format_is_float(f0);
+            }
+            st->has_depth = (ri->depthAttachmentFormat != VK_FORMAT_UNDEFINED);
+            st->has_stencil = (ri->stencilAttachmentFormat != VK_FORMAT_UNDEFINED);
+         }
       }
       if (inh->framebuffer) {
          VK_FROM_HANDLE(tu_a5xx_framebuffer, fb, inh->framebuffer);
@@ -549,6 +571,9 @@ tu_a5xx_CmdExecuteCommands(VkCommandBuffer commandBuffer,
                            const VkCommandBuffer *pCommandBuffers)
 {
    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   struct tu_a5xx_cmd_state *st = tu_a5xx_get_cmd_state(commandBuffer, false);
+   if (st && st->gmem_active)
+      tu_a5xx_gmem_flush_to_sysmem(cmd, st);
    for (uint32_t i = 0; i < commandBufferCount; i++) {
       VK_FROM_HANDLE(tu_cmd_buffer, sec, pCommandBuffers[i]);
       if (!sec)
@@ -571,6 +596,11 @@ tu_a5xx_CmdExecuteCommands(VkCommandBuffer commandBuffer,
                sec_st->deferred_clears[c].rects);
          }
       }
+   }
+   if (st) {
+      st->gfx_dirty = true;
+      st->cs_dirty = true;
+      st->vtx_dirty = true;
    }
 }
 
@@ -7005,6 +7035,8 @@ tu_a5xx_CmdBeginRendering(VkCommandBuffer commandBuffer,
    tu_a5xx_free_dyn_rendering(st);
 
    uint32_t ccount = MIN2(pRenderingInfo->colorAttachmentCount, 8u);
+   bool resuming = (pRenderingInfo->flags & VK_RENDERING_RESUMING_BIT) != 0;
+   bool suspending = (pRenderingInfo->flags & VK_RENDERING_SUSPENDING_BIT) != 0;
    bool has_depth = (pRenderingInfo->pDepthAttachment &&
                      pRenderingInfo->pDepthAttachment->imageView != VK_NULL_HANDLE);
    bool has_stencil = (pRenderingInfo->pStencilAttachment &&
@@ -7015,6 +7047,10 @@ tu_a5xx_CmdBeginRendering(VkCommandBuffer commandBuffer,
    uint32_t max_atts = ccount * 2u + (has_ds ? 2u : 0u);
    if (max_atts == 0) {
       VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+      st->mrt_count = 0;
+      st->mrt_valid_mask = 0;
+      st->has_depth = false;
+      st->has_stencil = false;
       uint32_t tmp[256];
       uint32_t w = pRenderingInfo->renderArea.extent.width ? pRenderingInfo->renderArea.extent.width : 1u;
       uint32_t h = pRenderingInfo->renderArea.extent.height ? pRenderingInfo->renderArea.extent.height : 1u;
@@ -7070,12 +7106,13 @@ tu_a5xx_CmdBeginRendering(VkCommandBuffer commandBuffer,
       VK_FROM_HANDLE(tu_a5xx_image_view, iv, ca->imageView);
       fb->attachments[idx] = iv;
       rp->formats[idx] = iv ? iv->format : VK_FORMAT_UNDEFINED;
-      rp->load_ops[idx] = ca->loadOp;
+      rp->load_ops[idx] = resuming ? VK_ATTACHMENT_LOAD_OP_LOAD : ca->loadOp;
       rp->stencil_load_ops[idx] = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
       rp->subpasses[0].color_att[i] = (int32_t)idx;
       clear_vals[idx] = ca->clearValue;
       idx++;
-      if (ca->resolveMode != VK_RESOLVE_MODE_NONE &&
+      if (!suspending &&
+          ca->resolveMode != VK_RESOLVE_MODE_NONE &&
           ca->resolveImageView != VK_NULL_HANDLE) {
          VK_FROM_HANDLE(tu_a5xx_image_view, riv, ca->resolveImageView);
          fb->attachments[idx] = riv;
@@ -7094,17 +7131,21 @@ tu_a5xx_CmdBeginRendering(VkCommandBuffer commandBuffer,
       VK_FROM_HANDLE(tu_a5xx_image_view, div, ds_view);
       fb->attachments[idx] = div;
       rp->formats[idx] = div ? div->format : VK_FORMAT_UNDEFINED;
-      rp->load_ops[idx] = da ? da->loadOp : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-      rp->stencil_load_ops[idx] = sa ? sa->loadOp : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+      rp->load_ops[idx] = resuming
+         ? (da ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE)
+         : (da ? da->loadOp : VK_ATTACHMENT_LOAD_OP_DONT_CARE);
+      rp->stencil_load_ops[idx] = resuming
+         ? (sa ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE)
+         : (sa ? sa->loadOp : VK_ATTACHMENT_LOAD_OP_DONT_CARE);
       rp->subpasses[0].depth_att = (int32_t)idx;
       if (da)
          clear_vals[idx].depthStencil.depth = da->clearValue.depthStencil.depth;
       if (sa)
          clear_vals[idx].depthStencil.stencil = sa->clearValue.depthStencil.stencil;
       idx++;
-      VkResolveModeFlagBits dmode = (da && da->resolveImageView != VK_NULL_HANDLE)
+      VkResolveModeFlagBits dmode = (!suspending && da && da->resolveImageView != VK_NULL_HANDLE)
                                        ? da->resolveMode : VK_RESOLVE_MODE_NONE;
-      VkResolveModeFlagBits smode = (sa && sa->resolveImageView != VK_NULL_HANDLE)
+      VkResolveModeFlagBits smode = (!suspending && sa && sa->resolveImageView != VK_NULL_HANDLE)
                                        ? sa->resolveMode : VK_RESOLVE_MODE_NONE;
       if (dmode != VK_RESOLVE_MODE_NONE || smode != VK_RESOLVE_MODE_NONE) {
          VkImageView ds_rview = (dmode != VK_RESOLVE_MODE_NONE) ? da->resolveImageView : sa->resolveImageView;
@@ -7137,7 +7178,11 @@ tu_a5xx_CmdBeginRendering(VkCommandBuffer commandBuffer,
       .clearValueCount = idx,
       .pClearValues = clear_vals,
    };
-   tu_a5xx_CmdBeginRenderPass(commandBuffer, &bi, VK_SUBPASS_CONTENTS_INLINE);
+   tu_a5xx_CmdBeginRenderPass(
+      commandBuffer, &bi,
+      (pRenderingInfo->flags & VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT)
+         ? VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS
+         : VK_SUBPASS_CONTENTS_INLINE);
 }
 
 static VKAPI_ATTR void VKAPI_CALL
