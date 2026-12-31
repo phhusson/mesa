@@ -509,30 +509,8 @@ tu_a5xx_CmdBlitImage2(VkCommandBuffer commandBuffer,
 
    if (src->is_depth || dst->is_depth) {
       if (src->is_depth && dst->is_depth && src->format == dst->format) {
-         dst->depth_linear = src->depth_linear;
          for (uint32_t r = 0; r < pBlitImageInfo->regionCount; r++) {
-            const VkImageBlit2 *rg = &pBlitImageInfo->pRegions[r];
-            int32_t sx0 = rg->srcOffsets[0].x, sy0 = rg->srcOffsets[0].y;
-            int32_t sx1 = rg->srcOffsets[1].x, sy1 = rg->srcOffsets[1].y;
-            int32_t dx0 = rg->dstOffsets[0].x, dy0 = rg->dstOffsets[0].y;
-            int32_t dx1 = rg->dstOffsets[1].x, dy1 = rg->dstOffsets[1].y;
-            uint32_t sw = (uint32_t)abs(sx1 - sx0);
-            uint32_t sh = (uint32_t)abs(sy1 - sy0);
-            uint32_t dw = (uint32_t)abs(dx1 - dx0);
-            uint32_t dh = (uint32_t)abs(dy1 - dy0);
-            if (sw == dw && sh == dh && sx0 < sx1 && sy0 < sy1 && dx0 < dx1 && dy0 < dy1) {
-               VkImageCopy2 crg = {
-                  .sType = VK_STRUCTURE_TYPE_IMAGE_COPY_2,
-                  .srcSubresource = rg->srcSubresource,
-                  .srcOffset = { sx0, sy0, rg->srcOffsets[0].z },
-                  .dstSubresource = rg->dstSubresource,
-                  .dstOffset = { dx0, dy0, rg->dstOffsets[0].z },
-                  .extent = { dw, dh, (uint32_t)MAX2(1, abs(rg->dstOffsets[1].z - rg->dstOffsets[0].z)) },
-               };
-               tu_a5xx_copy_image_region(cmd, src, dst, &crg);
-            } else {
-               tu_a5xx_emit_ds_blit_region(cmd, src, dst, rg);
-            }
+            tu_a5xx_emit_ds_blit_region(cmd, src, dst, &pBlitImageInfo->pRegions[r]);
          }
          unsigned ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
@@ -1580,9 +1558,10 @@ tu_a5xx_CmdResolveImage(VkCommandBuffer commandBuffer,
 static void
 tu_a5xx_emit_ds_blit_plane(struct tu_cmd_buffer *cmd,
                            uint64_t siova, uint32_t spitch, uint32_t ssize,
-                           uint32_t sw_full, uint32_t sh_full,
+                           uint32_t sw_full, uint32_t sh_full, bool src_tiled,
                            uint64_t diova, uint32_t dpitch, uint32_t dsize,
-                           uint32_t cpp,
+                           uint32_t dw_full, uint32_t dh_full, bool dst_tiled,
+                           uint32_t cpp, uint32_t write_mask,
                            int32_t sx0, int32_t sy0, int32_t sx1, int32_t sy1,
                            int32_t dx0, int32_t dy0, uint32_t dw, uint32_t dh);
 
@@ -1600,9 +1579,10 @@ tu_a5xx_emit_byte_copy_row(struct tu_cmd_buffer *cmd,
    uint32_t dpitch = ALIGN_POT(dx0 + row_bytes, 4u);
    tu_a5xx_emit_ds_blit_plane(cmd,
                               sbase, spitch, spitch,
-                              sx0 + row_bytes, 1u,
+                              sx0 + row_bytes, 1u, false,
                               dbase, dpitch, dpitch,
-                              1u,
+                              dx0 + row_bytes, 1u, false,
+                              1u, 0xffffffffu,
                               (int32_t)sx0, 0, (int32_t)(sx0 + row_bytes), 1,
                               (int32_t)dx0, 0, row_bytes, 1u);
 }
@@ -1876,7 +1856,7 @@ tu_a5xx_ensure_ds_blit_cs(struct tu_device *device)
       b.shader->info.workgroup_size[2] = 1;
       b.shader->info.num_ssbos = 2;
 
-      /* pc0: (u0, v0, du, dv) float; pc1: (spitch_dw, dpitch_dw, sw_m1, sh_m1) int; pc2: (dx0, dy0, dw, 0) int */
+      /* pc0: (u0, v0, du, dv) float; pc1: (spitch_dw, dpitch_dw, sw_m1, sh_m1) int; pc2: (dx0, dy0, dw, write_mask) int */
       nir_def *pc0 = nir_load_const_ir3(&b, 4, 32, nir_imm_int(&b, 0), .base = 0);
       nir_def *pc1 = nir_load_const_ir3(&b, 4, 32, nir_imm_int(&b, 0), .base = 4);
       nir_def *pc2 = nir_load_const_ir3(&b, 4, 32, nir_imm_int(&b, 0), .base = 8);
@@ -1892,6 +1872,7 @@ tu_a5xx_ensure_ds_blit_cs(struct tu_device *device)
       nir_def *dx0 = nir_channel(&b, pc2, 0);
       nir_def *dy0 = nir_channel(&b, pc2, 1);
       nir_def *dw_lim = nir_iadd(&b, dx0, nir_channel(&b, pc2, 2));
+      nir_def *wmask = nir_channel(&b, pc2, 3);
 
       nir_def *wgid = nir_load_workgroup_id(&b);
       nir_def *wx = nir_channel(&b, wgid, 0);
@@ -1903,9 +1884,8 @@ tu_a5xx_ensure_ds_blit_cs(struct tu_device *device)
       nir_def *dst_word_x = nir_iadd(&b, nir_ushr_imm(&b, dx0, lane_shift), wx);
       nir_def *dst_off = nir_ishl_imm(&b, nir_iadd(&b, nir_imul(&b, dy, dpitch_dw), dst_word_x), 2);
 
-      nir_def *dst_old = (lanes > 1)
-         ? nir_load_ssbo(&b, 1, 32, nir_imm_int(&b, 1), dst_off, .align_mul = 4)
-         : nir_imm_int(&b, 0);
+      nir_def *dst_old =
+         nir_load_ssbo(&b, 1, 32, nir_imm_int(&b, 1), dst_off, .align_mul = 4);
       nir_def *dst_val = nir_imm_int(&b, 0);
       nir_def *lane_vals[4] = {};
 
@@ -1920,7 +1900,8 @@ tu_a5xx_ensure_ds_blit_cs(struct tu_device *device)
          nir_def *sw = nir_load_ssbo(&b, 1, 32, nir_imm_int(&b, 0), src_off, .align_mul = 4);
 
          if (lanes == 1) {
-            dst_val = sw;
+            dst_val = nir_ior(&b, nir_iand(&b, sw, wmask),
+                              nir_iand(&b, dst_old, nir_inot(&b, wmask)));
          } else {
             uint32_t bits = cpp * 8u;
             uint32_t dshift = lane * bits;
@@ -2007,9 +1988,10 @@ tu_a5xx_ensure_ds_blit_cs(struct tu_device *device)
 static void
 tu_a5xx_emit_ds_blit_plane(struct tu_cmd_buffer *cmd,
                            uint64_t siova, uint32_t spitch, uint32_t ssize,
-                           uint32_t sw_full, uint32_t sh_full,
+                           uint32_t sw_full, uint32_t sh_full, bool src_tiled,
                            uint64_t diova, uint32_t dpitch, uint32_t dsize,
-                           uint32_t cpp,
+                           uint32_t dw_full, uint32_t dh_full, bool dst_tiled,
+                           uint32_t cpp, uint32_t write_mask,
                            int32_t sx0, int32_t sy0, int32_t sx1, int32_t sy1,
                            int32_t dx0, int32_t dy0, uint32_t dw, uint32_t dh)
 {
@@ -2018,9 +2000,63 @@ tu_a5xx_emit_ds_blit_plane(struct tu_cmd_buffer *cmd,
    if (!tu_a5xx_ensure_ds_blit_cs(cmd->device))
       return;
    struct tu_a5xx_ds_blit_cs_set *cs = &tu_a5xx_ds_blit_cs;
-   uint32_t tmp[64];
+   uint32_t tmp[128];
    unsigned ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+   tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+
+   uint64_t lin_siova = siova;
+   uint32_t lin_spitch = spitch;
+   uint32_t lin_ssize = ssize;
+   uint64_t lin_diova = diova;
+   uint32_t lin_dpitch = dpitch;
+   uint32_t lin_dsize = dsize;
+
+   bool need_src_stg = src_tiled || (siova == diova && (siova & 63u) == 0 && (spitch & 63u) == 0);
+   uint32_t st_spitch = ALIGN_POT(sw_full * cpp, 64u);
+   uint32_t st_ssize = need_src_stg ? ALIGN_POT(st_spitch * sh_full, 4096u) : 0u;
+   uint32_t st_dpitch = ALIGN_POT(dw_full * cpp, 64u);
+   uint32_t st_dsize = dst_tiled ? ALIGN_POT(st_dpitch * dh_full, 4096u) : 0u;
+   if (st_ssize + st_dsize > 0u) {
+      uint64_t stg = tu_a5xx_get_staging_iova(cmd->device, st_ssize + st_dsize);
+      if (!stg)
+         return;
+      uint32_t hbb = cmd->device->physical_device->info->highest_bank_bit;
+      uint32_t nsp = cmd->device->physical_device->info->num_sp_cores;
+      if (need_src_stg) {
+         lin_siova = stg;
+         lin_spitch = st_spitch;
+         lin_ssize = st_ssize;
+         ndw = tu_a5xx_hw_emit_blit_2d(
+            tmp, hbb, nsp, cpp,
+            src_tiled ? 3u /* TILE5_3 */ : 0u /* TILE5_LINEAR */,
+            0u /* TILE5_LINEAR */,
+            siova, spitch, ssize, sw_full, sh_full, 0, 0,
+            lin_siova, lin_spitch, lin_ssize, 0, 0, sw_full, sh_full);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      }
+      if (dst_tiled) {
+         lin_diova = stg + st_ssize;
+         lin_dpitch = st_dpitch;
+         lin_dsize = st_dsize;
+         ndw = tu_a5xx_hw_emit_blit_2d(
+            tmp, hbb, nsp, cpp,
+            3u /* TILE5_3 */, 0u /* TILE5_LINEAR */,
+            diova, dpitch, dsize, dw_full, dh_full, 0, 0,
+            lin_diova, lin_dpitch, lin_dsize, 0, 0, dw_full, dh_full);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+         ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+         tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      }
+   }
+
    tu_a5xx_mark_pipelines_dirty(cmd);
    ndw = tu_a5xx_hw_emit_cs_program(tmp, &cs->prog[v_idx]);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
@@ -2032,8 +2068,8 @@ tu_a5xx_emit_ds_blit_plane(struct tu_cmd_buffer *cmd,
    };
    uint32_t pc_all[12] = {
       0, 0, 0, 0,
-      spitch / 4u, dpitch / 4u, sw_full - 1u, sh_full - 1u,
-      (uint32_t)dx0, (uint32_t)dy0, dw, 0u,
+      lin_spitch / 4u, lin_dpitch / 4u, sw_full - 1u, sh_full - 1u,
+      (uint32_t)dx0, (uint32_t)dy0, dw, write_mask,
    };
    memcpy(pc_all, pc_f, sizeof(pc_f));
    ndw = tu_a5xx_hw_emit_cs_consts(tmp, cs->pc_reg[v_idx], 12, pc_all);
@@ -2046,8 +2082,8 @@ tu_a5xx_emit_ds_blit_plane(struct tu_cmd_buffer *cmd,
       tu_a5xx_emit_dwords(&cmd->cs, const_buf, cndw);
    }
 
-   uint64_t saddrs[2] = { siova, diova };
-   uint32_t ssizes[2] = { ssize, dsize };
+   uint64_t saddrs[2] = { lin_siova, lin_diova };
+   uint32_t ssizes[2] = { lin_ssize, lin_dsize };
    ndw = tu_a5xx_hw_emit_cs_ssbos(tmp, 2, saddrs, ssizes);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
@@ -2058,6 +2094,20 @@ tu_a5xx_emit_ds_blit_plane(struct tu_cmd_buffer *cmd,
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+
+   if (dst_tiled) {
+      ndw = tu_a5xx_hw_emit_blit_2d(
+         tmp, cmd->device->physical_device->info->highest_bank_bit,
+         cmd->device->physical_device->info->num_sp_cores, cpp,
+         0u /* TILE5_LINEAR */, 3u /* TILE5_3 */,
+         lin_diova, lin_dpitch, lin_dsize, dw_full, dh_full, 0, 0,
+         diova, dpitch, dsize, 0, 0, dw_full, dh_full);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_sysmem_fini(tmp, cmd->device->global_bo->iova);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+      ndw = tu_a5xx_hw_emit_ccu_invalidate(tmp);
+      tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
+   }
 }
 
 void
@@ -2077,6 +2127,15 @@ tu_a5xx_emit_ds_blit_region(struct tu_cmd_buffer *cmd,
    if (dw == 0 || dh == 0)
       return;
 
+   uint32_t smip = rg->srcSubresource.mipLevel;
+   uint32_t dmip = rg->dstSubresource.mipLevel;
+   if (smip >= src->mip_levels || dmip >= dst->mip_levels)
+      return;
+   uint32_t sw_full = MAX2(1u, src->width >> smip);
+   uint32_t sh_full = MAX2(1u, src->height >> smip);
+   uint32_t dw_full = MAX2(1u, dst->width >> dmip);
+   uint32_t dh_full = MAX2(1u, dst->height >> dmip);
+
    bool do_depth = (rg->srcSubresource.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) != 0;
    bool do_stencil = (rg->srcSubresource.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0;
    if (src->format == VK_FORMAT_S8_UINT) {
@@ -2084,19 +2143,46 @@ tu_a5xx_emit_ds_blit_region(struct tu_cmd_buffer *cmd,
       do_stencil = true;
    }
 
-   if (do_depth || (do_stencil && !src->has_separate_stencil)) {
-      tu_a5xx_emit_ds_blit_plane(cmd,
-                                 src->iova, src->pitch, src->size,
-                                 src->width, src->height,
-                                 dst->iova, dst->pitch, dst->size,
-                                 src->cpp, sx0, sy0, sx1, sy1, dx0, dy0, dw, dh);
-   }
-   if (do_stencil && src->has_separate_stencil && dst->has_separate_stencil) {
-      tu_a5xx_emit_ds_blit_plane(cmd,
-                                 src->stencil_iova, src->stencil_pitch, src->stencil_size,
-                                 src->width, src->height,
-                                 dst->stencil_iova, dst->stencil_pitch, dst->stencil_size,
-                                 1u, sx0, sy0, sx1, sy1, dx0, dy0, dw, dh);
+   bool src_tiled = !src->depth_linear;
+   bool dst_tiled = !dst->depth_linear;
+
+   uint32_t layers = rg->dstSubresource.layerCount ? rg->dstSubresource.layerCount : 1u;
+   for (uint32_t l = 0; l < layers; l++) {
+      uint32_t slayer = rg->srcSubresource.baseArrayLayer + l;
+      uint32_t dlayer = rg->dstSubresource.baseArrayLayer + l;
+      if (slayer >= src->array_layers || dlayer >= dst->array_layers)
+         break;
+
+      if (do_depth || (do_stencil && !src->has_separate_stencil)) {
+         uint32_t spitch = src->mip_pitch[smip] ? src->mip_pitch[smip] : src->pitch;
+         uint32_t dpitch = dst->mip_pitch[dmip] ? dst->mip_pitch[dmip] : dst->pitch;
+         uint32_t ssize = src->mip_slice_size[smip] ? src->mip_slice_size[smip] : src->size;
+         uint32_t dsize = dst->mip_slice_size[dmip] ? dst->mip_slice_size[dmip] : dst->size;
+         uint64_t siova = src->iova + src->mip_offset[smip] + (uint64_t)slayer * src->layer_size;
+         uint64_t diova = dst->iova + dst->mip_offset[dmip] + (uint64_t)dlayer * dst->layer_size;
+         uint32_t wmask = 0xffffffffu;
+         if (src->format == VK_FORMAT_D24_UNORM_S8_UINT) {
+            wmask = (do_depth ? 0x00ffffffu : 0u) | (do_stencil ? 0xff000000u : 0u);
+         }
+         tu_a5xx_emit_ds_blit_plane(cmd,
+                                    siova, spitch, ssize, sw_full, sh_full, src_tiled,
+                                    diova, dpitch, dsize, dw_full, dh_full, dst_tiled,
+                                    src->cpp, wmask,
+                                    sx0, sy0, sx1, sy1, dx0, dy0, dw, dh);
+      }
+      if (do_stencil && src->has_separate_stencil && dst->has_separate_stencil) {
+         uint32_t spitch = src->stencil_mip_pitch[smip] ? src->stencil_mip_pitch[smip] : src->stencil_pitch;
+         uint32_t dpitch = dst->stencil_mip_pitch[dmip] ? dst->stencil_mip_pitch[dmip] : dst->stencil_pitch;
+         uint32_t ssize = src->stencil_layer_size ? src->stencil_layer_size : src->stencil_size;
+         uint32_t dsize = dst->stencil_layer_size ? dst->stencil_layer_size : dst->stencil_size;
+         uint64_t siova = src->stencil_iova + src->stencil_mip_offset[smip] + (uint64_t)slayer * src->stencil_layer_size;
+         uint64_t diova = dst->stencil_iova + dst->stencil_mip_offset[dmip] + (uint64_t)dlayer * dst->stencil_layer_size;
+         tu_a5xx_emit_ds_blit_plane(cmd,
+                                    siova, spitch, ssize, sw_full, sh_full, src_tiled,
+                                    diova, dpitch, dsize, dw_full, dh_full, dst_tiled,
+                                    1u, 0xffffffffu,
+                                    sx0, sy0, sx1, sy1, dx0, dy0, dw, dh);
+      }
    }
 }
 
