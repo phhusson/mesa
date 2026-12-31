@@ -2615,6 +2615,32 @@ tu_a5xx_hw_vk_to_tex_fmt(uint32_t vk_format, uint32_t *out_fmt,
    return false;
 }
 
+static void
+a5xx_buffer_iova_offset(uint32_t elem_size, uint64_t iova,
+                        uint64_t *out_base_iova, uint32_t *out_texel_offset)
+{
+   uint64_t base_iova = iova;
+   uint32_t texel_offset = 0;
+   if (iova & 0x3full) {
+      if (!elem_size)
+         elem_size = 4u;
+      base_iova = iova & ~0x3full;
+      uint32_t align_off = (uint32_t)(iova & 0x3full);
+      texel_offset = align_off / elem_size;
+      if (texel_offset * elem_size != align_off) {
+         for (unsigned iter = 0; iter < 2; iter++) {
+            base_iova -= 0x40;
+            align_off += 0x40;
+            texel_offset = align_off / elem_size;
+            if (texel_offset * elem_size == align_off)
+               break;
+         }
+      }
+   }
+   *out_base_iova = base_iova;
+   *out_texel_offset = texel_offset;
+}
+
 extern "C" unsigned
 tu_a5xx_hw_emit_storage_image(uint32_t *out,
                               uint32_t ssbo_slot,
@@ -2685,6 +2711,10 @@ tu_a5xx_hw_emit_storage_image(uint32_t *out,
 
    /* Texture descriptor for imageLoad() */
    if (tex_slot != 0xffu) {
+      uint64_t tex_iova = iova;
+      uint32_t tex_start_off = 0;
+      if (is_buf)
+         a5xx_buffer_iova_offset(cpp, iova, &tex_iova, &tex_start_off);
       emit_pkt7(&p, CP_LOAD_STATE4, 3 + 12);
       *p++ = CP_LOAD_STATE4_0_DST_OFF(tex_slot) |
              CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
@@ -2698,13 +2728,13 @@ tu_a5xx_hw_emit_storage_image(uint32_t *out,
       *p++ = A5XX_TEX_CONST_1_WIDTH(tw) |
              A5XX_TEX_CONST_1_HEIGHT(th);
       *p++ = A5XX_TEX_CONST_2_TYPE(is_3d ? A5XX_TEX_3D : (is_buf ? A5XX_TEX_BUFFER : A5XX_TEX_2D)) |
-             (is_buf ? A5XX_TEX_CONST_2_BUFFER : 0u) |
+             (is_buf ? (A5XX_TEX_CONST_2_BUFFER | ((tex_start_off & 0x3fu) << 16)) : 0u) |
              A5XX_TEX_CONST_2_PITCHALIGN(0) |
              A5XX_TEX_CONST_2_PITCH(is_buf ? 0u : pitch);
       *p++ = A5XX_TEX_CONST_3_ARRAY_PITCH(is_buf ? 0u : aligned_array_pitch) |
              (is_3d ? A5XX_TEX_CONST_3_MIN_LAYERSZ(aligned_array_pitch) : 0);
-      *p++ = (uint32_t)(iova & 0xffffffffu);
-      *p++ = (uint32_t)(iova >> 32) | A5XX_TEX_CONST_5_DEPTH(depth);
+      *p++ = (uint32_t)(tex_iova & 0xffffffffu);
+      *p++ = (uint32_t)(tex_iova >> 32) | A5XX_TEX_CONST_5_DEPTH(depth);
       *p++ = 0;
       *p++ = 0;
       *p++ = 0;
@@ -2722,7 +2752,11 @@ tu_a5xx_hw_emit_storage_image(uint32_t *out,
    *p++ = CP_LOAD_STATE4_1_STATE_TYPE(ST4_SHADER) |
           CP_LOAD_STATE4_1_EXT_SRC_ADDR(0);
    *p++ = CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0);
-   *p++ = A5XX_SSBO_0_0_BASE_LO(0);
+   /* On a5xx, ST4_UBO supplies the 64-bit base address, leaving ST4_SHADER
+    * dword 0 unused by hardware. Store a BGRA swap flag (swap == WXYZ) here
+    * because ldib.typed ignores A5XX_SSBO_1_0_SWAP while stib.typed honors it.
+    */
+   *p++ = (swap == WXYZ) ? 1u : 0u;
    *p++ = A5XX_SSBO_0_1_PITCH(is_buf ? 0u : pitch);
    *p++ = A5XX_SSBO_0_2_ARRAY_PITCH(is_buf ? 0u : aligned_array_pitch);
    *p++ = A5XX_SSBO_0_3_CPP(cpp);
@@ -3296,17 +3330,24 @@ tu_a5xx_hw_emit_sampled_image(uint32_t *out, uint32_t stage, uint32_t slot,
    bool is_buf = (height == 0 && depth == 0 && tex_type != A5XX_TEX_3D);
    uint32_t tw = is_buf ? (width & 0x7fffu) : width;
    uint32_t th = is_buf ? (width >> 15) : height;
+   uint64_t base_iova = iova;
+   uint32_t texel_offset = 0;
+   if (is_buf && (iova & 0x3full)) {
+      enum pipe_format pf = vk_format_to_pipe_format((VkFormat)vk_format);
+      uint32_t elem_size = pf != PIPE_FORMAT_NONE ? util_format_get_blocksize(pf) : 4u;
+      a5xx_buffer_iova_offset(elem_size, iova, &base_iova, &texel_offset);
+   }
    *p++ = A5XX_TEX_CONST_1_WIDTH(tw) |
           A5XX_TEX_CONST_1_HEIGHT(th);
    *p++ = A5XX_TEX_CONST_2_TYPE(is_buf ? A5XX_TEX_BUFFER : (enum a5xx_tex_type)tex_type) |
-          (is_buf ? A5XX_TEX_CONST_2_BUFFER : 0u) |
+          (is_buf ? (A5XX_TEX_CONST_2_BUFFER | ((texel_offset & 0x3fu) << 16)) : 0u) |
           A5XX_TEX_CONST_2_PITCHALIGN(is_buf ? 0u : pitch_align) |
           A5XX_TEX_CONST_2_PITCH(is_buf ? 0u : pitch);
    *p++ = A5XX_TEX_CONST_3_ARRAY_PITCH(is_buf ? 0u : aligned_array_pitch) |
           ((tex_type == A5XX_TEX_3D) ? A5XX_TEX_CONST_3_MIN_LAYERSZ(min_layersz) : 0) |
           (is_depth ? A5XX_TEX_CONST_3_TILE_ALL : 0u);
-   *p++ = (uint32_t)(iova & 0xffffffffu);
-   *p++ = (uint32_t)(iova >> 32) | A5XX_TEX_CONST_5_DEPTH(depth);
+   *p++ = (uint32_t)(base_iova & 0xffffffffu);
+   *p++ = (uint32_t)(base_iova >> 32) | A5XX_TEX_CONST_5_DEPTH(depth);
    *p++ = 0;
    *p++ = 0;
    *p++ = 0;

@@ -359,6 +359,28 @@ emit_intrinsic_load_image(struct ir3_context *ctx, nir_intrinsic_instr *intr,
       return;
    }
 
+   if (ctx->compiler->gen == 5 && nir_src_is_const(intr->src[0])) {
+      /* On a5xx, ldib.typed ignores A5XX_SSBO_1_0_SWAP while stib.typed honors
+       * it. ST4_SHADER dword 0 (c[cb+0]) is unused by hardware on a5xx (base
+       * address comes from ST4_UBO), so the driver passes a non-zero BGRA swap
+       * flag there for WXYZ formats (e.g. B8G8R8A8, B10G10R10A2).
+       */
+      struct ir3_instruction *raw[4];
+      ir3_split_dest(b, raw, ldib, 0, 4);
+      unsigned index = nir_src_as_uint(intr->src[0]);
+      unsigned cb = A4XX_SSBO_CB_BASE(ctx->s->info.num_ssbos + index);
+      struct ir3_instruction *is_bgra = create_uniform(b, cb + 0);
+      if (intr->num_components >= 1)
+         dst[0] = ir3_SEL_B32(b, raw[2], 0, is_bgra, 0, raw[0], 0);
+      if (intr->num_components >= 2)
+         dst[1] = raw[1];
+      if (intr->num_components >= 3)
+         dst[2] = ir3_SEL_B32(b, raw[0], 0, is_bgra, 0, raw[2], 0);
+      if (intr->num_components >= 4)
+         dst[3] = raw[3];
+      return;
+   }
+
    ir3_split_dest(b, dst, ldib, 0, intr->num_components);
 }
 
