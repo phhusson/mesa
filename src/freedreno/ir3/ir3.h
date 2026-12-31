@@ -3454,6 +3454,11 @@ struct ir3_legalize_state {
    unsigned pred_ready[4];
    unsigned addr_ready[2];
 
+   /* When shared registers (r48.x-r55.w, in half-reg units) are ready.
+    * Used on a5xx where (ss) does not wait for ALU writes to shared regs.
+    */
+   unsigned shared_ready[2 * SHARED_REG_SIZE];
+
    unsigned cycle;
 };
 

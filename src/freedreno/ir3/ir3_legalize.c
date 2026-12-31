@@ -418,6 +418,11 @@ ir3_merge_pred_legalize_states(struct ir3_legalize_state *state,
                  MAX2(pstate->non_alu_nop.half_ready[i], pstate->cycle) -
                     pstate->cycle);
       }
+      for (unsigned j = 0; j < ARRAY_SIZE(state->shared_ready); j++) {
+         state->shared_ready[j] = MAX2(
+            state->shared_ready[j],
+            MAX2(pstate->shared_ready[j], pstate->cycle) - pstate->cycle);
+      }
    }
 
    /* We need to take phsyical-only edges into account when tracking shared
@@ -444,6 +449,11 @@ ir3_merge_pred_legalize_states(struct ir3_legalize_state *state,
       regmask_or_shared(&state->needs_ss_or_sy_scalar_war,
                         &state->needs_ss_or_sy_scalar_war,
                         &pstate->needs_ss_or_sy_scalar_war);
+      for (unsigned j = 0; j < ARRAY_SIZE(state->shared_ready); j++) {
+         state->shared_ready[j] = MAX2(
+            state->shared_ready[j],
+            MAX2(pstate->shared_ready[j], pstate->cycle) - pstate->cycle);
+      }
    }
 
    mesa_shader_stage stage = block->shader->type;
@@ -519,8 +529,29 @@ ir3_required_delay(struct ir3_legalize_state *state,
 
    unsigned delay = 0;
    foreach_src_n (src, n, instr) {
-      if (src->flags & (IR3_REG_CONST | IR3_REG_IMMED | IR3_REG_SHARED))
+      if (src->flags & (IR3_REG_CONST | IR3_REG_IMMED))
          continue;
+
+      if (src->flags & IR3_REG_SHARED) {
+         if (compiler->gen != 5)
+            continue;
+         unsigned elems = post_ra_reg_elems(src);
+         unsigned num = post_ra_reg_num(src);
+         unsigned size = reg_elem_size(src);
+         unsigned src_cycle =
+            state->cycle + ir3_src_read_delay(compiler, instr, n);
+         for (unsigned elem = 0; elem < elems; elem++, num++) {
+            unsigned base = (num - SHARED_REG_START) * size;
+            for (unsigned s = 0; s < size; s++) {
+               assert(base + s < ARRAY_SIZE(state->shared_ready));
+               unsigned ready_cycle = state->shared_ready[base + s];
+               delay = MAX2(delay, MAX2(ready_cycle, src_cycle) - src_cycle);
+            }
+            if (instr->repeat && !(src->flags & IR3_REG_RELATIV))
+               src_cycle++;
+         }
+         continue;
+      }
 
       unsigned elems = post_ra_reg_elems(src);
       unsigned num = post_ra_reg_num(src);
@@ -572,8 +603,31 @@ delay_update(struct ir3_compiler *compiler,
       if (dst->flags & IR3_REG_RELATIV)
          dst_cycle += instr->repeat;
 
-      if (dst->flags & (IR3_REG_SHARED | IR3_REG_UNIFORM))
+      if (dst->flags & (IR3_REG_SHARED | IR3_REG_UNIFORM)) {
+         /* On a5xx, (ss) does not wait for ALU writes to shared registers
+          * (r48.x-r55.w); insert the hardware delay (6 cycles, matching the
+          * blob) before any consumer reads them.
+          */
+         if ((dst->flags & IR3_REG_SHARED) && compiler->gen == 5 &&
+             is_alu(instr)) {
+            unsigned size = reg_elem_size(dst);
+            for (unsigned elem = 0; elem < elems; elem++, num++) {
+               if (!(dst->flags & IR3_REG_RELATIV) &&
+                   !(dst->wrmask & (1 << elem)))
+                  continue;
+               unsigned base = (num - SHARED_REG_START) * size;
+               for (unsigned s = 0; s < size; s++) {
+                  assert(base + s < ARRAY_SIZE(state->shared_ready));
+                  state->shared_ready[base + s] =
+                     MAX2(state->shared_ready[base + s],
+                          dst_cycle + compiler->delay_slots.non_alu);
+               }
+               if (instr->repeat && !(dst->flags & IR3_REG_RELATIV))
+                  dst_cycle++;
+            }
+         }
          continue;
+      }
 
       for (unsigned elem = 0; elem < elems; elem++, num++) {
          /* Don't update delays for registers that aren't actually written. */
