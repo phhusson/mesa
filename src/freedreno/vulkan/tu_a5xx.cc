@@ -4092,6 +4092,7 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
       gp->ij_regid[3] = fs ? ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_LINEAR_CENTROID) : (63u << 2);
       gp->ij_regid[4] = fs ? ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_PERSP_SAMPLE) : (63u << 2);
       gp->ij_regid[5] = fs ? ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_LINEAR_SAMPLE) : (63u << 2);
+      gp->center_rhw_regid = fs ? ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_PERSP_CENTER_RHW) : (63u << 2);
 
       for (unsigned k = 0; k < 8; k++) {
          uint32_t reg = fs ? ir3_find_output_regid(fs, FRAG_RESULT_DATA0 + k) : (63u << 2);

@@ -119,6 +119,7 @@ struct tu_a5xx_gfx_prog {
    uint32_t zwcoord_regid;
    uint32_t samp_id_regid;
    uint32_t samp_mask_regid;
+   uint32_t center_rhw_regid;
    uint32_t fs_total_in;
    uint32_t fragcoord_compmask;
    bool fs_need_pixlod;

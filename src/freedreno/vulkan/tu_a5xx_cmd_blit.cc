@@ -249,6 +249,7 @@ tu_a5xx_ensure_blit_progs(struct tu_device *device)
          gp->face_regid = (63u << 2);
          gp->samp_id_regid = (63u << 2);
          gp->samp_mask_regid = (63u << 2);
+         gp->center_rhw_regid = (63u << 2);
          gp->coord_regid = (63u << 2);
          gp->zwcoord_regid = (63u << 2);
          gp->fs_total_in = fs_v->total_in;

@@ -1975,7 +1975,7 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
    *p++ = A5XX_HLSQ_CONTROL_2_REG_FACEREGID(prog->face_regid) |
           A5XX_HLSQ_CONTROL_2_REG_SAMPLEID(prog->samp_id_regid) |
           A5XX_HLSQ_CONTROL_2_REG_SAMPLEMASK(prog->samp_mask_regid) |
-          A5XX_HLSQ_CONTROL_2_REG_CENTERRHW((63u << 2));
+          A5XX_HLSQ_CONTROL_2_REG_CENTERRHW(prog->center_rhw_regid);
    *p++ = A5XX_HLSQ_CONTROL_3_REG_IJ_PERSP_PIXEL(ij0) |
           A5XX_HLSQ_CONTROL_3_REG_IJ_LINEAR_PIXEL(prog->ij_regid[1]) |
           A5XX_HLSQ_CONTROL_3_REG_IJ_PERSP_CENTROID(prog->ij_regid[2]) |
@@ -2242,6 +2242,10 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
    }
    if (prog->samp_id_regid != (63u << 2))
       rc1 |= A5XX_RB_RENDER_CONTROL1_SAMPLEID;
+   if (prog->center_rhw_regid != (63u << 2)) {
+      ij_cntl |= A5XX_GRAS_CNTL_IJ_LINEAR_PIXEL;
+      rc1 |= A5XX_RB_RENDER_CONTROL1_CENTERRHW;
+   }
    if (prog->fs_sample_shading)
       rc1 |= A5XX_RB_RENDER_CONTROL1_SAMPLEMODE(3);
 
