@@ -2758,6 +2758,89 @@ tu_a5xx_hw_emit_storage_image(uint32_t *out,
 }
 
 extern "C" unsigned
+tu_a5xx_hw_emit_null_sampled_image(uint32_t *out, uint32_t stage, uint32_t slot)
+{
+   uint32_t *p = out;
+   enum a4xx_state_block texsb = (stage == 0) ? SB4_VS_TEX :
+                                 (stage == 1) ? SB4_FS_TEX :
+                                 (stage == 3) ? SB4_GS_TEX :
+                                 (stage == 4) ? SB4_HS_TEX :
+                                 (stage == 5) ? SB4_DS_TEX : SB4_CS_TEX;
+   emit_pkt7(&p, CP_LOAD_STATE4, 3 + 12);
+   *p++ = CP_LOAD_STATE4_0_DST_OFF(slot) |
+          CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
+          CP_LOAD_STATE4_0_STATE_BLOCK(texsb) |
+          CP_LOAD_STATE4_0_NUM_UNIT(1);
+   *p++ = CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS) |
+          CP_LOAD_STATE4_1_EXT_SRC_ADDR(0);
+   *p++ = CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0);
+   for (unsigned i = 0; i < 12; i++)
+      *p++ = 0;
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
+tu_a5xx_hw_emit_null_storage_image(uint32_t *out, uint32_t ssbo_slot,
+                                   uint32_t tex_slot, uint32_t stage)
+{
+   uint32_t *p = out;
+   enum a4xx_state_block texsb = (stage == 0) ? SB4_VS_TEX :
+                                 (stage == 1) ? SB4_FS_TEX :
+                                 (stage == 3) ? SB4_GS_TEX :
+                                 (stage == 4) ? SB4_HS_TEX :
+                                 (stage == 5) ? SB4_DS_TEX : SB4_CS_TEX;
+   enum a4xx_state_block imgsb = (stage == 2) ? SB4_CS_SSBO : SB4_SSBO;
+
+   if (tex_slot != 0xffu) {
+      emit_pkt7(&p, CP_LOAD_STATE4, 3 + 12);
+      *p++ = CP_LOAD_STATE4_0_DST_OFF(tex_slot) |
+             CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
+             CP_LOAD_STATE4_0_STATE_BLOCK(texsb) |
+             CP_LOAD_STATE4_0_NUM_UNIT(1);
+      *p++ = CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS) |
+             CP_LOAD_STATE4_1_EXT_SRC_ADDR(0);
+      *p++ = CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0);
+      for (unsigned i = 0; i < 12; i++)
+         *p++ = 0;
+   }
+
+   emit_pkt7(&p, CP_LOAD_STATE4, 3 + 4);
+   *p++ = CP_LOAD_STATE4_0_DST_OFF(ssbo_slot) |
+          CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
+          CP_LOAD_STATE4_0_STATE_BLOCK(imgsb) |
+          CP_LOAD_STATE4_0_NUM_UNIT(1);
+   *p++ = CP_LOAD_STATE4_1_STATE_TYPE(ST4_SHADER) |
+          CP_LOAD_STATE4_1_EXT_SRC_ADDR(0);
+   *p++ = CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0);
+   for (unsigned i = 0; i < 4; i++)
+      *p++ = 0;
+
+   emit_pkt7(&p, CP_LOAD_STATE4, 3 + 2);
+   *p++ = CP_LOAD_STATE4_0_DST_OFF(ssbo_slot) |
+          CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
+          CP_LOAD_STATE4_0_STATE_BLOCK(imgsb) |
+          CP_LOAD_STATE4_0_NUM_UNIT(1);
+   *p++ = CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS) |
+          CP_LOAD_STATE4_1_EXT_SRC_ADDR(0);
+   *p++ = CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0);
+   *p++ = 0;
+   *p++ = 0;
+
+   emit_pkt7(&p, CP_LOAD_STATE4, 3 + 2);
+   *p++ = CP_LOAD_STATE4_0_DST_OFF(ssbo_slot) |
+          CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
+          CP_LOAD_STATE4_0_STATE_BLOCK(imgsb) |
+          CP_LOAD_STATE4_0_NUM_UNIT(1);
+   *p++ = CP_LOAD_STATE4_1_STATE_TYPE(ST4_UBO) |
+          CP_LOAD_STATE4_1_EXT_SRC_ADDR(0);
+   *p++ = CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0);
+   *p++ = 0;
+   *p++ = 0;
+
+   return (unsigned)(p - out);
+}
+
+extern "C" unsigned
 tu_a5xx_hw_emit_blit_2d(uint32_t *out,
                         uint32_t highest_bank_bit,
                         uint32_t num_sp_cores,

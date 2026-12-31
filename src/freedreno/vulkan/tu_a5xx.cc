@@ -3249,8 +3249,23 @@ tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
       uint32_t sbase = st->layout->set_samp_offset[s];
       for (uint32_t b = 0; b < ds->tex_count; b++) {
          struct tu_a5xx_tex_desc td = ds->tex_descs[b];
-         if (!td.valid)
+         if (!td.valid) {
+            /* Emit an all-zero null texture descriptor: textureSize()/
+             * textureQueryLevels() return 0 and samples return (0,0,0,0).
+             */
+            unsigned ndw = tu_a5xx_hw_emit_null_sampled_image(tmp, stage, tbase + b);
+            if (use_indirect) {
+               if ((tbase + b) < TU_A5XX_MAX_TEXTURES) {
+                  unsigned mndw = tu_a5xx_hw_emit_mem_write_pattern(
+                     mw_tmp, tex_const_base + (uint64_t)(tbase + b) * 64u,
+                     tmp + 4, 12u, 1u);
+                  tu_a5xx_emit_dwords(cs, mw_tmp, mndw);
+               }
+            } else if ((tbase + b) < 16u) {
+               tu_a5xx_emit_dwords(cs, tmp, ndw);
+            }
             continue;
+         }
          if (td.is_depth && !(ds->layout && ds->layout->has_uab) &&
              ds->tex_views[b] && ds->tex_views[b]->image) {
             tu_a5xx_pack_tex_desc(ds->tex_views[b], &td);
@@ -3386,17 +3401,20 @@ tu_a5xx_emit_storage_images(struct tu_cs *cs,
          if (idx >= TU_A5XX_MAX_IMAGES)
             break;
          const struct tu_a5xx_storage_img_desc *sd = &ds->image_descs[b];
-         if (!sd->valid)
-            continue;
          uint32_t tex_slot = 0xffu;
          if (m->image_to_tex[idx] != UAV_INVALID)
             tex_slot = m->image_to_tex[idx] + m->tex_base;
          uint32_t ssbo_slot = v->num_ssbos + idx;
-         unsigned ndw = tu_a5xx_hw_emit_storage_image(
-            tmp, ssbo_slot, tex_slot, stage, sd->format,
-            sd->w, sd->h,
-            sd->depth, sd->pitch, sd->arr_pitch,
-            sd->cpp, sd->iova, sd->is_3d);
+         unsigned ndw;
+         if (!sd->valid) {
+            ndw = tu_a5xx_hw_emit_null_storage_image(tmp, ssbo_slot, tex_slot, stage);
+         } else {
+            ndw = tu_a5xx_hw_emit_storage_image(
+               tmp, ssbo_slot, tex_slot, stage, sd->format,
+               sd->w, sd->h,
+               sd->depth, sd->pitch, sd->arr_pitch,
+               sd->cpp, sd->iova, sd->is_3d);
+         }
          tu_a5xx_emit_dwords(cs, tmp, ndw);
       }
    }
@@ -8634,6 +8652,10 @@ tu_a5xx_emit_ubo_ranges(struct tu_cs *cs,
    uint32_t tmp[8];
    for (uint32_t r = 0; r < us->num_enabled; r++) {
       const struct ir3_ubo_range *rng = &us->range[r];
+      uint32_t sz_bytes = rng->end - rng->start;
+      uint32_t num_vec4 = sz_bytes / 16u;
+      if (num_vec4 == 0)
+         continue;
       uint32_t blk = rng->ubo.block;
       uint64_t base_iova = 0;
       uint32_t blk_size = 0;
@@ -8643,18 +8665,30 @@ tu_a5xx_emit_ubo_ranges(struct tu_cs *cs,
       } else if (!rng->ubo.bindless && blk < ubo_count && ubo_addrs[blk]) {
          base_iova = ubo_addrs[blk];
          blk_size = ubo_sizes[blk];
-      } else {
-         continue;
       }
-      if (rng->start >= blk_size)
-         continue;
-      uint32_t sz_bytes = rng->end - rng->start;
-      uint32_t num_vec4 = sz_bytes / 16u;
-      if (num_vec4 == 0)
-         continue;
-      unsigned ndw = tu_a5xx_hw_emit_const_bo(
-         tmp, stage, rng->offset / 16u, num_vec4, base_iova + rng->start);
-      tu_a5xx_emit_dwords(cs, tmp, ndw);
+      uint32_t dst_vec4 = rng->offset / 16u;
+      uint32_t valid_vec4 = 0;
+      if (base_iova && rng->start < blk_size) {
+         valid_vec4 = MIN2(num_vec4, DIV_ROUND_UP(blk_size - rng->start, 16u));
+         if (valid_vec4 > 0) {
+            unsigned ndw = tu_a5xx_hw_emit_const_bo(
+               tmp, stage, dst_vec4, valid_vec4, base_iova + rng->start);
+            tu_a5xx_emit_dwords(cs, tmp, ndw);
+         }
+      }
+      if (valid_vec4 < num_vec4) {
+         /* Zero-fill null or out-of-bounds UBO constant slots. */
+         static const uint32_t zeros[64] = {};
+         uint32_t zero_dw = (num_vec4 - valid_vec4) * 4u;
+         uint32_t base_dw = (dst_vec4 + valid_vec4) * 4u;
+         for (uint32_t off = 0; off < zero_dw; off += 64u) {
+            uint32_t chunk = MIN2(zero_dw - off, 64u);
+            uint32_t const_buf[4 + 64];
+            unsigned cndw = tu_a5xx_hw_emit_xs_consts(
+               const_buf, stage, base_dw + off, chunk, zeros);
+            tu_a5xx_emit_dwords(cs, const_buf, cndw);
+         }
+      }
    }
 }
 

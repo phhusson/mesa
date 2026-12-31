@@ -447,6 +447,12 @@ unsigned tu_a5xx_hw_emit_storage_image(uint32_t *out,
                                        uint64_t iova,
                                        bool is_3d);
 
+/* Emit an all-zero null sampled-image or storage-image descriptor. */
+unsigned tu_a5xx_hw_emit_null_sampled_image(uint32_t *out, uint32_t stage,
+                                            uint32_t slot);
+unsigned tu_a5xx_hw_emit_null_storage_image(uint32_t *out, uint32_t ssbo_slot,
+                                            uint32_t tex_slot, uint32_t stage);
+
 /* Emit a 2D hardware blit (used to untile/tile A5xx depth buffers between
  * TILE5_3/TILE5_2 and TILE5_LINEAR). Restores preamble mode regs afterward.
  * Returns number of dwords written (at most 100). */

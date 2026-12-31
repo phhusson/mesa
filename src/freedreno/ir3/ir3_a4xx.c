@@ -315,13 +315,17 @@ emit_intrinsic_load_image(struct ir3_context *ctx, nir_intrinsic_instr *intr,
          break;
       }
    }
-   /* On a5xx, ldib.typed always writes all 4 RGBA channels (filling unused
-    * channels with default 0,0,1) regardless of cat6.iim_val, so RA must
-    * reserve 4 contiguous registers to avoid clobbering adjacent live regs.
+   /* On a5xx, ldib.typed always writes all 4 RGBA channels for valid in-bounds
+    * descriptors (filling unused channels with default 0,0,1), so RA must
+    * reserve 4 contiguous registers. For null/OOB descriptors, however,
+    * hardware only zeroes cat6.iim_val registers, leaving upper channels stale
+    * if iim_val < intr->num_components; pass intr->num_components (4) so all
+    * destination channels are always defined.
     */
    ldib->dsts[0]->wrmask =
       ctx->compiler->gen == 5 ? MASK(4) : MASK(intr->num_components);
-   ldib->cat6.iim_val = ncomp;
+   ldib->cat6.iim_val =
+      ctx->compiler->gen == 5 ? MAX2(ncomp, intr->num_components) : ncomp;
    ldib->cat6.d = ncoords;
    ldib->cat6.type = ir3_get_type_for_image_intrinsic(intr);
    ldib->cat6.typed = true;
