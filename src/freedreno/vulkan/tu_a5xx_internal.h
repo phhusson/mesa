@@ -513,6 +513,7 @@ struct tu_a5xx_cmd_state {
    uint32_t gmem_clear_rgba, gmem_clear_zs, gmem_clear_zs_mask;
    /* Deferred CmdClearAttachments for secondary CBs without framebuffer */
    struct {
+      uint32_t cs_dw_pos;
       uint32_t att_count;
       uint32_t rect_count;
       VkClearAttachment *atts;

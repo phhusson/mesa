@@ -555,6 +555,13 @@ tu_a5xx_BeginCommandBuffer(VkCommandBuffer commandBuffer,
 }
 
 
+static void
+tu_a5xx_bind_subpass_mrts(struct tu_cmd_buffer *cmd,
+                          struct tu_a5xx_cmd_state *st,
+                          struct tu_a5xx_render_pass *rp,
+                          struct tu_a5xx_framebuffer *fb,
+                          uint32_t subpass);
+
 static VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdExecuteCommands(VkCommandBuffer commandBuffer,
                            uint32_t commandBufferCount,
@@ -568,24 +575,47 @@ tu_a5xx_CmdExecuteCommands(VkCommandBuffer commandBuffer,
       VK_FROM_HANDLE(tu_cmd_buffer, sec, pCommandBuffers[i]);
       if (!sec)
          continue;
+      struct tu_a5xx_cmd_state *sec_st =
+         tu_a5xx_get_cmd_state(pCommandBuffers[i], false);
+      uint32_t cur_dw = 0;
+      uint32_t next_clr = 0;
+      auto flush_clears = [&]() {
+         bool did_clear = false;
+         while (sec_st && next_clr < sec_st->deferred_clear_count &&
+                sec_st->deferred_clears[next_clr].cs_dw_pos <= cur_dw) {
+            tu_a5xx_CmdClearAttachments(
+               commandBuffer,
+               sec_st->deferred_clears[next_clr].att_count,
+               sec_st->deferred_clears[next_clr].atts,
+               sec_st->deferred_clears[next_clr].rect_count,
+               sec_st->deferred_clears[next_clr].rects);
+            next_clr++;
+            did_clear = true;
+         }
+         if (did_clear && st && st->rp && st->fb)
+            tu_a5xx_bind_subpass_mrts(cmd, st, st->rp, st->fb, st->cur_subpass);
+      };
       for (uint32_t e = 0; e < sec->cs.entry_count; e++) {
          const struct tu_cs_entry *ent = &sec->cs.entries[e];
          const uint32_t *dw =
             (const uint32_t *)((const uint8_t *)ent->bo->map + ent->offset);
-         tu_a5xx_emit_dwords(&cmd->cs, dw, ent->size / 4u);
-      }
-      struct tu_a5xx_cmd_state *sec_st =
-         tu_a5xx_get_cmd_state(pCommandBuffers[i], false);
-      if (sec_st && sec_st->deferred_clear_count) {
-         for (uint32_t c = 0; c < sec_st->deferred_clear_count; c++) {
-            tu_a5xx_CmdClearAttachments(
-               commandBuffer,
-               sec_st->deferred_clears[c].att_count,
-               sec_st->deferred_clears[c].atts,
-               sec_st->deferred_clears[c].rect_count,
-               sec_st->deferred_clears[c].rects);
+         uint32_t rem = ent->size / 4u;
+         uint32_t off = 0;
+         while (rem > 0) {
+            flush_clears();
+            uint32_t chunk = rem;
+            if (sec_st && next_clr < sec_st->deferred_clear_count &&
+                sec_st->deferred_clears[next_clr].cs_dw_pos > cur_dw &&
+                sec_st->deferred_clears[next_clr].cs_dw_pos - cur_dw < chunk) {
+               chunk = sec_st->deferred_clears[next_clr].cs_dw_pos - cur_dw;
+            }
+            tu_a5xx_emit_dwords(&cmd->cs, dw + off, chunk);
+            off += chunk;
+            cur_dw += chunk;
+            rem -= chunk;
          }
       }
+      flush_clears();
    }
    if (st) {
       st->gfx_dirty = true;
@@ -7426,8 +7456,18 @@ tu_a5xx_CmdBeginRendering(VkCommandBuffer commandBuffer,
 
    rp->attachment_count = idx;
    fb->attachment_count = idx;
-   fb->width = pRenderingInfo->renderArea.offset.x + pRenderingInfo->renderArea.extent.width;
-   fb->height = pRenderingInfo->renderArea.offset.y + pRenderingInfo->renderArea.extent.height;
+   uint32_t fb_w = pRenderingInfo->renderArea.offset.x + pRenderingInfo->renderArea.extent.width;
+   uint32_t fb_h = pRenderingInfo->renderArea.offset.y + pRenderingInfo->renderArea.extent.height;
+   for (uint32_t a = 0; a < idx; a++) {
+      struct tu_a5xx_image_view *aiv = fb->attachments[a];
+      if (aiv && aiv->image) {
+         uint32_t alvl = aiv->base_mip_level < aiv->image->mip_levels ? aiv->base_mip_level : 0u;
+         fb_w = MAX2(fb_w, MAX2(1u, aiv->image->width >> alvl));
+         fb_h = MAX2(fb_h, MAX2(1u, aiv->image->height >> alvl));
+      }
+   }
+   fb->width = fb_w;
+   fb->height = fb_h;
    fb->layers = MAX2(pRenderingInfo->layerCount, 1u);
 
    st->dyn_rp = rp;

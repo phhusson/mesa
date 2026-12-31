@@ -3237,6 +3237,12 @@ tu_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
       if (arr) {
          st->deferred_clears = arr;
          auto *dc = &st->deferred_clears[st->deferred_clear_count];
+         uint32_t dw_pos = 0;
+         for (uint32_t e = 0; e < cmd->cs.entry_count; e++)
+            dw_pos += cmd->cs.entries[e].size / 4u;
+         if (cmd->cs.cur && cmd->cs.start && cmd->cs.cur > cmd->cs.start)
+            dw_pos += (uint32_t)(cmd->cs.cur - cmd->cs.start);
+         dc->cs_dw_pos = dw_pos;
          dc->att_count = attachmentCount;
          dc->rect_count = rectCount;
          dc->atts = (VkClearAttachment *)malloc(attachmentCount * sizeof(*dc->atts));
@@ -3245,6 +3251,9 @@ tu_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
             memcpy(dc->atts, pAttachments, attachmentCount * sizeof(*dc->atts));
             memcpy(dc->rects, pRects, rectCount * sizeof(*dc->rects));
             st->deferred_clear_count++;
+            st->gfx_dirty = true;
+            st->cs_dirty = true;
+            st->vtx_dirty = true;
          } else {
             free(dc->atts);
             free(dc->rects);
