@@ -3079,7 +3079,8 @@ tu_a5xx_hw_emit_sampled_image(uint32_t *out, uint32_t stage, uint32_t slot,
           A5XX_TEX_CONST_2_PITCHALIGN(is_buf ? 0u : pitch_align) |
           A5XX_TEX_CONST_2_PITCH(is_buf ? 0u : pitch);
    *p++ = A5XX_TEX_CONST_3_ARRAY_PITCH(is_buf ? 0u : aligned_array_pitch) |
-          ((tex_type == A5XX_TEX_3D) ? A5XX_TEX_CONST_3_MIN_LAYERSZ(min_layersz) : 0);
+          ((tex_type == A5XX_TEX_3D) ? A5XX_TEX_CONST_3_MIN_LAYERSZ(min_layersz) : 0) |
+          (is_depth ? A5XX_TEX_CONST_3_TILE_ALL : 0u);
    *p++ = (uint32_t)(iova & 0xffffffffu);
    *p++ = (uint32_t)(iova >> 32) | A5XX_TEX_CONST_5_DEPTH(depth);
    *p++ = 0;
