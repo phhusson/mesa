@@ -2766,10 +2766,12 @@ tu_a5xx_hw_emit_blit_2d(uint32_t *out,
    uint32_t *p = out;
    enum a5xx_color_fmt fmt = (cpp == 1) ? RB5_R8_UNORM
                            : (cpp == 2) ? RB5_R8G8_UNORM
-                                        : RB5_R8G8B8A8_UNORM;
+                           : (cpp == 4) ? RB5_R8G8B8A8_UNORM
+                           : (cpp == 8) ? RB5_R32G32_UINT
+                                        : RB5_R32G32B32A32_UINT;
    uint32_t hbb = highest_bank_bit > 13 ? highest_bank_bit - 13 : 0;
    uint32_t blit_cntl = A5XX_RB_2D_BLIT_CNTL_ROP(ROP_COPY) |
-                        A5XX_RB_2D_BLIT_CNTL_IFMT(R2D_UNORM8) |
+                        A5XX_RB_2D_BLIT_CNTL_IFMT(cpp >= 8 ? R2D_INT32 : R2D_UNORM8) |
                         A5XX_RB_2D_BLIT_CNTL_UNK31;
 
    emit_pkt7(&p, CP_WAIT_FOR_IDLE, 0);
@@ -2876,7 +2878,7 @@ tu_a5xx_hw_emit_blit_2d(uint32_t *out,
    *p++ = A5XX_TPL1_A2D_SRC_TEXTURE_PITCH_PITCH(src_pitch);
 
    emit_pkt4(&p, REG_A5XX_SP_A2D_OUTPUT_INFO, 1);
-   *p++ = A5XX_SP_A2D_OUTPUT_INFO_IFMT_TYPE(OUTPUT_IFMT_2D_FLOAT) |
+   *p++ = A5XX_SP_A2D_OUTPUT_INFO_IFMT_TYPE(cpp >= 8 ? OUTPUT_IFMT_2D_UINT : OUTPUT_IFMT_2D_FLOAT) |
           A5XX_SP_A2D_OUTPUT_INFO_COLOR_FORMAT(fmt);
 
    emit_pkt7(&p, CP_BLIT, 5);

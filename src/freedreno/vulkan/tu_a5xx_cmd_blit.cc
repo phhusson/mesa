@@ -1561,7 +1561,7 @@ tu_a5xx_emit_ds_blit_plane(struct tu_cmd_buffer *cmd,
                            uint32_t sw_full, uint32_t sh_full, bool src_tiled,
                            uint64_t diova, uint32_t dpitch, uint32_t dsize,
                            uint32_t dw_full, uint32_t dh_full, bool dst_tiled,
-                           uint32_t cpp, uint32_t write_mask,
+                           uint32_t cpp, uint32_t samples, uint32_t write_mask,
                            int32_t sx0, int32_t sy0, int32_t sx1, int32_t sy1,
                            int32_t dx0, int32_t dy0, uint32_t dw, uint32_t dh);
 
@@ -1582,7 +1582,7 @@ tu_a5xx_emit_byte_copy_row(struct tu_cmd_buffer *cmd,
                               sx0 + row_bytes, 1u, false,
                               dbase, dpitch, dpitch,
                               dx0 + row_bytes, 1u, false,
-                              1u, 0xffffffffu,
+                              1u, 1u, 0xffffffffu,
                               (int32_t)sx0, 0, (int32_t)(sx0 + row_bytes), 1,
                               (int32_t)dx0, 0, row_bytes, 1u);
 }
@@ -1991,12 +1991,14 @@ tu_a5xx_emit_ds_blit_plane(struct tu_cmd_buffer *cmd,
                            uint32_t sw_full, uint32_t sh_full, bool src_tiled,
                            uint64_t diova, uint32_t dpitch, uint32_t dsize,
                            uint32_t dw_full, uint32_t dh_full, bool dst_tiled,
-                           uint32_t cpp, uint32_t write_mask,
+                           uint32_t cpp, uint32_t samples, uint32_t write_mask,
                            int32_t sx0, int32_t sy0, int32_t sx1, int32_t sy1,
                            int32_t dx0, int32_t dy0, uint32_t dw, uint32_t dh)
 {
    int v_idx = (cpp == 1) ? 0 : (cpp == 2 ? 1 : 2);
    uint32_t lanes = 4u / cpp;
+   uint32_t samp = samples > 1u ? samples : 1u;
+   uint32_t tile_cpp = cpp * samp;
    if (!tu_a5xx_ensure_ds_blit_cs(cmd->device))
       return;
    struct tu_a5xx_ds_blit_cs_set *cs = &tu_a5xx_ds_blit_cs;
@@ -2014,9 +2016,9 @@ tu_a5xx_emit_ds_blit_plane(struct tu_cmd_buffer *cmd,
    uint32_t lin_dsize = dsize;
 
    bool need_src_stg = src_tiled || (siova == diova && (siova & 63u) == 0 && (spitch & 63u) == 0);
-   uint32_t st_spitch = ALIGN_POT(sw_full * cpp, 64u);
+   uint32_t st_spitch = ALIGN_POT(sw_full * tile_cpp, 64u);
    uint32_t st_ssize = need_src_stg ? ALIGN_POT(st_spitch * sh_full, 4096u) : 0u;
-   uint32_t st_dpitch = ALIGN_POT(dw_full * cpp, 64u);
+   uint32_t st_dpitch = ALIGN_POT(dw_full * tile_cpp, 64u);
    uint32_t st_dsize = dst_tiled ? ALIGN_POT(st_dpitch * dh_full, 4096u) : 0u;
    if (st_ssize + st_dsize > 0u) {
       uint64_t stg = tu_a5xx_get_staging_iova(cmd->device, st_ssize + st_dsize);
@@ -2029,7 +2031,7 @@ tu_a5xx_emit_ds_blit_plane(struct tu_cmd_buffer *cmd,
          lin_spitch = st_spitch;
          lin_ssize = st_ssize;
          ndw = tu_a5xx_hw_emit_blit_2d(
-            tmp, hbb, nsp, cpp,
+            tmp, hbb, nsp, tile_cpp,
             src_tiled ? 3u /* TILE5_3 */ : 0u /* TILE5_LINEAR */,
             0u /* TILE5_LINEAR */,
             siova, spitch, ssize, sw_full, sh_full, 0, 0,
@@ -2045,7 +2047,7 @@ tu_a5xx_emit_ds_blit_plane(struct tu_cmd_buffer *cmd,
          lin_dpitch = st_dpitch;
          lin_dsize = st_dsize;
          ndw = tu_a5xx_hw_emit_blit_2d(
-            tmp, hbb, nsp, cpp,
+            tmp, hbb, nsp, tile_cpp,
             3u /* TILE5_3 */, 0u /* TILE5_LINEAR */,
             diova, dpitch, dsize, dw_full, dh_full, 0, 0,
             lin_diova, lin_dpitch, lin_dsize, 0, 0, dw_full, dh_full);
@@ -2057,19 +2059,25 @@ tu_a5xx_emit_ds_blit_plane(struct tu_cmd_buffer *cmd,
       }
    }
 
+   uint32_t sw_eff = sw_full * samp;
+   int32_t sx0_eff = sx0 * (int32_t)samp;
+   int32_t sx1_eff = sx1 * (int32_t)samp;
+   int32_t dx0_eff = dx0 * (int32_t)samp;
+   uint32_t dw_eff = dw * samp;
+
    tu_a5xx_mark_pipelines_dirty(cmd);
    ndw = tu_a5xx_hw_emit_cs_program(tmp, &cs->prog[v_idx]);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
    float pc_f[4] = {
-      (float)sx0, (float)sy0,
-      (float)(sx1 - sx0) / (float)dw,
+      (float)sx0_eff, (float)sy0,
+      (float)(sx1_eff - sx0_eff) / (float)dw_eff,
       (float)(sy1 - sy0) / (float)dh,
    };
    uint32_t pc_all[12] = {
       0, 0, 0, 0,
-      lin_spitch / 4u, lin_dpitch / 4u, sw_full - 1u, sh_full - 1u,
-      (uint32_t)dx0, (uint32_t)dy0, dw, write_mask,
+      lin_spitch / 4u, lin_dpitch / 4u, sw_eff - 1u, sh_full - 1u,
+      (uint32_t)dx0_eff, (uint32_t)dy0, dw_eff, write_mask,
    };
    memcpy(pc_all, pc_f, sizeof(pc_f));
    ndw = tu_a5xx_hw_emit_cs_consts(tmp, cs->pc_reg[v_idx], 12, pc_all);
@@ -2087,7 +2095,7 @@ tu_a5xx_emit_ds_blit_plane(struct tu_cmd_buffer *cmd,
    ndw = tu_a5xx_hw_emit_cs_ssbos(tmp, 2, saddrs, ssizes);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
 
-   uint32_t w_words = ((uint32_t)dx0 + dw + lanes - 1u) / lanes - ((uint32_t)dx0 / lanes);
+   uint32_t w_words = ((uint32_t)dx0_eff + dw_eff + lanes - 1u) / lanes - ((uint32_t)dx0_eff / lanes);
    ndw = tu_a5xx_hw_emit_cs_dispatch(tmp, cs->prog[v_idx].local_size, w_words, dh, 1);
    tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
    ndw = tu_a5xx_hw_emit_cache_flush_ts(tmp, cmd->device->global_bo->iova, 0);
@@ -2098,7 +2106,7 @@ tu_a5xx_emit_ds_blit_plane(struct tu_cmd_buffer *cmd,
    if (dst_tiled) {
       ndw = tu_a5xx_hw_emit_blit_2d(
          tmp, cmd->device->physical_device->info->highest_bank_bit,
-         cmd->device->physical_device->info->num_sp_cores, cpp,
+         cmd->device->physical_device->info->num_sp_cores, tile_cpp,
          0u /* TILE5_LINEAR */, 3u /* TILE5_3 */,
          lin_diova, lin_dpitch, lin_dsize, dw_full, dh_full, 0, 0,
          diova, dpitch, dsize, 0, 0, dw_full, dh_full);
@@ -2145,6 +2153,7 @@ tu_a5xx_emit_ds_blit_region(struct tu_cmd_buffer *cmd,
 
    bool src_tiled = !src->depth_linear;
    bool dst_tiled = !dst->depth_linear;
+   uint32_t samples = src->samples > 1u ? src->samples : 1u;
 
    uint32_t layers = rg->dstSubresource.layerCount ? rg->dstSubresource.layerCount : 1u;
    for (uint32_t l = 0; l < layers; l++) {
@@ -2167,7 +2176,7 @@ tu_a5xx_emit_ds_blit_region(struct tu_cmd_buffer *cmd,
          tu_a5xx_emit_ds_blit_plane(cmd,
                                     siova, spitch, ssize, sw_full, sh_full, src_tiled,
                                     diova, dpitch, dsize, dw_full, dh_full, dst_tiled,
-                                    src->cpp, wmask,
+                                    src->cpp, samples, wmask,
                                     sx0, sy0, sx1, sy1, dx0, dy0, dw, dh);
       }
       if (do_stencil && src->has_separate_stencil && dst->has_separate_stencil) {
@@ -2180,7 +2189,7 @@ tu_a5xx_emit_ds_blit_region(struct tu_cmd_buffer *cmd,
          tu_a5xx_emit_ds_blit_plane(cmd,
                                     siova, spitch, ssize, sw_full, sh_full, src_tiled,
                                     diova, dpitch, dsize, dw_full, dh_full, dst_tiled,
-                                    1u, 0xffffffffu,
+                                    1u, samples, 0xffffffffu,
                                     sx0, sy0, sx1, sy1, dx0, dy0, dw, dh);
       }
    }

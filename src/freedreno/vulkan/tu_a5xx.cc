@@ -9215,7 +9215,7 @@ tu_a5xx_copy_image_region(struct tu_cmd_buffer *cmd,
       return;
 
    if (src->is_depth && dst->is_depth && src->format == dst->format &&
-       src->samples <= 1u && dst->samples <= 1u) {
+       src->samples == dst->samples) {
       uint32_t d = rg->extent.depth ? rg->extent.depth : 1u;
       VkImageBlit2 brg = {
          .sType = VK_STRUCTURE_TYPE_IMAGE_BLIT_2,
