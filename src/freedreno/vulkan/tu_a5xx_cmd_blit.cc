@@ -1311,6 +1311,9 @@ tu_a5xx_ensure_ds_resolve_cs(struct tu_device *device, unsigned cpp_idx)
          nir_def_init(&tex->instr, &tex->def, 4, 32);
          nir_builder_instr_insert(&b, &tex->instr);
          nir_def *v = nir_channel(&b, &tex->def, 0);
+         if (cpp == 1u)
+            v = nir_ushr(&b, v, nir_bcsel(&b, nir_ieq_imm(&b, mask, 0xff000000u),
+                                          nir_imm_int(&b, 24), nir_imm_int(&b, 0)));
          if (px_per_dw == 1u)
             out = v;
          else
@@ -1458,11 +1461,13 @@ tu_a5xx_emit_ds_resolve_region(struct tu_cmd_buffer *cmd,
    uint64_t sbase = src->iova + src->mip_offset[smip];
    uint64_t dbase = dst->iova + dst->mip_offset[dmip];
 
-   if (src->format == VK_FORMAT_D16_UNORM && resolve_d) {
+   if (src->format == VK_FORMAT_D16_UNORM && resolve_d &&
+       dst->format != VK_FORMAT_S8_UINT) {
       resolve_plane(VK_FORMAT_R16_UINT, 2u, sbase, spitch, sstride, src->pitch_align,
                     !src->depth_linear, dbase, dpitch, dstride, !dst->depth_linear, 0xffffffffu);
    } else if ((src->format == VK_FORMAT_D32_SFLOAT ||
-               src->format == VK_FORMAT_D32_SFLOAT_S8_UINT) && resolve_d) {
+               src->format == VK_FORMAT_D32_SFLOAT_S8_UINT) && resolve_d &&
+              dst->format != VK_FORMAT_S8_UINT) {
       uint32_t d_sstride = (src->format == VK_FORMAT_D32_SFLOAT_S8_UINT && src->stencil_offset)
                               ? src->stencil_offset : sstride;
       uint32_t d_dstride = (dst->format == VK_FORMAT_D32_SFLOAT_S8_UINT && dst->stencil_offset)
@@ -1472,13 +1477,27 @@ tu_a5xx_emit_ds_resolve_region(struct tu_cmd_buffer *cmd,
    } else if ((src->format == VK_FORMAT_X8_D24_UNORM_PACK32 ||
                src->format == VK_FORMAT_D24_UNORM_S8_UINT) &&
               (resolve_d || resolve_s)) {
-      uint32_t mask = 0;
-      if (resolve_d) mask |= 0x00ffffffu;
-      if (resolve_s && src->format == VK_FORMAT_D24_UNORM_S8_UINT) mask |= 0xff000000u;
-      if (src->format == VK_FORMAT_X8_D24_UNORM_PACK32) mask = 0xffffffffu;
-      if (mask) {
-         resolve_plane(VK_FORMAT_R32_UINT, 4u, sbase, spitch, sstride, src->pitch_align,
-                       !src->depth_linear, dbase, dpitch, dstride, !dst->depth_linear, mask);
+      if (dst->format == VK_FORMAT_S8_UINT) {
+         if (resolve_s && src->format == VK_FORMAT_D24_UNORM_S8_UINT && dst->has_separate_stencil) {
+            uint32_t d_spitch = dst->stencil_mip_pitch[dmip] ? dst->stencil_mip_pitch[dmip] : dst->stencil_pitch;
+            uint32_t d_sstride = dst->stencil_layer_size ? dst->stencil_layer_size : dst->stencil_size;
+            uint64_t d_sbase = dst->stencil_iova + dst->stencil_mip_offset[dmip];
+            resolve_plane(VK_FORMAT_R32_UINT, 1u, sbase, spitch, sstride, src->pitch_align,
+                          !src->depth_linear, d_sbase, d_spitch, d_sstride, !dst->depth_linear, 0xff000000u);
+         }
+      } else {
+         uint32_t mask = 0;
+         if (resolve_d) mask |= 0x00ffffffu;
+         if (resolve_s && src->format == VK_FORMAT_D24_UNORM_S8_UINT &&
+             dst->format == VK_FORMAT_D24_UNORM_S8_UINT)
+            mask |= 0xff000000u;
+         if (src->format == VK_FORMAT_X8_D24_UNORM_PACK32 ||
+             dst->format == VK_FORMAT_X8_D24_UNORM_PACK32)
+            mask = resolve_d ? 0xffffffffu : 0u;
+         if (mask) {
+            resolve_plane(VK_FORMAT_R32_UINT, 4u, sbase, spitch, sstride, src->pitch_align,
+                          !src->depth_linear, dbase, dpitch, dstride, !dst->depth_linear, mask);
+         }
       }
    }
    if (resolve_s && src->has_separate_stencil && dst->has_separate_stencil) {
@@ -3392,9 +3411,11 @@ tu_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
                                 (uint64_t)al * dimg->layer_size;
                dimg->iova = liova;
                if (!dimg->depth_linear && zs_mask) {
-                  bool unaligned_zs = ((uint32_t)rx & 15u) || ((uint32_t)ry & 3u) ||
-                                      ((uint32_t)rw & 15u) || ((uint32_t)rh & 3u);
-                  if (unaligned_zs &&
+                  bool need_3d_zs = ((uint32_t)rx & 15u) || ((uint32_t)ry & 3u) ||
+                                    ((uint32_t)rw & 15u) || ((uint32_t)rh & 3u) ||
+                                    (dimg->format == VK_FORMAT_D24_UNORM_S8_UINT &&
+                                     dimg->samples > 1u && zs_mask != 0x3u);
+                  if (need_3d_zs &&
                       tu_a5xx_clear_zs_rect_3d(
                          cmd, dimg->format, dimg->samples, liova, lpitch, lsize,
                          (uint32_t)rx, (uint32_t)ry, (uint32_t)rw, (uint32_t)rh,

@@ -2002,7 +2002,7 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
 
    emit_pkt4(&p, REG_A5XX_VPC_CNTL_0, 1);
    *p++ = A5XX_VPC_CNTL_0_STRIDE_IN_VPC(prog->max_loc) |
-          ((prog->fs_total_in > 0 || prog->so_enable) ? A5XX_VPC_CNTL_0_VARYING : 0) |
+          (prog->fs_total_in > 0 ? A5XX_VPC_CNTL_0_VARYING : 0) |
           0x10000;
 
    emit_pkt4(&p, REG_A5XX_SP_FS_OBJ_START, 6);
@@ -2022,11 +2022,16 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
    if (!any_ij && prog->fs_total_in > 0)
       ij0 = 0;
 
+   uint32_t prim_alloc = 63u;
+   if (prog->max_loc > 0) {
+      uint32_t t = (1024u / prog->max_loc);
+      prim_alloc = t > 1u ? MIN2(t - 1u, 63u) : 1u;
+   }
    emit_pkt4(&p, REG_A5XX_HLSQ_CONTROL_0_REG, 5);
    *p++ = A5XX_HLSQ_CONTROL_0_REG_FSTHREADSIZE(fssz) |
           A5XX_HLSQ_CONTROL_0_REG_CSTHREADSIZE(TWO_QUADS) |
           0x00000880;
-   *p++ = A5XX_HLSQ_CONTROL_1_REG_PRIMALLOCTHRESHOLD(63);
+   *p++ = A5XX_HLSQ_CONTROL_1_REG_PRIMALLOCTHRESHOLD(prim_alloc);
    *p++ = A5XX_HLSQ_CONTROL_2_REG_FACEREGID(prog->face_regid) |
           A5XX_HLSQ_CONTROL_2_REG_SAMPLEID(prog->samp_id_regid) |
           A5XX_HLSQ_CONTROL_2_REG_SAMPLEMASK(prog->samp_mask_regid) |
@@ -2428,7 +2433,7 @@ tu_a5xx_hw_emit_gfx_program(uint32_t *out, const struct tu_a5xx_gfx_prog *prog)
 
       emit_pkt4(&p, REG_A5XX_VPC_CNTL_0, 1);
       *p++ = A5XX_VPC_CNTL_0_STRIDE_IN_VPC(gs_stride) |
-             ((prog->fs_total_in > 0 || prog->so_enable) ? A5XX_VPC_CNTL_0_VARYING : 0) |
+             (prog->fs_total_in > 0 ? A5XX_VPC_CNTL_0_VARYING : 0) |
              0x10000;
    } else {
       emit_pkt4(&p, REG_A5XX_VPC_GS_SIV_CNTL, 1);

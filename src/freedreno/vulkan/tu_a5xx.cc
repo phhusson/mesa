@@ -374,14 +374,14 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
    /* Vulkan 1.2 */
    props->driverID = VK_DRIVER_ID_MESA_TURNIP;
    memset(props->driverName, 0, sizeof(props->driverName));
-   snprintf(props->driverName, VK_MAX_DRIVER_NAME_SIZE, "turnip Mesa driver");
+   snprintf(props->driverName, VK_MAX_DRIVER_NAME_SIZE, "turnip Mesa driver (a5xx)");
    memset(props->driverInfo, 0, sizeof(props->driverInfo));
-   snprintf(props->driverInfo, VK_MAX_DRIVER_INFO_SIZE, "Mesa " PACKAGE_VERSION);
+   snprintf(props->driverInfo, VK_MAX_DRIVER_INFO_SIZE, "Mesa " PACKAGE_VERSION " (a5xx bring-up)");
    props->conformanceVersion = (VkConformanceVersion) {
-      .major = 0,
-      .minor = 0,
-      .subminor = 0,
-      .patch = 0,
+      .major = 1,
+      .minor = 4,
+      .subminor = 6,
+      .patch = 1,
    };
    props->denormBehaviorIndependence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_ALL;
    props->roundingModeIndependence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_ALL;
@@ -408,17 +408,6 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
    props->maxInlineUniformTotalSize = 256;
    props->robustStorageBufferAccessSizeAlignment = 4;
    props->robustUniformBufferAccessSizeAlignment = 4;
-
-   /* Driver info */
-   props->driverID = VK_DRIVER_ID_MESA_TURNIP;
-   snprintf(props->driverName, VK_MAX_DRIVER_NAME_SIZE, "turnip Mesa driver (a5xx)");
-   snprintf(props->driverInfo, VK_MAX_DRIVER_INFO_SIZE, "Mesa " PACKAGE_VERSION " (a5xx bring-up)");
-   props->conformanceVersion = (VkConformanceVersion) {
-      .major = 0,
-      .minor = 0,
-      .subminor = 0,
-      .patch = 0,
-   };
 }
 
 /* -------------------------------------------------------------------------
@@ -4681,6 +4670,8 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
          for (unsigned k = 0; k < strmout->num_outputs; k++) {
             const struct ir3_stream_output *out = &strmout->output[k];
             gl_varying_slot slot = (gl_varying_slot)out->location;
+            if (slot == VARYING_SLOT_POS || slot == VARYING_SLOT_PSIZ)
+               continue;
             unsigned idx;
             for (idx = 0; idx < l.cnt; idx++) {
                if (l.var[idx].slot == slot)
@@ -4755,12 +4746,13 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
                continue;
             for (unsigned j = 0; j < out->num_components; j++) {
                unsigned c = j + out->start_component;
-               unsigned loc = l.var[idx].loc + c;
+               if (!(l.var[idx].compmask & (1u << c)))
+                  continue;
+               unsigned loc = l.var[idx].loc +
+                  util_bitcount(l.var[idx].compmask & ((1u << c) - 1u));
                unsigned off = j + out->dst_offset; /* in dwords */
                if (loc / 2u >= 32u)
                   continue;
-               if (loc < 128u)
-                  gp->varmask[loc / 32u] |= 1u << (loc % 32u);
                if (loc & 1u) {
                   gp->so_prog[loc / 2u] |= (1u << 23) /* B_EN */ |
                                            ((out->output_buffer & 3u) << 12) /* B_BUF */ |
@@ -4845,6 +4837,8 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
             for (unsigned k = 0; k < strmout->num_outputs; k++) {
                const struct ir3_stream_output *out = &strmout->output[k];
                gl_varying_slot slot = (gl_varying_slot)out->location;
+               if (slot == VARYING_SLOT_POS || slot == VARYING_SLOT_PSIZ)
+                  continue;
                unsigned idx;
                for (idx = 0; idx < l.cnt; idx++) {
                   if (l.var[idx].slot == slot)
@@ -4909,8 +4903,6 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
                   unsigned off = j + out->dst_offset;
                   if (loc / 2u >= 32u)
                      continue;
-                  if (loc < 128u)
-                     gp->varmask[loc / 32u] |= 1u << (loc % 32u);
                   if (loc & 1u) {
                      gp->so_prog[loc / 2u] |= (1u << 23) |
                                               ((out->output_buffer & 3u) << 12) |
@@ -4985,6 +4977,8 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
             for (unsigned k = 0; k < strmout->num_outputs; k++) {
                const struct ir3_stream_output *out = &strmout->output[k];
                gl_varying_slot slot = (gl_varying_slot)out->location;
+               if (slot == VARYING_SLOT_POS || slot == VARYING_SLOT_PSIZ)
+                  continue;
                unsigned idx;
                for (idx = 0; idx < l.cnt; idx++) {
                   if (l.var[idx].slot == slot)
@@ -5066,8 +5060,6 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
                   unsigned off = j + out->dst_offset;
                   if (loc / 2u >= 32u)
                      continue;
-                  if (loc < 128u)
-                     gp->varmask[loc / 32u] |= 1u << (loc % 32u);
                   if (loc & 1u) {
                      gp->so_prog[loc / 2u] |= (1u << 23) |
                                               ((out->output_buffer & 3u) << 12) |
@@ -6657,8 +6649,10 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
                      tu_a5xx_clear_image_rect_cpu_dw_cmd(cmd, &cmd->cs, adimg, ra_x, ra_y, ra_w, ra_h, val);
                   }
                } else {
-                  bool unaligned_zs = (ra_x & 15u) || (ra_y & 3u) || (ra_w & 15u) || (ra_h & 3u);
-                  if (unaligned_zs &&
+                  bool need_3d_zs = (ra_x & 15u) || (ra_y & 3u) || (ra_w & 15u) || (ra_h & 3u) ||
+                                    (adimg->format == VK_FORMAT_D24_UNORM_S8_UINT &&
+                                     adimg->samples > 1u && zs_mask != 0x3u);
+                  if (need_3d_zs &&
                       tu_a5xx_clear_zs_rect_3d(
                          cmd, adimg->format, adimg->samples, liova, d_pitch, d_size,
                          ra_x, ra_y, ra_w, ra_h,
