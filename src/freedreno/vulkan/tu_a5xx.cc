@@ -5915,10 +5915,10 @@ tu_a5xx_bind_subpass_mrts(struct tu_cmd_buffer *cmd,
          ndw = tu_a5xx_hw_emit_stencil_buf(tmp, siova, spitch, ssize);
          tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
       }
-      st->has_depth = (dimg->format != VK_FORMAT_S8_UINT);
+      st->has_depth = (dimg->format != VK_FORMAT_S8_UINT) && !(rp && rp->dyn_no_depth);
       st->has_stencil = (dimg->format == VK_FORMAT_D24_UNORM_S8_UINT ||
                          dimg->format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
-                         dimg->format == VK_FORMAT_S8_UINT);
+                         dimg->format == VK_FORMAT_S8_UINT) && !(rp && rp->dyn_no_stencil);
    } else {
       ndw = tu_a5xx_hw_emit_depth_buf(tmp, 0, 0, 0, 0);
       tu_a5xx_emit_dwords(&cmd->cs, tmp, ndw);
@@ -6287,10 +6287,10 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
       st->mrt0_no_logic_op = (cimg &&
                               (tu_a5xx_vk_fmt_is_srgb(cfmt) ||
                                vk_format_is_float(cfmt)));
-      st->has_depth = dimg && (dimg->format != VK_FORMAT_S8_UINT);
+      st->has_depth = dimg && (dimg->format != VK_FORMAT_S8_UINT) && !(rp && rp->dyn_no_depth);
       st->has_stencil = dimg && (dimg->format == VK_FORMAT_D24_UNORM_S8_UINT ||
                                  dimg->format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
-                                 dimg->format == VK_FORMAT_S8_UINT);
+                                 dimg->format == VK_FORMAT_S8_UINT) && !(rp && rp->dyn_no_stencil);
       st->gmem_saved_cs = cmd->cs;
       tu_cs_init(&st->gmem_rp_cs, cmd->device, TU_CS_MODE_GROW, 4096, "a5xx_gmem_rp");
       tu_cs_begin(&st->gmem_rp_cs);
@@ -6370,10 +6370,10 @@ tu_a5xx_CmdBeginRenderPass(VkCommandBuffer commandBuffer,
    st->mrt0_no_logic_op = (cimg &&
                            (tu_a5xx_vk_fmt_is_srgb(cfmt) ||
                             vk_format_is_float(cfmt)));
-   st->has_depth = dimg && (dimg->format != VK_FORMAT_S8_UINT);
+   st->has_depth = dimg && (dimg->format != VK_FORMAT_S8_UINT) && !(rp && rp->dyn_no_depth);
    st->has_stencil = dimg && (dimg->format == VK_FORMAT_D24_UNORM_S8_UINT ||
                               dimg->format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
-                              dimg->format == VK_FORMAT_S8_UINT);
+                              dimg->format == VK_FORMAT_S8_UINT) && !(rp && rp->dyn_no_stencil);
 
    if (dimg) {
       const struct tu_a5xx_image_view *div = (depth_idx >= 0) ? fb->attachments[depth_idx] : NULL;
@@ -7112,6 +7112,8 @@ tu_a5xx_CmdBeginRendering(VkCommandBuffer commandBuffer,
    rp->stencil_load_ops = (VkAttachmentLoadOp *)calloc(max_atts, sizeof(VkAttachmentLoadOp));
    rp->subpasses = (decltype(rp->subpasses))calloc(1, sizeof(*rp->subpasses));
    rp->subpass_count = 1;
+   rp->dyn_no_depth = !has_depth;
+   rp->dyn_no_stencil = !has_stencil;
    rp->subpasses[0].color_count = ccount;
    rp->subpasses[0].depth_att = -1;
    rp->subpasses[0].depth_resolve_att = -1;

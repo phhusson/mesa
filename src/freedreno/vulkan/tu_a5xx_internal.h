@@ -232,6 +232,8 @@ struct tu_a5xx_render_pass {
    uint32_t subpass_count;
    bool has_input_att;
    bool has_self_dep;
+   bool dyn_no_depth;
+   bool dyn_no_stencil;
    struct {
       uint32_t color_count;
       int32_t color_att[8];
