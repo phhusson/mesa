@@ -3925,6 +3925,11 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
             NIR_PASS(_, nir, ir3_nir_lower_gs);
          ir3_nir_lower_io(nir);
          nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
+         if (nir->info.stage == MESA_SHADER_FRAGMENT &&
+             ci->pMultisampleState && ci->pMultisampleState->sampleShadingEnable &&
+             ci->pMultisampleState->minSampleShading > 0.0f) {
+            nir->info.fs.uses_sample_shading = true;
+         }
          nir->info.num_ssbos = layout ? layout->total_ssbos : 0;
          nir->info.num_ubos = layout ? layout->total_ubos : 0;
          nir->info.num_images = layout ? layout->total_images : 0;
