@@ -2888,6 +2888,11 @@ tu_a5xx_copy_image_to_buffer_region(struct tu_cmd_buffer *cmd,
             tu_a5xx_emit_dwords(&cmd->cs, btmp, fndw);
             continue;
          }
+         if (tu_a5xx_emit_memcpy_2d_cs(cmd,
+                                       sa_base + (uint64_t)y_off_blks * spitch + x_off_bytes, spitch,
+                                       da_base, dst_pitch,
+                                       row_bytes, y_cnt))
+            continue;
          for (uint32_t y = 0; y < y_cnt; y++) {
             uint64_t sa = sa_base + (uint64_t)(y_off_blks + y) * spitch + x_off_bytes;
             uint64_t da = da_base + (uint64_t)y * dst_pitch;
@@ -3150,44 +3155,11 @@ tu_a5xx_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
                tu_a5xx_emit_dwords(&cmd->cs, btmp, fndw);
                continue;
             }
-            if (row_bytes >= 256u && y_cnt > 0u &&
-                (sa_base & 3u) == 0u && (da_base & 3u) == 0u &&
-                (src_pitch & 3u) == 0u && (dpitch & 3u) == 0u &&
-                (row_bytes & 3u) == 0u &&
-                tu_a5xx_ensure_memcpy_cs(cmd->device)) {
-               uint32_t row_dw = row_bytes / 4u;
-               uint32_t ctmp[64];
-               unsigned cndw = tu_a5xx_hw_emit_sysmem_fini(ctmp, cmd->device->global_bo->iova);
-               tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
-               tu_a5xx_mark_pipelines_dirty(cmd);
-               cndw = tu_a5xx_hw_emit_cs_program(ctmp, &tu_a5xx_dev_state(cmd->device)->memcpy_cs.prog);
-               tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
-               if (tu_a5xx_dev_state(cmd->device)->memcpy_cs.imm_sz_dw > 0) {
-                  uint32_t const_buf[3 + 64];
-                  unsigned indw = tu_a5xx_hw_emit_cs_consts(
-                     const_buf, tu_a5xx_dev_state(cmd->device)->memcpy_cs.imm_base_reg,
-                     tu_a5xx_dev_state(cmd->device)->memcpy_cs.imm_sz_dw, tu_a5xx_dev_state(cmd->device)->memcpy_cs.imm_values);
-                  tu_a5xx_emit_dwords(&cmd->cs, const_buf, indw);
-               }
-               uint32_t pc[4] = { row_dw, 0, 0, 0 };
-               cndw = tu_a5xx_hw_emit_cs_consts(ctmp, tu_a5xx_dev_state(cmd->device)->memcpy_cs.pc_reg, 4, pc);
-               tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
-               uint32_t groups = DIV_ROUND_UP(row_dw, 64u);
-               uint32_t ssizes[2] = { row_bytes, row_bytes };
-               for (uint32_t y = 0; y < y_cnt; y++) {
-                  uint64_t saddrs[2] = {
-                     sa_base + (uint64_t)y * src_pitch,
-                     da_base + (uint64_t)(y_off + y) * dpitch + (uint64_t)x_off * dcpp,
-                  };
-                  cndw = tu_a5xx_hw_emit_cs_ssbos(ctmp, 2, saddrs, ssizes);
-                  tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
-                  cndw = tu_a5xx_hw_emit_cs_dispatch(ctmp, tu_a5xx_dev_state(cmd->device)->memcpy_cs.prog.local_size, groups, 1, 1);
-                  tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
-               }
-               cndw = tu_a5xx_hw_emit_cache_flush_ts(ctmp, cmd->device->global_bo->iova, 0);
-               tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
+            if (tu_a5xx_emit_memcpy_2d_cs(cmd,
+                                          sa_base, src_pitch,
+                                          da_base + (uint64_t)y_off * dpitch + (uint64_t)x_off * dcpp, dpitch,
+                                          row_bytes, y_cnt))
                continue;
-            }
             for (uint32_t y = 0; y < y_cnt; y++) {
                uint64_t soff = rg->bufferOffset +
                                (uint64_t)(dst->is_3d ? z : layer) * src_slice +

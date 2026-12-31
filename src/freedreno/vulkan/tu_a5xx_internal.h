@@ -620,6 +620,12 @@ tu_a5xx_compile_internal_cs(struct tu_device *device,
                             struct tu_a5xx_cs_cache_entry *out);
 bool
 tu_a5xx_ensure_memcpy_cs(struct tu_device *device);
+
+bool
+tu_a5xx_emit_memcpy_2d_cs(struct tu_cmd_buffer *cmd,
+                          uint64_t src_iova, uint32_t src_pitch,
+                          uint64_t dst_iova, uint32_t dst_pitch,
+                          uint32_t row_bytes, uint32_t y_cnt);
 VKAPI_ATTR void VKAPI_CALL
 tu_a5xx_CmdCopyBuffer(VkCommandBuffer commandBuffer,
                       VkBuffer srcBuffer,

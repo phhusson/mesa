@@ -1287,18 +1287,73 @@ tu_a5xx_ensure_memcpy_cs(struct tu_device *device)
 
    nir_def *pc = nir_load_const_ir3(&b, 4, 32, nir_imm_int(&b, 0), .base = 0);
    nir_def *count = nir_channel(&b, pc, 0);
-   nir_def *wgid = nir_channel(&b, nir_load_workgroup_id(&b), 0);
+   nir_def *spitch_dw = nir_channel(&b, pc, 1);
+   nir_def *dpitch_dw = nir_channel(&b, pc, 2);
+   nir_def *wgid_v = nir_load_workgroup_id(&b);
+   nir_def *wgid = nir_channel(&b, wgid_v, 0);
+   nir_def *y = nir_channel(&b, wgid_v, 1);
    nir_def *lid = nir_channel(&b, nir_load_local_invocation_id(&b), 0);
    nir_def *gid = nir_iadd(&b, nir_imul_imm(&b, wgid, 64), lid);
    nir_push_if(&b, nir_ult(&b, gid, count));
-   nir_def *off = nir_ishl_imm(&b, gid, 2);
-   nir_def *val = nir_load_ssbo(&b, 1, 32, nir_imm_int(&b, 0), off, .align_mul = 4);
-   nir_store_ssbo(&b, val, nir_imm_int(&b, 1), off, .write_mask = 1, .align_mul = 4);
+   nir_def *soff = nir_ishl_imm(&b, nir_iadd(&b, nir_imul(&b, y, spitch_dw), gid), 2);
+   nir_def *doff = nir_ishl_imm(&b, nir_iadd(&b, nir_imul(&b, y, dpitch_dw), gid), 2);
+   nir_def *val = nir_load_ssbo(&b, 1, 32, nir_imm_int(&b, 0), soff, .align_mul = 4);
+   nir_store_ssbo(&b, val, nir_imm_int(&b, 1), doff, .write_mask = 1, .align_mul = 4);
    nir_pop_if(&b, NULL);
 
    const uint32_t local_size[3] = { 64, 1, 1 };
    return tu_a5xx_compile_internal_cs(device, b.shader, 1, local_size, 4,
                                       &tu_a5xx_dev_state(device)->memcpy_cs);
+}
+
+bool
+tu_a5xx_emit_memcpy_2d_cs(struct tu_cmd_buffer *cmd,
+                          uint64_t src_iova, uint32_t src_pitch,
+                          uint64_t dst_iova, uint32_t dst_pitch,
+                          uint32_t row_bytes, uint32_t y_cnt)
+{
+   if (row_bytes == 0u || y_cnt == 0u || y_cnt > 65535u ||
+       (uint64_t)row_bytes * y_cnt < 256u ||
+       (src_iova & 3u) != 0u || (dst_iova & 3u) != 0u ||
+       (src_pitch & 3u) != 0u || (dst_pitch & 3u) != 0u ||
+       (row_bytes & 3u) != 0u)
+      return false;
+   uint64_t s_total = (uint64_t)(y_cnt - 1u) * src_pitch + row_bytes;
+   uint64_t d_total = (uint64_t)(y_cnt - 1u) * dst_pitch + row_bytes;
+   if (s_total > 0x7fffffffULL || d_total > 0x7fffffffULL)
+      return false;
+   uint32_t row_dw = row_bytes / 4u;
+   uint32_t groups_x = DIV_ROUND_UP(row_dw, 64u);
+   if (groups_x == 0u || groups_x > 65535u)
+      return false;
+   if (!tu_a5xx_ensure_memcpy_cs(cmd->device))
+      return false;
+
+   struct tu_a5xx_cs_cache_entry *e = &tu_a5xx_dev_state(cmd->device)->memcpy_cs;
+   uint32_t ctmp[64];
+   unsigned cndw = tu_a5xx_hw_emit_sysmem_fini(ctmp, cmd->device->global_bo->iova);
+   tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
+   tu_a5xx_mark_pipelines_dirty(cmd);
+   cndw = tu_a5xx_hw_emit_cs_program(ctmp, &e->prog);
+   tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
+   if (e->imm_sz_dw > 0) {
+      uint32_t const_buf[3 + 64];
+      unsigned indw = tu_a5xx_hw_emit_cs_consts(
+         const_buf, e->imm_base_reg, e->imm_sz_dw, e->imm_values);
+      tu_a5xx_emit_dwords(&cmd->cs, const_buf, indw);
+   }
+   uint32_t pc[4] = { row_dw, src_pitch / 4u, dst_pitch / 4u, 0u };
+   cndw = tu_a5xx_hw_emit_cs_consts(ctmp, e->pc_reg, 4, pc);
+   tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
+   uint64_t saddrs[2] = { src_iova, dst_iova };
+   uint32_t ssizes[2] = { (uint32_t)s_total, (uint32_t)d_total };
+   cndw = tu_a5xx_hw_emit_cs_ssbos(ctmp, 2, saddrs, ssizes);
+   tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
+   cndw = tu_a5xx_hw_emit_cs_dispatch(ctmp, e->prog.local_size, groups_x, y_cnt, 1u);
+   tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
+   cndw = tu_a5xx_hw_emit_cache_flush_ts(ctmp, cmd->device->global_bo->iova, 0);
+   tu_a5xx_emit_dwords(&cmd->cs, ctmp, cndw);
+   return true;
 }
 
 
@@ -9259,6 +9314,12 @@ tu_a5xx_copy_image_region(struct tu_cmd_buffer *cmd,
          tu_a5xx_emit_dwords(&cmd->cs, tmp, fndw);
          continue;
       }
+
+      if (tu_a5xx_emit_memcpy_2d_cs(cmd,
+                                    sbase + (uint64_t)sy_blk * spitch + sx_byte, spitch,
+                                    dbase + (uint64_t)dy_blk * dpitch + dx_byte, dpitch,
+                                    row_bytes, h_blks))
+         continue;
 
       uint32_t row_dwords = row_bytes / 4u;
       for (uint32_t y = 0; y < h_blks; y++) {
