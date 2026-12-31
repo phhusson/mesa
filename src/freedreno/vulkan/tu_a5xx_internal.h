@@ -57,12 +57,14 @@ struct tu_a5xx_descriptor_set_layout {
       uint32_t count;
       uint32_t ssbo_offset;
       uint32_t ubo_offset;
+      uint32_t inline_offset;
       uint32_t image_offset;
       uint32_t tex_offset;
       uint32_t samp_offset;
    } bindings[TU_A5XX_MAX_SSBOS + TU_A5XX_MAX_UBOS + TU_A5XX_MAX_IMAGES + TU_A5XX_MAX_TEXTURES];
    uint32_t total_ssbos;
    uint32_t total_ubos;
+   uint32_t total_inline_bytes;
    uint32_t total_images;
    uint32_t total_tex;
    uint32_t total_samp;
@@ -157,6 +159,8 @@ struct tu_a5xx_descriptor_set {
    uint32_t tex_count;
    struct tu_a5xx_sampler *samplers[TU_A5XX_MAX_TEXTURES];
    uint32_t samp_count;
+   struct tu_suballoc_bo inline_bo;
+   bool has_inline_bo;
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_descriptor_set, base,
                                VkDescriptorSet,

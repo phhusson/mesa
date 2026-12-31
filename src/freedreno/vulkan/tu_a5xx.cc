@@ -75,6 +75,7 @@ tu_a5xx_get_device_extensions(const struct tu_physical_device *device,
       .EXT_external_memory_dma_buf = true,
       .EXT_host_query_reset = true,
       .EXT_image_robustness = true,
+      .EXT_inline_uniform_block = true,
       .EXT_pipeline_creation_cache_control = true,
       .EXT_private_data = true,
       .EXT_robustness2 = true,
@@ -157,6 +158,7 @@ tu_a5xx_get_features(struct tu_physical_device *pdevice,
    features->shaderZeroInitializeWorkgroupMemory = true;
    features->shaderIntegerDotProduct = true;
    features->maintenance4 = true;
+   features->inlineUniformBlock = true;
    features->texelBufferAlignment = true;
 
    /* Zink requirements/nice-to-haves */
@@ -411,7 +413,12 @@ tu_a5xx_get_properties(struct tu_physical_device *pdevice,
    props->maxMemoryAllocationSize = 1ull << 30; /* 1 GiB */
    props->maxPerSetDescriptors = 1024;
    props->maxBufferSize = 1ull << 30;
-   props->maxInlineUniformTotalSize = 256;
+   props->maxInlineUniformBlockSize = 256;
+   props->maxPerStageDescriptorInlineUniformBlocks = 4;
+   props->maxPerStageDescriptorUpdateAfterBindInlineUniformBlocks = 4;
+   props->maxDescriptorSetInlineUniformBlocks = 4;
+   props->maxDescriptorSetUpdateAfterBindInlineUniformBlocks = 4;
+   props->maxInlineUniformTotalSize = 1024;
    props->robustStorageBufferAccessSizeAlignment = 4;
    props->robustUniformBufferAccessSizeAlignment = 4;
 }
@@ -1506,7 +1513,7 @@ tu_a5xx_CreateDescriptorSetLayout(VkDevice _device,
    vk_object_base_init(&device->vk, &layout->base,
                        VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT);
 
-   uint32_t ssbo_off = 0, ubo_off = 0, img_off = 0, tex_off = 0, samp_off = 0;
+   uint32_t ssbo_off = 0, ubo_off = 0, inline_off = 0, img_off = 0, tex_off = 0, samp_off = 0;
    uint32_t max_bindings = ARRAY_SIZE(layout->bindings);
    uint32_t nbind = MIN2(pCreateInfo->bindingCount, max_bindings);
    uint32_t order[ARRAY_SIZE(layout->bindings)];
@@ -1529,6 +1536,7 @@ tu_a5xx_CreateDescriptorSetLayout(VkDevice _device,
       layout->bindings[i].count = b->descriptorCount;
       layout->bindings[i].ssbo_offset = ssbo_off;
       layout->bindings[i].ubo_offset = ubo_off;
+      layout->bindings[i].inline_offset = inline_off;
       layout->bindings[i].image_offset = img_off;
       layout->bindings[i].tex_offset = tex_off;
       layout->bindings[i].samp_offset = samp_off;
@@ -1538,6 +1546,9 @@ tu_a5xx_CreateDescriptorSetLayout(VkDevice _device,
       } else if (b->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
                  b->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) {
          ubo_off += b->descriptorCount;
+      } else if (b->descriptorType == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK) {
+         ubo_off += 1u;
+         inline_off += ALIGN_POT(MAX2(b->descriptorCount, 64u), 64u);
       } else if (b->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
                  b->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER) {
          img_off += b->descriptorCount;
@@ -1569,6 +1580,7 @@ tu_a5xx_CreateDescriptorSetLayout(VkDevice _device,
    }
    layout->total_ssbos = ssbo_off;
    layout->total_ubos = ubo_off;
+   layout->total_inline_bytes = inline_off;
    layout->total_images = img_off;
    layout->total_tex = tex_off;
    layout->total_samp = samp_off;
@@ -1621,7 +1633,8 @@ tu_a5xx_CreatePipelineLayout(VkDevice _device,
                break;
             VkDescriptorType dt = dsl->bindings[b].type;
             bool is_ubo = (dt == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
-                           dt == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC);
+                           dt == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
+                           dt == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK);
             bool is_image = (dt == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
                              dt == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER);
             bool is_tex = (dt == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ||
@@ -1642,7 +1655,8 @@ tu_a5xx_CreatePipelineLayout(VkDevice _device,
                            : (is_ubo ? ubo_off + dsl->bindings[b].ubo_offset
                                      : ssbo_off + dsl->bindings[b].ssbo_offset));
             layout->map[layout->map_count].samp_slot = samp_off + dsl->bindings[b].samp_offset;
-            layout->map[layout->map_count].count = dsl->bindings[b].count;
+            layout->map[layout->map_count].count =
+               (dt == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK) ? 1u : dsl->bindings[b].count;
             layout->map_count++;
          }
          ssbo_off += dsl->total_ssbos;
@@ -1709,6 +1723,11 @@ tu_a5xx_pool_free_all_sets(struct tu_device *device,
 {
    list_for_each_entry_safe(struct tu_a5xx_descriptor_set, set, &pool->sets, link) {
       list_del(&set->link);
+      if (set->has_inline_bo) {
+         mtx_lock(&device->pipeline_mutex);
+         tu_suballoc_bo_free(&device->pipeline_suballoc, &set->inline_bo);
+         mtx_unlock(&device->pipeline_mutex);
+      }
       vk_object_base_finish(&set->base);
       vk_free(&device->vk.alloc, set);
    }
@@ -1768,6 +1787,27 @@ tu_a5xx_AllocateDescriptorSets(VkDevice _device,
       set->samp_count = dsl ? dsl->total_samp : 0;
       if (dsl && dsl->has_immutable_samplers)
          memcpy(set->samplers, dsl->immutable_samplers, sizeof(set->samplers));
+      if (dsl && dsl->total_inline_bytes > 0) {
+         mtx_lock(&device->pipeline_mutex);
+         VkResult ires = tu_suballoc_bo_alloc(
+            &set->inline_bo, &device->pipeline_suballoc, dsl->total_inline_bytes, 64);
+         mtx_unlock(&device->pipeline_mutex);
+         if (ires != VK_SUCCESS) {
+            vk_object_base_finish(&set->base);
+            vk_free(&device->vk.alloc, set);
+            return ires;
+         }
+         set->has_inline_bo = true;
+         memset(tu_suballoc_bo_map(&set->inline_bo), 0, dsl->total_inline_bytes);
+         for (uint32_t b = 0; b < dsl->binding_count; b++) {
+            if (dsl->bindings[b].type == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK &&
+                dsl->bindings[b].ubo_offset < TU_A5XX_MAX_UBOS) {
+               set->ubo_addrs[dsl->bindings[b].ubo_offset] =
+                  set->inline_bo.iova + dsl->bindings[b].inline_offset;
+               set->ubo_sizes[dsl->bindings[b].ubo_offset] = dsl->bindings[b].count;
+            }
+         }
+      }
       if (pool)
          list_addtail(&set->link, &pool->sets);
       else
@@ -1795,6 +1835,11 @@ tu_a5xx_FreeDescriptorSets(VkDevice _device,
          list_del(&set->link);
          if (pool->used_sets > 0)
             pool->used_sets--;
+      }
+      if (set->has_inline_bo) {
+         mtx_lock(&device->pipeline_mutex);
+         tu_suballoc_bo_free(&device->pipeline_suballoc, &set->inline_bo);
+         mtx_unlock(&device->pipeline_mutex);
       }
       vk_object_base_finish(&set->base);
       vk_free(&device->vk.alloc, set);
@@ -1945,6 +1990,27 @@ tu_a5xx_UpdateDescriptorSets(VkDevice _device,
       VK_FROM_HANDLE(tu_a5xx_descriptor_set, set, wr->dstSet);
       if (!set || !set->layout)
          continue;
+      if (wr->descriptorType == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK) {
+         const VkWriteDescriptorSetInlineUniformBlock *iub =
+            vk_find_struct_const(wr->pNext, WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK);
+         if (iub && iub->pData && iub->dataSize > 0 && set->has_inline_bo) {
+            for (uint32_t b = 0; b < set->layout->binding_count; b++) {
+               if (set->layout->bindings[b].binding == wr->dstBinding &&
+                   set->layout->bindings[b].type == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK) {
+                  uint32_t off = wr->dstArrayElement;
+                  uint32_t max_sz = set->layout->bindings[b].count;
+                  if (off < max_sz) {
+                     uint32_t cpy = MIN2(iub->dataSize, max_sz - off);
+                     uint8_t *dst_ptr = (uint8_t *)tu_suballoc_bo_map(&set->inline_bo) +
+                                        set->layout->bindings[b].inline_offset + off;
+                     memcpy(dst_ptr, iub->pData, cpy);
+                  }
+                  break;
+               }
+            }
+         }
+         continue;
+      }
       bool is_ssbo = (wr->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
                       wr->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC);
       bool is_ubo = (wr->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
@@ -2073,6 +2139,21 @@ tu_a5xx_UpdateDescriptorSets(VkDevice _device,
       if (!sb || !db)
          continue;
       VkDescriptorType dt = db->type;
+      if (dt == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK) {
+         if (src->has_inline_bo && dst->has_inline_bo && cp->descriptorCount > 0) {
+            uint32_t soff = cp->srcArrayElement;
+            uint32_t doff = cp->dstArrayElement;
+            if (soff < sb->count && doff < db->count) {
+               uint32_t cpy = MIN2(cp->descriptorCount, MIN2(sb->count - soff, db->count - doff));
+               const uint8_t *sptr = (const uint8_t *)tu_suballoc_bo_map(&src->inline_bo) +
+                                     sb->inline_offset + soff;
+               uint8_t *dptr = (uint8_t *)tu_suballoc_bo_map(&dst->inline_bo) +
+                               db->inline_offset + doff;
+               memcpy(dptr, sptr, cpy);
+            }
+         }
+         continue;
+      }
       bool is_ssbo = (dt == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
                       dt == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC);
       bool is_ubo = (dt == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
@@ -2136,6 +2217,24 @@ tu_a5xx_UpdateDescriptorSetWithTemplate(
    const uint8_t *base = (const uint8_t *)pData;
    for (uint32_t i = 0; i < templ->entry_count; i++) {
       const struct vk_descriptor_template_entry *e = &templ->entries[i];
+      if (e->type == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK) {
+         VkWriteDescriptorSetInlineUniformBlock iub = {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK,
+            .dataSize = e->array_count,
+            .pData = base + e->offset,
+         };
+         VkWriteDescriptorSet wr = {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .pNext = &iub,
+            .dstSet = descriptorSet,
+            .dstBinding = e->binding,
+            .dstArrayElement = e->array_element,
+            .descriptorCount = e->array_count,
+            .descriptorType = VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK,
+         };
+         tu_a5xx_UpdateDescriptorSets(_device, 1, &wr, 0, NULL);
+         continue;
+      }
       for (uint32_t j = 0; j < e->array_count; j++) {
          const void *ptr = base + e->offset + (size_t)j * e->stride;
          VkWriteDescriptorSet wr = {
