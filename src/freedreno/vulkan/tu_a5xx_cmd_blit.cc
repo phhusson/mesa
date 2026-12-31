@@ -1448,10 +1448,12 @@ tu_a5xx_emit_ds_resolve_region(struct tu_cmd_buffer *cmd,
    } else if ((src->format == VK_FORMAT_D32_SFLOAT ||
                src->format == VK_FORMAT_D32_SFLOAT_S8_UINT) && resolve_d &&
               dst->format != VK_FORMAT_S8_UINT) {
-      uint32_t d_sstride = (src->format == VK_FORMAT_D32_SFLOAT_S8_UINT && src->stencil_offset)
-                              ? src->stencil_offset : sstride;
-      uint32_t d_dstride = (dst->format == VK_FORMAT_D32_SFLOAT_S8_UINT && dst->stencil_offset)
-                              ? dst->stencil_offset : dstride;
+      uint32_t d_sstride = src->layer_size ? src->layer_size
+         : ((src->format == VK_FORMAT_D32_SFLOAT_S8_UINT && src->stencil_offset)
+               ? src->stencil_offset : sstride);
+      uint32_t d_dstride = dst->layer_size ? dst->layer_size
+         : ((dst->format == VK_FORMAT_D32_SFLOAT_S8_UINT && dst->stencil_offset)
+               ? dst->stencil_offset : dstride);
       resolve_plane(VK_FORMAT_R32_UINT, 4u, sbase, spitch, d_sstride, src->pitch_align,
                     !src->depth_linear, dbase, dpitch, d_dstride, !dst->depth_linear, 0xffffffffu);
    } else if ((src->format == VK_FORMAT_X8_D24_UNORM_PACK32 ||
