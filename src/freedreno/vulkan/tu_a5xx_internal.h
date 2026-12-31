@@ -131,6 +131,9 @@ struct tu_a5xx_sampler {
    float max_aniso;
    uint32_t border_color;
    bool custom_border_color;
+   bool custom_bc_formatless;
+   bool custom_bc_is_int;
+   VkClearColorValue raw_border_color;
    uint32_t border_color_index;
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_a5xx_sampler, base,

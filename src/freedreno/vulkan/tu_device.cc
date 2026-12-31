@@ -3132,6 +3132,8 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
 
    if (device->vk.enabled_features.customBorderColors)
       global_size += TU_BORDER_COLOR_COUNT * sizeof(struct bcolor_entry);
+   if (physical_device->info->chip == A5XX)
+      global_size += sizeof(struct bcolor_entry);
 
    tu_bo_suballocator_init(
       &device->pipeline_suballoc, device, 128 * 1024,
@@ -3213,6 +3215,15 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
       VkClearColorValue border_color = vk_border_color_value(static_cast<VkBorderColor>(i));
       tu6_pack_border_color(&global->bcolor_builtin[i], &border_color,
                             vk_border_color_is_int(static_cast<VkBorderColor>(i)));
+   }
+   if (physical_device->info->chip == A5XX) {
+      /* A5xx TPL1 applies texture SWAP/SWIZ to border colors as well; keep a
+       * pre-swizzled opaque-black entry (1,0,0,0) for R4G4B4A4 and B4G4R4A4.
+       */
+      uint32_t extra_base = device->vk.enabled_features.customBorderColors
+         ? TU_BORDER_COLOR_COUNT : 0;
+      VkClearColorValue r4_b4 = { .float32 = { 1.0f, 0.0f, 0.0f, 0.0f } };
+      tu6_pack_border_color(&global->bcolor[extra_base], &r4_b4, false);
    }
 
    /* initialize to ones so ffs can be used to find unused slots */

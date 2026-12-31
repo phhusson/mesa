@@ -1603,7 +1603,8 @@ tu_a5xx_FreeDescriptorSets(VkDevice _device,
 }
 
 static void
-tu_a5xx_swizzle_border_color(VkFormat fmt, VkClearColorValue *color, bool is_int)
+tu_a5xx_swizzle_border_color(VkFormat fmt, uint32_t aspect_mask,
+                             VkClearColorValue *color, bool is_int)
 {
    /* A5xx TPL1 applies texture SWAP/SWIZ and packed-format channel order to
     * custom border colors read from bcolor[]. Pre-permute using the inverse.
@@ -1613,7 +1614,7 @@ tu_a5xx_swizzle_border_color(VkFormat fmt, VkClearColorValue *color, bool is_int
    switch (fmt) {
    case VK_FORMAT_D24_UNORM_S8_UINT:
       /* Stencil aspect is sampled as R8G8B8A8_UINT with R remapped to A. */
-      if (is_int)
+      if (is_int && (aspect_mask == 0 || (aspect_mask & VK_IMAGE_ASPECT_STENCIL_BIT)))
          color->uint32[3] = orig[0];
       break;
    case VK_FORMAT_B8G8R8A8_UNORM:
@@ -1626,6 +1627,7 @@ tu_a5xx_swizzle_border_color(VkFormat fmt, VkClearColorValue *color, bool is_int
    case VK_FORMAT_A1R5G5B5_UNORM_PACK16:
    case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
    case VK_FORMAT_A2R10G10B10_UINT_PACK32:
+   case VK_FORMAT_A4R4G4B4_UNORM_PACK16:
       color->uint32[0] = orig[2];
       color->uint32[2] = orig[0];
       break;
@@ -1695,8 +1697,13 @@ tu_a5xx_CreateSampler(VkDevice _device,
 
          bool is_int = (pCreateInfo->borderColor == VK_BORDER_COLOR_INT_CUSTOM_EXT);
          VkClearColorValue color = custom_bc->customBorderColor;
-         if (custom_bc->format != VK_FORMAT_UNDEFINED)
-            tu_a5xx_swizzle_border_color(custom_bc->format, &color, is_int);
+         if (custom_bc->format != VK_FORMAT_UNDEFINED) {
+            tu_a5xx_swizzle_border_color(custom_bc->format, 0, &color, is_int);
+         } else {
+            s->custom_bc_formatless = true;
+            s->custom_bc_is_int = is_int;
+            s->raw_border_color = custom_bc->customBorderColor;
+         }
          tu6_pack_border_color(
             &device->global_bo_map->bcolor[border_color_index],
             &color, is_int);
@@ -2225,6 +2232,7 @@ static void
 tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
                               struct tu_a5xx_cmd_state *st,
                               uint32_t stage,
+                              struct tu_device *device,
                               uint64_t bcolor_base,
                               uint64_t tex_const_base,
                               uint64_t tex_samp_base)
@@ -2233,8 +2241,10 @@ tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
       return;
    bool use_indirect = (st->layout->total_tex > 16u || st->layout->total_samp > 16u) &&
                        tex_const_base && tex_samp_base && stage < 3u;
+   uint32_t bcolor_extra_base = TU_BORDER_COLOR_BUILTIN +
+      (device->vk.enabled_features.customBorderColors ? TU_BORDER_COLOR_COUNT : 0);
    uint32_t tmp[32];
-   uint32_t mw_tmp[32];
+   uint32_t mw_tmp[64];
    for (uint32_t s = 0; s < st->layout->set_count; s++) {
       struct tu_a5xx_descriptor_set *ds = st->sets[s];
       if (!ds)
@@ -2351,13 +2361,61 @@ tu_a5xx_emit_sampled_textures(struct tu_cs *cs,
          struct tu_a5xx_sampler *sp = ds->samplers[b];
          if (!sp)
             continue;
+         uint32_t bcolor_off = sp->border_color;
+         struct tu_a5xx_image_view *iv = (b < ds->tex_count) ? ds->tex_views[b] : NULL;
+         if (!iv) {
+            for (uint32_t t = 0; t < ds->tex_count; t++) {
+               if (ds->tex_views[t]) {
+                  iv = ds->tex_views[t];
+                  break;
+               }
+            }
+         }
+         if (!iv) {
+            for (uint32_t s2 = 0; s2 < st->layout->set_count && !iv; s2++) {
+               struct tu_a5xx_descriptor_set *ds2 = st->sets[s2];
+               if (!ds2)
+                  continue;
+               for (uint32_t t = 0; t < ds2->tex_count; t++) {
+                  if (ds2->tex_views[t]) {
+                     iv = ds2->tex_views[t];
+                     break;
+                  }
+               }
+            }
+         }
+         if (iv) {
+            if (sp->custom_bc_formatless && bcolor_base) {
+               VkClearColorValue color = sp->raw_border_color;
+               tu_a5xx_swizzle_border_color(iv->format, iv->aspect_mask,
+                                            &color, sp->custom_bc_is_int);
+               struct bcolor_entry entry = {};
+               tu6_pack_border_color(&entry, &color, sp->custom_bc_is_int);
+               uint64_t dst = bcolor_base +
+                  (uint64_t)sp->border_color * sizeof(struct bcolor_entry);
+               unsigned bdw = tu_a5xx_hw_emit_mem_write_pattern(
+                  mw_tmp, dst, (const uint32_t *)&entry,
+                  sizeof(struct bcolor_entry) / 4u, 1u);
+               tu_a5xx_emit_dwords(cs, mw_tmp, bdw);
+            } else if (!sp->custom_border_color) {
+               if (iv->aspect_mask == VK_IMAGE_ASPECT_STENCIL_BIT &&
+                   iv->image && iv->image->format == VK_FORMAT_D24_UNORM_S8_UINT &&
+                   sp->border_color == VK_BORDER_COLOR_INT_OPAQUE_BLACK) {
+                  bcolor_off = VK_BORDER_COLOR_INT_TRANSPARENT_BLACK;
+               } else if (sp->border_color == VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK) {
+                  if (iv->format == VK_FORMAT_R4G4B4A4_UNORM_PACK16 ||
+                      iv->format == VK_FORMAT_B4G4R4A4_UNORM_PACK16)
+                     bcolor_off = bcolor_extra_base;
+               }
+            }
+         }
          unsigned ndw = tu_a5xx_hw_emit_sampler(
             tmp, stage, sbase + b,
             sp->mag_filter, sp->min_filter, sp->mipmap_mode,
             sp->addr_u, sp->addr_v, sp->addr_w,
             sp->mip_lod_bias, sp->min_lod, sp->max_lod,
             sp->compare_enable, sp->compare_op, sp->unnorm_coords,
-            sp->aniso_enable, sp->max_aniso, sp->border_color);
+            sp->aniso_enable, sp->max_aniso, bcolor_off);
          if (use_indirect && (sbase + b) < TU_A5XX_MAX_TEXTURES) {
             unsigned mndw = tu_a5xx_hw_emit_mem_write_pattern(
                mw_tmp, tex_samp_base + (uint64_t)(sbase + b) * 16u,
@@ -2845,7 +2903,7 @@ tu_a5xx_emit_cs_common(struct tu_cmd_buffer *cmd,
 
    tu_a5xx_emit_storage_images(&cmd->cs, st, pipe->cs_variant, 2);
    tu_a5xx_emit_sampled_textures(
-      &cmd->cs, st, 2,
+      &cmd->cs, st, 2, cmd->device,
       cmd->device->global_bo->iova + gb_offset(bcolor_builtin),
       cmd->device->global_bo->iova + gb_offset(a5xx_tex_const[2]),
       cmd->device->global_bo->iova + gb_offset(a5xx_tex_samp[2]));
@@ -7248,10 +7306,10 @@ tu_a5xx_emit_gfx_ubos(struct tu_cs *cs, struct tu_a5xx_cmd_state *st)
       tu_a5xx_emit_storage_images(cs, st, st->gfx_pipeline->fs_variant, 1);
       uint64_t g_iova = st->gfx_pipeline->device->global_bo->iova;
       uint64_t bcolor_base = g_iova + gb_offset(bcolor_builtin);
-      tu_a5xx_emit_sampled_textures(cs, st, 0, bcolor_base,
+      tu_a5xx_emit_sampled_textures(cs, st, 0, st->gfx_pipeline->device, bcolor_base,
                                     g_iova + gb_offset(a5xx_tex_const[0]),
                                     g_iova + gb_offset(a5xx_tex_samp[0]));
-      tu_a5xx_emit_sampled_textures(cs, st, 1, bcolor_base,
+      tu_a5xx_emit_sampled_textures(cs, st, 1, st->gfx_pipeline->device, bcolor_base,
                                     g_iova + gb_offset(a5xx_tex_const[1]),
                                     g_iova + gb_offset(a5xx_tex_samp[1]));
    }
