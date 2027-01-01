@@ -3503,8 +3503,16 @@ tu_a5xx_CreateComputePipelines_locked(VkDevice _device,
             nir_lower_non_uniform_image_access |
             nir_lower_non_uniform_image_query),
       };
-      if (nir_has_non_uniform_access(nir, non_unif_opts.types))
+      if (nir_has_non_uniform_access(nir, non_unif_opts.types)) {
+         /* Optimize and hoist loop-invariant non-uniform descriptor accesses
+          * before lowering them into per-lane waterfall loops.
+          */
+         NIR_PASS(_, nir, nir_opt_copy_prop);
+         NIR_PASS(_, nir, nir_opt_dce);
+         NIR_PASS(_, nir, nir_opt_non_uniform_access);
+         NIR_PASS(_, nir, nir_opt_gcm, true);
          NIR_PASS(_, nir, nir_lower_non_uniform_access, &non_unif_opts);
+      }
       {
          nir_lower_mem_access_bit_sizes_options mem_opts = {
             .callback = ir3_mem_access_size_align,
@@ -5150,8 +5158,16 @@ tu_a5xx_CreateGraphicsPipelines_locked(VkDevice _device,
                nir_lower_non_uniform_image_access |
                nir_lower_non_uniform_image_query),
          };
-         if (nir_has_non_uniform_access(nir, non_unif_opts.types))
+         if (nir_has_non_uniform_access(nir, non_unif_opts.types)) {
+            /* Optimize and hoist loop-invariant non-uniform descriptor accesses
+             * before lowering them into per-lane waterfall loops.
+             */
+            NIR_PASS(_, nir, nir_opt_copy_prop);
+            NIR_PASS(_, nir, nir_opt_dce);
+            NIR_PASS(_, nir, nir_opt_non_uniform_access);
+            NIR_PASS(_, nir, nir_opt_gcm, true);
             NIR_PASS(_, nir, nir_lower_non_uniform_access, &non_unif_opts);
+         }
          {
             nir_lower_mem_access_bit_sizes_options mem_opts = {
                .callback = ir3_mem_access_size_align,
