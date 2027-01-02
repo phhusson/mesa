@@ -1407,6 +1407,11 @@ tu_knl_drm_msm_load(struct tu_instance *instance,
    device->has_set_iova = !msm_common_get_va_prop(device->local_fd, MSM_PIPE_3D0, &device->va_start, &device->va_size);
    device->has_iova_align = device->has_set_iova;
    device->has_lazy_bos = device->has_set_iova;
+   /* VM_BIND requires userspace IOVA allocation (util_vma_heap_init). */
+   if (!device->has_set_iova) {
+      device->has_vm_bind = false;
+      device->has_sparse = false;
+   }
    device->has_raytracing = tu_drm_get_param_or(fd, MSM_PARAM_RAYTRACING, &val, false);
    device->has_sparse_prr = tu_drm_get_param_or(fd, MSM_PARAM_HAS_PRR, &val, false);
    device->has_gpu_timestamp = true;
